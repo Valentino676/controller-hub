@@ -51,60 +51,29 @@ jobs:
           } catch {
             throw "Updater pubkey must be Base64-encoded full minisign .pub file content."
           }
-          $lines = @($decoded -split "\r?\n" | Where-Object { $_ -ne "" })
-          if ($lines.Count -lt 2 -or $lines[0] -notmatch '^untrusted comment: minisign public key:' -or $lines[1] -notmatch '^R[A-Za-z0-9+/]+={0,2}        shell: pwsh
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-        run: |
-          $cfg = Get-Content "src-tauri/tauri.release.conf.json" -Raw | ConvertFrom-Json
-          if ([string]::IsNullOrWhiteSpace($cfg.plugins.updater.pubkey) -or $cfg.plugins.updater.pubkey -eq "REPLACE_WITH_TAURI_PUBLIC_KEY") {
-            throw "Updater public key is not configured in src-tauri/tauri.release.conf.json."
-          }
-          if ([string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
-            throw "GitHub Actions secret TAURI_SIGNING_PRIVATE_KEY is missing."
-          }
-
-      - uses: tauri-apps/tauri-action@v1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          VITE_UPDATER_ENABLED: "true"
-        with:
-          tagName: ${{ github.ref_name }}
-          releaseName: "Controller Hub ${{ github.ref_name }}"
-          releaseBody: "Controller Hub Windows update. Review the release notes and assets before publishing."
-          releaseDraft: true
-          prerelease: false
-          uploadUpdaterJson: true
-          updaterJsonPreferNsis: true
-          args: "--config src-tauri/tauri.release.conf.json --bundles nsis"
-) {
+          $lines = @($decoded -split '\r?\n' | Where-Object { $_ -ne "" })
+          if ($lines.Count -lt 2 -or $lines[0] -notmatch '^untrusted comment: minisign public key:' -or $lines[1] -notmatch '^R[A-Za-z0-9+/]+={0,2}$') {
             throw "Decoded updater pubkey is not in the expected minisign public-key format."
           }
 
       - name: Verify updater signing configuration
         shell: pwsh
         env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY: \${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         run: |
-          $cfg = Get-Content "src-tauri/tauri.release.conf.json" -Raw | ConvertFrom-Json
-          if ([string]::IsNullOrWhiteSpace($cfg.plugins.updater.pubkey) -or $cfg.plugins.updater.pubkey -eq "REPLACE_WITH_TAURI_PUBLIC_KEY") {
-            throw "Updater public key is not configured in src-tauri/tauri.release.conf.json."
-          }
           if ([string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
             throw "GitHub Actions secret TAURI_SIGNING_PRIVATE_KEY is missing."
           }
 
       - uses: tauri-apps/tauri-action@v1
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          GITHUB_TOKEN: \${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: \${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: \${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           VITE_UPDATER_ENABLED: "true"
         with:
-          tagName: ${{ github.ref_name }}
-          releaseName: "Controller Hub ${{ github.ref_name }}"
+          tagName: \${{ github.ref_name }}
+          releaseName: "Controller Hub \${{ github.ref_name }}"
           releaseBody: "Controller Hub Windows update. Review the release notes and assets before publishing."
           releaseDraft: true
           prerelease: false
