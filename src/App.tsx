@@ -49,7 +49,8 @@ export default function App() {
   const [devices, setDevices] = useState<Device[]>([]);
   const [input, setInput] = useState<ControllerInput | null>(null);
   const [profiles, setProfiles] = useState<GameProfile[]>([]);
-  const [error, setError] = useState("");
+  const [runtimeError, setRuntimeError] = useState("");
+  const [hardwareMessage, setHardwareMessage] = useState("");
   const [availableUpdate, setAvailableUpdate] = useState<Awaited<ReturnType<typeof check>>>(null);
   const [updateState, setUpdateState] = useState<"idle" | "disabled" | "checking" | "current" | "available" | "installing" | "restarting" | "error">("idle");
   const [updateMessage, setUpdateMessage] = useState("");
@@ -68,9 +69,9 @@ export default function App() {
         setStatus(runtime);
         setDevices(found);
         setInput(live);
-        setError("");
+        setRuntimeError("");
       } catch (e) {
-        if (mounted) setError(String(e));
+        if (mounted) setRuntimeError(String(e));
       }
     };
     void refresh();
@@ -84,9 +85,9 @@ export default function App() {
   const runHardwareTest = async (command: string, args?: Record<string, unknown>) => {
     try {
       await invoke(command, args);
-      setError("Befehl gesendet. Hardware-Verhalten muss noch am Controller geprüft werden.");
+      setHardwareMessage("Befehl gesendet. Hardware-Verhalten muss noch am Controller geprüft werden.");
     } catch (e) {
-      setError(String(e));
+      setHardwareMessage(String(e));
     }
   };
 
@@ -266,7 +267,7 @@ export default function App() {
                 <button className="test-action" onClick={() => void runHardwareTest("test_controller_rumble")}>Rumble testen</button>
                 {["soft", "firm", "weapon", "off"].map((name) => <button key={name} className="test-action" onClick={() => void runHardwareTest("apply_trigger_preset", { name })}>Trigger: {name === "off" ? "Aus" : name[0].toUpperCase() + name.slice(1)}</button>)}
               </div>
-              {error && <p className="output-feedback">{error}</p>}
+              {hardwareMessage && <p className="output-feedback">{hardwareMessage}</p>}
             </section>
             <section className="principle-strip"><div className="principle-icon"><ShieldCheck size={19} /></div><div><strong>PlayStation zuerst.</strong><span>Native DualSense-Unterstützung bleibt immer aktiv, wenn ein Spiel sie bietet.</span></div><ChevronRight className="principle-arrow" size={17} /></section>
           </div>
@@ -285,7 +286,7 @@ export default function App() {
           </div>
         )}
 
-        <footer className="app-footer"><span>{error || status?.implementationStage || "Controller Hub · PlayStation first"}</span><span>BUILD 0.1.2 - DEV</span></footer>
+        <footer className="app-footer"><span>{runtimeError || status?.implementationStage || "Controller Hub · PlayStation first"}</span><span>BUILD 0.1.2 - DEV</span></footer>
       </section>
     </main>
   );

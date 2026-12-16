@@ -26,6 +26,22 @@ jobs:
       - name: Install frontend dependencies
         run: npm install
 
+      - name: Verify release tag matches app version
+        shell: pwsh
+        run: |
+          $tagVersion = $env:GITHUB_REF_NAME -replace '^v', ''
+          $package = Get-Content "package.json" -Raw | ConvertFrom-Json
+          $tauri = Get-Content "src-tauri/tauri.conf.json" -Raw | ConvertFrom-Json
+          $cargoText = Get-Content "src-tauri/Cargo.toml" -Raw
+          $cargoMatch = [regex]::Match($cargoText, '(?m)^version\s*=\s*"([^"]+)"')
+          if (-not $cargoMatch.Success) {
+            throw "Could not read the app version from src-tauri/Cargo.toml."
+          }
+          $versions = @($package.version, $tauri.version, $cargoMatch.Groups[1].Value)
+          if ($versions | Where-Object { $_ -ne $tagVersion }) {
+            throw "Release tag $tagVersion must match package.json, tauri.conf.json and Cargo.toml versions: $($versions -join ', '). Update all three versions before tagging."
+          }
+
       - name: Verify updater signing configuration
         shell: pwsh
         env:

@@ -20,7 +20,7 @@ fn get_runtime_status() -> RuntimeStatus {
         app_version: env!("CARGO_PKG_VERSION"),
         platform: if cfg!(target_os = "windows") { "Windows 11" } else { "Unsupported platform" },
         controller_backend: if cfg!(target_os = "windows") {
-            "windows_hidapi_read_only".into()
+            "windows_hidapi_usb_experimental".into()
         } else {
             "unsupported_platform".into()
         },

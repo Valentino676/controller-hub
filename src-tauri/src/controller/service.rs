@@ -1,7 +1,7 @@
 use super::model::{ConnectionType, ControllerInput, ControllerSnapshot, DetectedController};
 
-/// Windows HID discovery and one-shot input sampling. No virtual device is
-/// created and no output report is written in this stage.
+/// Windows HID discovery, one-shot input sampling, and experimental USB output.
+/// HID handles are opened per operation; this is not yet a persistent low-latency session.
 pub struct ControllerService;
 
 impl ControllerService {
@@ -45,6 +45,8 @@ impl ControllerService {
                 };
                 // Controller Hub's first supported release is USB-only.
                 if !matches!(device.bus_type(), hidapi::BusType::Usb) { continue; }
+                // Ignore auxiliary sensor/audio collections; only expose the actual gamepad.
+                if device.usage_page() != 0x01 || device.usage() != 0x05 { continue; }
                 let connection = ConnectionType::Usb;
                 let transport = "USB";
                 if !seen.insert((product_id, transport.to_string(), device.interface_number())) { continue; }
@@ -117,7 +119,9 @@ impl ControllerService {
             let info = match api.device_list()
                 .find(|d| d.vendor_id() == 0x054c
                     && (d.product_id() == 0x0ce6 || d.product_id() == 0x0df2)
-                    && matches!(d.bus_type(), hidapi::BusType::Usb)) {
+                    && matches!(d.bus_type(), hidapi::BusType::Usb)
+                    && d.usage_page() == 0x01
+                    && d.usage() == 0x05) {
                 Some(info) => info,
                 None => return Ok(None),
             };
@@ -176,6 +180,59 @@ fn parse_input_report(data: &[u8], bus: hidapi::BusType) -> Option<ControllerInp
         l3: (shoulder & 0x40) != 0, r3: (shoulder & 0x80) != 0,
         ps: (special & 0x01) != 0, touchpad_click: (special & 0x02) != 0,
         mute: (special & 0x04) != 0,
-        battery_percent, charging, report_age_ms: Some(0),
+        battery_percent, charging, report_age_ms: None,
     })
+}
+
+
+#[cfg(all(test, target_os = "windows"))]
+mod input_report_tests {
+    use super::parse_input_report;
+
+    #[test]
+    fn parses_usb_axes_buttons_and_battery_from_documented_offsets() {
+        let mut report = [0u8; 64];
+        report[0] = 0x01; // USB input report ID
+        report[1] = 0x11;
+        report[2] = 0x22;
+        report[3] = 0x33;
+        report[4] = 0x44;
+        report[5] = 0x55;
+        report[6] = 0x66;
+        report[8] = 0x92; // D-pad right + square + triangle
+        report[9] = 0xff; // L1/R1/L2/R2/Create/Options/L3/R3
+        report[10] = 0x07; // PS, touchpad click, mute
+        report[53] = 0x12; // battery level 2, charging state 1
+
+        let parsed = parse_input_report(&report, hidapi::BusType::Usb)
+            .expect("valid DualSense USB report should parse");
+
+        assert_eq!(parsed.left_stick_x, 0x11);
+        assert_eq!(parsed.left_stick_y, 0x22);
+        assert_eq!(parsed.right_stick_x, 0x33);
+        assert_eq!(parsed.right_stick_y, 0x44);
+        assert_eq!(parsed.left_trigger, 0x55);
+        assert_eq!(parsed.right_trigger, 0x66);
+        assert_eq!(parsed.dpad, 2);
+        assert!(parsed.square);
+        assert!(!parsed.cross);
+        assert!(!parsed.circle);
+        assert!(parsed.triangle);
+        assert!(parsed.l1 && parsed.r1 && parsed.l2_pressed && parsed.r2_pressed);
+        assert!(parsed.create && parsed.options && parsed.l3 && parsed.r3);
+        assert!(parsed.ps && parsed.touchpad_click && parsed.mute);
+        assert_eq!(parsed.battery_percent, Some(25));
+        assert_eq!(parsed.charging, Some(true));
+        assert_eq!(parsed.report_age_ms, None);
+    }
+
+    #[test]
+    fn rejects_wrong_report_id_and_short_usb_report() {
+        let mut report = [0u8; 64];
+        report[0] = 0x02;
+        assert!(parse_input_report(&report, hidapi::BusType::Usb).is_none());
+
+        report[0] = 0x01;
+        assert!(parse_input_report(&report[..20], hidapi::BusType::Usb).is_none());
+    }
 }

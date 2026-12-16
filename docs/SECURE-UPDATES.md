@@ -36,8 +36,9 @@ Only after the public key and GitHub secrets are configured should signed update
 1. Generate a permanent key pair once with the Tauri CLI command above. Keep the private key in a safe offline backup.
 2. Add the private key contents as the repository Actions secret `TAURI_SIGNING_PRIVATE_KEY`. If you protected the key with a password, also add `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. Never add the private key to the repository.
 3. Copy the contents of the public `.pub` file into `src-tauri/tauri.release.conf.json`, replacing `REPLACE_WITH_TAURI_PUBLIC_KEY`.
-4. Push a version tag such as `v0.1.3`. The release workflow builds a signed Windows installer and a signed updater bundle, and creates a draft GitHub Release with `latest.json`.
-5. Review and publish the draft release. The installed app then checks the public latest-release feed.
+4. Before tagging, set the same new SemVer version in `package.json`, `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json` (for example `0.1.3`). The release workflow checks that the `v`-prefixed tag matches all three values.
+5. Push the matching version tag (for example `v0.1.3`). The release workflow builds a signed Windows installer and a signed updater bundle, and creates a draft GitHub Release with `latest.json`.
+6. Review and publish the draft release. The installed app then checks the public latest-release feed.
 
 ## Current development state
 

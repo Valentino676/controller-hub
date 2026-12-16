@@ -141,7 +141,7 @@ mod tests {
         assert_eq!(encoded[0], 0x21);
         assert_eq!(encoded[1], 0x00);
         assert_eq!(encoded[2], 0x02);
-        assert_eq!(encoded[6], 0x01);
+        assert_eq!(&encoded[3..7], &[0x00, 0x00, 0x00, 0x38]);
     }
 
     #[test]

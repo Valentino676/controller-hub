@@ -16,14 +16,15 @@ are filtered out rather than shown as supported.
 
 ## Not yet hardware-verified / not yet implemented
 
-- The output report builder is not yet connected to a user-facing control or a persistent
-  HID session. It must not be described as working rumble/LED support until verified on
-  a physical DualSense.
-- Adaptive-trigger effect encoding and output.
+- Rumble, LED and adaptive-trigger test commands are connected to the UI, but the HID
+  output protocol and effects remain experimental until verified on a physical DualSense.
+- HID devices are opened for each operation; a persistent low-latency input session is not
+  implemented yet, so the current diagnostic polling is not a finished gameplay input path.
 - HD audio haptics.
 - Touchpad finger coordinates and motion sensor data.
 - Virtual XInput/DS4 device, HidHide integration, game detection and automatic profile switch.
-- Signed driver packaging, installer, updater and rollback.
+- Signed virtual-driver packaging, virtual XInput/DS4 output, game detection and automatic profile switching.
+- Production signed updater releases and update rollback testing; the updater foundation exists, but requires the permanent signing key.
 
 ## Windows 11 validation
 
