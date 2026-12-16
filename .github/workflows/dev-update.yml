@@ -24,6 +24,47 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  signing-preflight:
+    # Push with [signing-preflight] to validate secrets without publishing a release.
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[signing-preflight]')
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install locked frontend dependencies
+        run: npm ci
+
+      - name: Verify updater signing secrets
+        run: node scripts/validate-signing-env.mjs
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+
+      - name: Verify updater private key matches configured public key
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          $probe = Join-Path $env:RUNNER_TEMP "controller-hub-signing-probe.txt"
+          [System.IO.File]::WriteAllText($probe, "Controller Hub updater key-pair preflight")
+          npm.cmd run tauri -- signer sign "$probe"
+          if ($LASTEXITCODE -ne 0) {
+            throw "Tauri could not sign the updater preflight file."
+          }
+          node scripts/validate-signing-key-match.mjs "$probe.sig"
+          if ($LASTEXITCODE -ne 0) {
+            throw "The GitHub signing key does not match the public key trusted by the app."
+          }
+          Remove-Item "$probe" -ErrorAction SilentlyContinue
+          Remove-Item "$probe.sig" -ErrorAction SilentlyContinue
+
   publish-development-update:
     # A push only publishes when the commit explicitly carries this marker.
     # Manual workflow_dispatch runs remain available as before.
