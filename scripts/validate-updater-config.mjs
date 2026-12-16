@@ -1,0 +1,74 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+
+function fail(message) {
+  console.error('validate-updater-config: ' + message);
+  process.exit(1);
+}
+
+const channel = process.argv[2];
+if (!['dev', 'release'].includes(channel)) {
+  fail('usage: node scripts/validate-updater-config.mjs <dev|release>');
+}
+
+function loadConfig(path) {
+  try {
+    return JSON.parse(readFileSync(resolve(path), 'utf8'));
+  } catch (error) {
+    fail('cannot read valid JSON from ' + path + ': ' + error.message);
+  }
+}
+
+const base = loadConfig('src-tauri/tauri.conf.json');
+const dev = loadConfig('src-tauri/tauri.dev.conf.json');
+const release = loadConfig('src-tauri/tauri.release.conf.json');
+const configs = [base, dev, release];
+
+for (const [index, config] of configs.entries()) {
+  if (config.plugins?.updater?.requireSignedVersion !== true) {
+    fail('requireSignedVersion must be true in updater config ' + (index + 1) + '.');
+  }
+}
+
+const publicKeys = configs.map((config) => config.plugins.updater.pubkey);
+if (publicKeys.some((key) => typeof key !== 'string' || key.length === 0) || new Set(publicKeys).size !== 1) {
+  fail('base, development and release configurations must use the same non-empty updater public key.');
+}
+
+const encodedKey = publicKeys[0];
+const decodedKey = Buffer.from(encodedKey, 'base64');
+if (decodedKey.toString('base64') !== encodedKey) {
+  fail('updater public key is not canonical Base64.');
+}
+const keyLines = decodedKey.toString('utf8').split(/\r?\n/).filter(Boolean);
+if (
+  keyLines.length < 2 ||
+  !/^untrusted comment: minisign public key: [A-F0-9]{16}$/.test(keyLines[0]) ||
+  !/^R[A-Za-z0-9+/]+={0,2}$/.test(keyLines[1])
+) {
+  fail('decoded updater public key is not a valid minisign .pub file header and key line.');
+}
+
+const stableEndpoints = base.plugins.updater.endpoints ?? [];
+if (
+  stableEndpoints.length !== 1 ||
+  !stableEndpoints[0].startsWith('https://') ||
+  !stableEndpoints[0].endsWith('/releases/latest/download/latest.json')
+) {
+  fail('base updater endpoint must be the HTTPS stable latest.json release endpoint.');
+}
+
+const devEndpoints = dev.plugins.updater.endpoints ?? [];
+if (
+  devEndpoints.length !== 1 ||
+  !devEndpoints[0].startsWith('https://') ||
+  !devEndpoints[0].endsWith('/releases/download/dev/latest.json')
+) {
+  fail('development updater endpoint must target the dedicated HTTPS dev release.');
+}
+
+if (channel === 'release' && (release.plugins.updater.endpoints ?? []).length > 0) {
+  fail('release overlay must inherit the stable updater endpoint from the base configuration.');
+}
+
+process.stdout.write('Updater configuration OK (' + channel + ' channel).\n');
