@@ -1,0 +1,93 @@
+name: Publish signed Controller Hub development update
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_version:
+        description: "Next release line, e.g. 0.2.0 (use 0.2.1 after releasing 0.2.0)"
+        required: true
+        type: string
+        default: "0.2.0"
+
+permissions:
+  contents: write
+
+jobs:
+  publish-development-update:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+          targets: x86_64-pc-windows-msvc
+
+      - name: Install frontend dependencies
+        run: npm install
+
+      - name: Prepare increasing development version
+        id: version
+        shell: pwsh
+        env:
+          BASE_VERSION: ${{ inputs.base_version }}
+        run: |
+          $base = $env:BASE_VERSION.Trim()
+          if ($base -notmatch '^\d+\.\d+\.\d+$') {
+            throw "base_version must be a stable SemVer such as 0.2.0."
+          }
+
+          $version = "$base-dev.$env:GITHUB_RUN_NUMBER.$env:GITHUB_RUN_ATTEMPT"
+
+          $package = Get-Content "package.json" -Raw | ConvertFrom-Json
+          $package.version = $version
+          $package | ConvertTo-Json -Depth 100 | Set-Content "package.json" -Encoding utf8
+
+          $tauri = Get-Content "src-tauri/tauri.conf.json" -Raw | ConvertFrom-Json
+          $tauri.version = $version
+          $tauri | ConvertTo-Json -Depth 100 | Set-Content "src-tauri/tauri.conf.json" -Encoding utf8
+
+          $cargoPath = "src-tauri/Cargo.toml"
+          $cargoText = Get-Content $cargoPath -Raw
+          $updatedCargo = [regex]::Replace(
+            $cargoText,
+            '(?m)^version\s*=\s*"[^"]+"',
+            "version = `"$version`"",
+            1
+          )
+          if ($updatedCargo -eq $cargoText) {
+            throw "Could not update the package version in src-tauri/Cargo.toml."
+          }
+          Set-Content -Path $cargoPath -Value $updatedCargo -Encoding utf8
+
+          "version=$version" >> $env:GITHUB_OUTPUT
+          Write-Host "Building signed development version $version"
+
+      - name: Verify updater signing secret
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
+            throw "GitHub Actions secret TAURI_SIGNING_PRIVATE_KEY is missing."
+          }
+
+      - uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          VITE_UPDATER_ENABLED: "true"
+        with:
+          tagName: dev
+          releaseName: "Controller Hub Development Channel"
+          releaseBody: "Signed development update ${{ steps.version.outputs.version }}. This prerelease is for the Controller Hub development installation."
+          releaseDraft: false
+          prerelease: true
+          uploadUpdaterJson: true
+          updaterJsonPreferNsis: true
+          args: "--config src-tauri/tauri.dev.conf.json --bundles nsis"
