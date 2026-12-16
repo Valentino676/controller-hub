@@ -157,3 +157,27 @@ button { font:inherit; }
   .topbar-right { gap:8px; }
   .update-check-button { font-size:9px; padding:0 8px; }
 }
+
+
+/* Help panel and visible profile-load errors */
+.help-panel {
+  display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:18px;
+  width:100%; max-width:1130px; margin:14px auto 0; padding:16px 18px;
+  border:1px solid #303b4b; border-radius:10px; background:#171e28;
+}
+.help-panel > div { display:flex; flex-direction:column; gap:6px; min-width:0; }
+.help-panel strong { color:#e4eaf3; font-size:11px; font-weight:600; }
+.help-panel p { margin:0; color:#9aa8bb; font-size:10px; line-height:1.55; }
+.help-close-button {
+  justify-self:start; align-self:end; border:1px solid #3c4655; border-radius:6px;
+  background:#202936; color:#d5e0ee; padding:7px 10px; font-size:10px; cursor:pointer;
+}
+.help-close-button:hover { border-color:#6389bd; background:#26364b; }
+.profile-error {
+  max-width:760px; margin:0 0 14px; padding:10px 12px;
+  border:1px solid #684447; border-radius:7px; background:#261b1d;
+  color:#e1b5b8; font-size:10px; line-height:1.5;
+}
+@media (max-width:760px) {
+  .help-panel { grid-template-columns:1fr; }
+}
