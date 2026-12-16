@@ -60,13 +60,13 @@ jobs:
           $updatedCargo = [regex]::Replace(
             $cargoText,
             '(?m)^version\s*=\s*"[^"]+"',
-            "version = \`"$version\`"",
-            1
+            ('version = "{0}"' -f $version),
+             1
           )
           if ($updatedCargo -eq $cargoText) {
             throw "Could not update the package version in src-tauri/Cargo.toml."
           }
-          Set-Content -Path $cargoPath -Value $updatedCargo -Encoding utf8
+          Set-Content -Path $cargoPath -Value $updatedCargo -Encoding utf8NoBOM
 
           "version=$version" >> $env:GITHUB_OUTPUT
           Write-Host "Building signed development version $version"
