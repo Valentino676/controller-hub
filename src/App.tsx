@@ -1,0 +1,203 @@
+import { useEffect, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import {
+  Activity, Battery, ChevronRight, CircleHelp, Command, Gamepad2,
+  Gauge, Layers3, Settings2, ShieldCheck, Usb, Zap
+} from "lucide-react";
+
+type Device = {
+  name: string;
+  model: string;
+  transport: string;
+  vendorId: number;
+  productId: number;
+  interfaceNumber: number;
+};
+type ControllerInput = {
+  leftStickX: number; leftStickY: number; rightStickX: number; rightStickY: number;
+  leftTrigger: number; rightTrigger: number; dpad: number;
+  cross: boolean; circle: boolean; square: boolean; triangle: boolean;
+  l1: boolean; r1: boolean; l2Pressed: boolean; r2Pressed: boolean;
+  create: boolean; options: boolean; l3: boolean; r3: boolean; ps: boolean;
+  touchpadClick: boolean; mute: boolean; batteryPercent: number | null;
+  charging: boolean | null; reportAgeMs: number | null;
+};
+type RuntimeStatus = {
+  appVersion: string; platform: string; controllerBackend: string;
+  controllerConnected: boolean; implementationStage: string;
+};
+type GameProfile = {
+  id: string; displayName: string; executableNames: string[];
+  preferredStrategy: string; deadzoneLeft: number; deadzoneRight: number;
+  invertX: boolean; invertY: boolean;
+};
+
+const nav = [
+  { id: "overview", label: "Übersicht", Icon: Gamepad2 },
+  { id: "profiles", label: "Spielprofile", Icon: Layers3 },
+  { id: "mapping", label: "Tastenbelegung", Icon: Settings2 },
+  { id: "performance", label: "Performance", Icon: Gauge },
+];
+
+export default function App() {
+  const [active, setActive] = useState("overview");
+  const [status, setStatus] = useState<RuntimeStatus | null>(null);
+  const [devices, setDevices] = useState<Device[]>([]);
+  const [input, setInput] = useState<ControllerInput | null>(null);
+  const [profiles, setProfiles] = useState<GameProfile[]>([]);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    let mounted = true;
+    const refresh = async () => {
+      try {
+        const [runtime, found, live] = await Promise.all([
+          invoke<RuntimeStatus>("get_runtime_status"),
+          invoke<Device[]>("get_detected_controllers"),
+          invoke<ControllerInput | null>("get_controller_input").catch(() => null),
+        ]);
+        if (!mounted) return;
+        setStatus(runtime);
+        setDevices(found);
+        setInput(live);
+        setError("");
+      } catch (e) {
+        if (mounted) setError(String(e));
+      }
+    };
+    void refresh();
+    const timer = window.setInterval(refresh, 400);
+    void invoke<GameProfile[]>("get_game_profiles")
+      .then((saved) => { if (mounted) setProfiles(saved); })
+      .catch(() => undefined);
+    return () => { mounted = false; window.clearInterval(timer); };
+  }, []);
+
+  const runHardwareTest = async (command: string, args?: Record<string, unknown>) => {
+    try {
+      await invoke(command, args);
+      setError("Befehl gesendet. Hardware-Verhalten muss noch am Controller geprüft werden.");
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const connected = devices.length > 0 || Boolean(status?.controllerConnected);
+  const title = nav.find((item) => item.id === active)?.label ?? "Übersicht";
+  const device = devices[0];
+
+  return (
+    <main className="app-shell">
+      <aside className="sidebar">
+        <div className="brand">
+          <div className="brand-symbol"><Command size={19} /></div>
+          <div className="brand-name">controller<span>hub</span></div>
+        </div>
+        <div className="nav-caption">MENÜ</div>
+        <nav className="navigation">
+          {nav.map(({ id, label, Icon }) => (
+            <button key={id} className={`nav-link ${active === id ? "active" : ""}`} onClick={() => setActive(id)}>
+              <Icon size={17} strokeWidth={1.8} /><span>{label}</span>
+              {active === id && <i className="active-mark" />}
+            </button>
+          ))}
+        </nav>
+        <div className="sidebar-footer">
+          <div className="sidebar-status"><i className={connected ? "status-dot online" : "status-dot"} />{connected ? "Controller verbunden" : "Kein Controller verbunden"}</div>
+          <div className="build-label">VERSION 0.1.2 · USB DEV</div>
+        </div>
+      </aside>
+
+      <section className="main-area">
+        <header className="topbar">
+          <div className="breadcrumb"><span>CONTROLLER HUB</span><b>/</b><strong>{title}</strong></div>
+          <div className="topbar-right"><span className="platform-label">WINDOWS 11</span><button className="help-button" title="Hilfe"><CircleHelp size={17} /></button></div>
+        </header>
+
+        {active === "overview" ? (
+          <div className="page-content">
+            <div className="page-intro">
+              <div>
+                <div className="overline">DEIN GAMING SETUP</div>
+                <h1>Alles verbunden.<br /><span>Alles unter Kontrolle.</span></h1>
+                <p>Ein Ort für deinen PlayStation-Controller und deine PC-Spiele.</p>
+              </div>
+              <div className="intro-symbol"><Gamepad2 size={54} strokeWidth={1.1} /></div>
+            </div>
+
+            <section className="controller-card">
+              <div className="controller-card-main">
+                <div className="card-overline">DEIN CONTROLLER</div>
+                <div className="controller-name">{device?.model ?? "DualSense"} <span>{device?.name ?? "Warte auf Verbindung"}</span></div>
+                <div className="connection-state"><i className={connected ? "status-dot online" : "status-dot"} /> <strong>{connected ? "Verbunden" : "Nicht verbunden"}</strong><span className="state-divider">·</span><span>{device?.transport ?? "USB"}</span></div>
+                <div className="connection-methods"><span><Usb size={15} /> USB-C · USB-only preview</span></div>
+              </div>
+              <div className="controller-visual">
+                <div className="visual-ring" />
+                <Gamepad2 size={190} strokeWidth={0.9} />
+                <div className="symbol-cluster"><b>✕</b><b>○</b><b>□</b><b>△</b></div>
+              </div>
+              <div className="controller-card-bottom">
+                <div className="device-meta"><span>VERBINDUNG</span><strong>{connected ? "Aktiv" : "—"}</strong></div>
+                <div className="device-meta"><span>AKKUSTAND</span><strong>{input?.batteryPercent != null ? `${input.batteryPercent}%` : "—"}</strong></div>
+                <div className="device-meta"><span>ERKENNUNG</span><strong>Automatisch</strong></div>
+              </div>
+            </section>
+
+            <section className="live-input-panel">
+              <div className="live-panel-heading">
+                <div><div className="overline">LIVE INPUT</div><h2>Controller-Eingaben</h2></div>
+                <span className="live-indicator"><i />{input ? "Signal empfangen" : "Warte auf Eingaben"}</span>
+              </div>
+              <div className="live-input-content">
+                <div className="stick-readouts">
+                  <div className="stick-readout"><span>LINKER STICK</span><strong>{input ? `${input.leftStickX}, ${input.leftStickY}` : "—"}</strong></div>
+                  <div className="stick-readout"><span>RECHTER STICK</span><strong>{input ? `${input.rightStickX}, ${input.rightStickY}` : "—"}</strong></div>
+                  <div className="stick-readout"><span>TRIGGER L2 / R2</span><strong>{input ? `${input.leftTrigger} / ${input.rightTrigger}` : "—"}</strong></div>
+                </div>
+                <div className="button-state-row">
+                  {["triangle", "circle", "cross", "square", "l1", "r1", "l2Pressed", "r2Pressed", "create", "options", "l3", "r3", "ps", "touchpadClick"].map((key) => (
+                    <span key={key} className={`input-chip ${input?.[key as keyof ControllerInput] ? "pressed" : ""}`}>{({ triangle: "△", circle: "○", cross: "✕", square: "□" } as Record<string, string>)[key] ?? key.toUpperCase()}</span>
+                  ))}
+                </div>
+              </div>
+            </section>
+
+            <div className="section-title-row"><div><div className="overline">SYSTEM</div><h2>Dein Setup auf einen Blick</h2></div></div>
+            <section className="overview-grid">
+              <article className="info-card"><div className="info-card-head"><Activity size={17} /><span>INPUT ENGINE</span></div><div className="info-value">{input ? "Aktiv" : connected ? "Verbunden" : "Bereit"}</div><p>{input ? "Controller-Eingaben werden empfangen." : "Warte auf einen vollständigen Eingabebericht."}</p></article>
+              <article className="info-card"><div className="info-card-head"><Battery size={17} /><span>AKKUSTAND</span></div><div className="info-value">{input?.batteryPercent ?? "—"}<small>%</small></div><p>{input?.charging ? "Controller wird geladen." : "Warte auf Controller-Telemetrie."}</p></article>
+              <article className="info-card"><div className="info-card-head"><Zap size={17} /><span>LATENZ</span></div><div className="info-value">— <small>ms</small></div><p>Noch keine belastbare Messung verfügbar.</p></article>
+            </section>
+
+            <section className="live-input-panel output-panel">
+              <div className="live-panel-heading"><div><div className="overline">USB HARDWARE TEST</div><h2>DualSense-Ausgabe</h2></div><span className="live-indicator">Nur per USB</span></div>
+              <p className="subpage-description">Die folgenden Tests senden echte Ausgabebefehle an den Controller. Trigger-Effekte sind experimentell und nicht hardware-verifiziert.</p>
+              <div className="output-actions">
+                <button className="test-action" onClick={() => void runHardwareTest("test_controller_rumble")}>Rumble testen</button>
+                {["soft", "firm", "weapon", "off"].map((name) => <button key={name} className="test-action" onClick={() => void runHardwareTest("apply_trigger_preset", { name })}>Trigger: {name === "off" ? "Aus" : name[0].toUpperCase() + name.slice(1)}</button>)}
+              </div>
+              {error && <p className="output-feedback">{error}</p>}
+            </section>
+            <section className="principle-strip"><div className="principle-icon"><ShieldCheck size={19} /></div><div><strong>PlayStation zuerst.</strong><span>Native DualSense-Unterstützung bleibt immer aktiv, wenn ein Spiel sie bietet.</span></div><ChevronRight className="principle-arrow" size={17} /></section>
+          </div>
+        ) : active === "profiles" ? (
+          <div className="page-content subpage">
+            <div className="overline">AUTOMATISCHE KONFIGURATION</div><h1>Spielprofile</h1>
+            <p className="subpage-description">Vordefinierte Profile als Ausgangspunkt. Native Unterstützung bleibt grundsätzlich die erste Wahl.</p>
+            <div className="profile-list">{profiles.map((profile) => <article className="profile-row" key={profile.id}><div className="profile-avatar"><Gamepad2 size={20} /></div><div className="profile-main"><strong>{profile.displayName}</strong><span>{profile.executableNames.join(" · ")}</span></div><div className="profile-meta"><span>DEADZONE</span><strong>{Math.round(profile.deadzoneLeft * 100)}%</strong></div><span className="profile-native">NATIVE FIRST</span></article>)}</div>
+            {profiles.length === 0 && <div className="coming-panel"><strong>Keine Profile vorhanden</strong></div>}
+          </div>
+        ) : (
+          <div className="page-content subpage">
+            <div className="overline">CONTROLLER HUB</div><h1>{title}</h1>
+            <p className="subpage-description">Dieser Bereich ist vorbereitet. Funktionen werden schrittweise ergänzt und erst angezeigt, wenn sie zuverlässig getestet sind.</p>
+            <div className="coming-panel"><div className="coming-icon"><Gamepad2 size={25} /></div><div><strong>{title} wird vorbereitet</strong><span>Die Oberfläche bleibt bewusst übersichtlich. Einstellungen erscheinen erst, wenn die zugehörige Funktion verifiziert ist.</span></div></div>
+          </div>
+        )}
+
+        <footer className="app-footer"><span>{error || status?.implementationStage || "Controller Hub · PlayStation first"}</span><span>BUILD 0.1.2 - DEV</span></footer>
+      </section>
+    </main>
+  );
+}
