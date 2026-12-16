@@ -51,6 +51,8 @@ export default function App() {
   const [profiles, setProfiles] = useState<GameProfile[]>([]);
   const [runtimeError, setRuntimeError] = useState("");
   const [hardwareMessage, setHardwareMessage] = useState("");
+  const [profileError, setProfileError] = useState("");
+  const [helpOpen, setHelpOpen] = useState(false);
   const [availableUpdate, setAvailableUpdate] = useState<Awaited<ReturnType<typeof check>>>(null);
   const [updateState, setUpdateState] = useState<"idle" | "disabled" | "checking" | "current" | "available" | "installing" | "restarting" | "error">("idle");
   const [updateMessage, setUpdateMessage] = useState("");
@@ -77,8 +79,15 @@ export default function App() {
     void refresh();
     const timer = window.setInterval(refresh, 400);
     void invoke<GameProfile[]>("get_game_profiles")
-      .then((saved) => { if (mounted) setProfiles(saved); })
-      .catch(() => undefined);
+      .then((saved) => {
+        if (mounted) {
+          setProfiles(saved);
+          setProfileError("");
+        }
+      })
+      .catch((e) => {
+        if (mounted) setProfileError(String(e));
+      });
     return () => { mounted = false; window.clearInterval(timer); };
   }, []);
 
@@ -184,9 +193,27 @@ export default function App() {
               <RefreshCw size={14} className={updateState === "checking" ? "spinning" : ""} />
               {updateState === "checking" ? "Prüfe …" : updateState === "current" ? "Auf aktuellem Stand" : updateState === "available" ? "Update verfügbar" : "Updates prüfen"}
             </button>
-            <button className="help-button" title="Hilfe"><CircleHelp size={17} /></button>
+            <button className="help-button" title="Hilfe" aria-label="Hilfe" aria-expanded={helpOpen} onClick={() => setHelpOpen((open) => !open)}><CircleHelp size={17} /></button>
           </div>
         </header>
+
+        {helpOpen && (
+          <section className="help-panel" role="dialog" aria-label="Controller Hub Hilfe">
+            <div>
+              <strong>Controller verbinden</strong>
+              <p>Schließe deinen DualSense oder DualSense Edge mit einem USB-C-Datenkabel an. Bluetooth ist in dieser Entwicklungsstufe noch nicht freigeschaltet.</p>
+            </div>
+            <div>
+              <strong>Hardwaretests</strong>
+              <p>Rumble- und Trigger-Tests sind experimentell. Starte sie nicht, während ein Spiel oder Steam Input den Controller aktiv steuert.</p>
+            </div>
+            <div>
+              <strong>Aktueller Entwicklungsstand</strong>
+              <p>Controller Hub prüft USB-Eingaben und stellt Testausgaben bereit. Virtuelle XInput-/DS4-Ausgabe und automatische Spielprofile sind noch nicht implementiert.</p>
+            </div>
+            <button type="button" className="help-close-button" onClick={() => setHelpOpen(false)}>Schließen</button>
+          </section>
+        )}
 
         {updateMessage && (
           <section className={`update-banner ${updateState}`} aria-live="polite">
@@ -275,6 +302,7 @@ export default function App() {
           <div className="page-content subpage">
             <div className="overline">AUTOMATISCHE KONFIGURATION</div><h1>Spielprofile</h1>
             <p className="subpage-description">Vordefinierte Profile als Ausgangspunkt. Native Unterstützung bleibt grundsätzlich die erste Wahl.</p>
+            {profileError && <p className="profile-error">Gespeicherte Profile konnten nicht geladen werden: {profileError}</p>}
             <div className="profile-list">{profiles.map((profile) => <article className="profile-row" key={profile.id}><div className="profile-avatar"><Gamepad2 size={20} /></div><div className="profile-main"><strong>{profile.displayName}</strong><span>{profile.executableNames.join(" · ")}</span></div><div className="profile-meta"><span>DEADZONE</span><strong>{Math.round(profile.deadzoneLeft * 100)}%</strong></div><span className="profile-native">NATIVE FIRST</span></article>)}</div>
             {profiles.length === 0 && <div className="coming-panel"><strong>Keine Profile vorhanden</strong></div>}
           </div>
