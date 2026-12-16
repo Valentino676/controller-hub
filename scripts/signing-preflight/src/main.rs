@@ -10,6 +10,14 @@ fn decode_base64_key(value: &str, description: &str) -> Result<String, Box<dyn E
     })?)
 }
 
+fn display_key_id(key: &PublicKey) -> String {
+    key.keynum()
+        .iter()
+        .rev()
+        .map(|byte| format!("{byte:02X}"))
+        .collect()
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.len() != 3 {
@@ -32,12 +40,23 @@ fn main() -> Result<(), Box<dyn Error>> {
     let secret_key = secret_box.into_secret_key(Some(password))?;
     let derived_public_key = PublicKey::from_secret_key(&secret_key)?;
 
-    // Parse the public key exactly as the Tauri signer library does.
+    // Parse the public key exactly as the Tauri updater does after decoding its config value.
     let configured_public_key = PublicKeyBox::from_string(&public_key_text)?.into_public_key()?;
-    let key_pair_matches = derived_public_key.to_bytes() == configured_public_key.to_bytes();
+    let derived_bytes = derived_public_key.to_bytes();
+    let configured_bytes = configured_public_key.to_bytes();
+    let key_id_matches = derived_public_key.keynum() == configured_public_key.keynum();
+    let algorithm_matches = derived_public_key.algorithm() == configured_public_key.algorithm();
+    let public_material_matches = derived_bytes.get(10..) == configured_bytes.get(10..);
+    let key_pair_matches = derived_public_key == configured_public_key;
+
+    println!("DERIVED_PUBLIC_KEY_ID={}", display_key_id(&derived_public_key));
+    println!("CONFIGURED_PUBLIC_KEY_ID={}", display_key_id(&configured_public_key));
+    println!("KEY_ID_MATCH={key_id_matches}");
+    println!("ALGORITHM_MATCH={algorithm_matches}");
+    println!("PUBLIC_KEY_MATERIAL_MATCH={public_material_matches}");
     println!("PRIVATE_PUBLIC_KEY_MATCH={key_pair_matches}");
 
-    // Verify with the same minisign implementation used by the Tauri CLI that creates updates.
+    // Verify with the same minisign implementation used by the Tauri signer.
     let signature_box = SignatureBox::from_string(&signature_text)?;
     let signer_result = minisign::verify(
         &configured_public_key,
@@ -47,13 +66,19 @@ fn main() -> Result<(), Box<dyn Error>> {
         false,
         false,
     );
-    println!("TAURI_SIGNER_LIBRARY_VERIFY={}", signer_result.is_ok());
+    match &signer_result {
+        Ok(()) => println!("TAURI_SIGNER_LIBRARY_VERIFY=true"),
+        Err(error) => println!("TAURI_SIGNER_LIBRARY_VERIFY=false: {error}"),
+    }
 
     // Verify with the exact minisign-verify implementation used by the installed app.
     let app_public_key = AppPublicKey::decode(&public_key_text)?;
     let app_signature = AppSignature::decode(&signature_text)?;
     let app_result = app_public_key.verify(&signed_file, &app_signature, true);
-    println!("APP_UPDATER_VERIFY={}", app_result.is_ok());
+    match &app_result {
+        Ok(()) => println!("APP_UPDATER_VERIFY=true"),
+        Err(error) => println!("APP_UPDATER_VERIFY=false: {error}"),
+    }
 
     if !key_pair_matches {
         return Err("The GitHub private key does not derive the public key embedded in Controller Hub.".into());
