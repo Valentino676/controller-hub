@@ -81,7 +81,7 @@ impl ControllerService {
         #[cfg(target_os = "windows")]
         {
             let mut feedback = super::output::UsbFeedback::default();
-            feedback.rumble_control_enabled = true;
+            feedback.update_rumble = true;
             feedback.rumble_left = 150;
             feedback.rumble_right = 210;
             Self::write_feedback(feedback)?;
