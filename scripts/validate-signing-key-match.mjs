@@ -59,4 +59,5 @@ if (!publicKeyId.equals(signatureKeyId)) {
   );
 }
 
-process.stdout.write('Updater signing key matches the configured public key (key ID ' + publicKeyId.toString('hex') + ').\n');
+const displayKeyId = Buffer.from(publicKeyId).reverse().toString('hex').toUpperCase();
+process.stdout.write('Updater signing key matches the configured public key (key ID ' + displayKeyId + ').\n');
