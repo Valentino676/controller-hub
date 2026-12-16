@@ -8,6 +8,8 @@ on:
       - "src/**"
       - "src-tauri/src/**"
       - ".github/workflows/dev-update.yml"
+      - "scripts/signing-preflight/**"
+      - "scripts/validate-signing-key-match.mjs"
   workflow_dispatch:
     inputs:
       base_version:
