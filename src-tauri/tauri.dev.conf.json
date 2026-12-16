@@ -1,0 +1,14 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "untrusted comment: minisign public key: A637FC3BDC2D3BD2\nRWTSOy3cO/w3pvGx+fZ8nxZTIHiKyUgqdp8nfVxg89PlZXUU152A2SWu",
+      "endpoints": [
+        "https://github.com/Valentino676/controller-hub/releases/download/dev/latest.json"
+      ]
+    }
+  }
+}
