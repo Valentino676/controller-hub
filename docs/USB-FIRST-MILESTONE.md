@@ -43,22 +43,25 @@ signature enforcement. The USB output report should only be enabled after verify
 controller's HID interface and confirming the write succeeds.
 
 
-## Windows CI artifact
+## Windows CI validation
 
-The GitHub Actions workflow now builds a Windows x64 NSIS installer and uploads it
-as the `controller-hub-windows-x64` workflow artifact after the frontend build and
-Rust tests pass. This installer contains the app only; it does not install a virtual
-gamepad driver. Driver installation is intentionally not bundled until a signed,
-supported backend and its redistribution terms are verified.
+The normal GitHub Actions workflow runs on Windows x64 and validates the frontend build
+and Rust tests. It also persists the generated `package-lock.json` and
+`src-tauri/Cargo.lock` files so dependency versions remain reproducible.
 
+This validation workflow does **not** create or upload a Windows installer. Signed
+development installers and updater packages are produced only by the separate,
+manually triggered development-update workflow. Stable signed packages use the
+tag-triggered release workflow.
 
 ## USB output implementation (0.1.2 development)
 
-- Added a pure USB output report builder for report ID `0x02`.
+- Added a USB output report builder for report ID `0x02`, with explicit update flags so Off and zero-rumble commands are transmitted intentionally.
+- Added product-specific report lengths for DualSense (48 wire bytes) and DualSense Edge (64 wire bytes).
 - Added conservative Feedback and Weapon adaptive-trigger presets plus Off.
 - Added explicit UI actions for a short rumble test and trigger presets.
 - Writes are restricted to Sony DualSense/Edge USB HID gamepad interface (usage page
   `0x01`, usage `0x05`); no Bluetooth output path exists.
-- The output path still requires compilation and physical-device validation on Windows.
+- The report layout and output flags are covered by unit tests, but rumble, LEDs and trigger effects still require physical-device validation on Windows.
   Games may overwrite trigger effects; do not run the test while a game is controlling
   the controller. HD audio haptics are not implemented by this classic HID rumble path.
