@@ -12,6 +12,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: controller-hub-dev-update
+  cancel-in-progress: false
+
 jobs:
   publish-development-update:
     runs-on: windows-latest
