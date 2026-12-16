@@ -25,9 +25,17 @@ if (typeof encodedPublicKey !== 'string' || !encodedPublicKey) {
 
 let signatureText;
 try {
-  signatureText = readFileSync(resolve(signaturePath), 'utf8');
+  signatureText = readFileSync(resolve(signaturePath), 'utf8').trim();
 } catch (error) {
   fail('cannot read generated test signature: ' + error.message);
+}
+
+// Tauri's signer may store the raw Minisign text or its Base64-encoded public form.
+if (!signatureText.includes('untrusted comment: signature from tauri secret key')) {
+  const decodedSignature = Buffer.from(signatureText, 'base64').toString('utf8');
+  if (decodedSignature.includes('untrusted comment: signature from tauri secret key')) {
+    signatureText = decodedSignature;
+  }
 }
 
 const publicKeyLines = Buffer.from(encodedPublicKey, 'base64').toString('utf8').trim().split(/\r?\n/);
@@ -45,8 +53,13 @@ if (publicKeyBytes.length !== 42 || signatureBytes.length !== 74) {
   fail('unexpected minisign payload length; refusing to publish an unverified update.');
 }
 
-if (!publicKeyBytes.subarray(0, 2).equals(signatureBytes.subarray(0, 2))) {
-  fail('the generated signature uses a different algorithm from the configured public key.');
+// Minisign encodes the public-key and signature algorithm markers differently:
+ // public keys use "Ed", while signature payloads use "ED".
+if (
+  publicKeyBytes.subarray(0, 2).toString('ascii') !== 'Ed' ||
+  signatureBytes.subarray(0, 2).toString('ascii') !== 'ED'
+) {
+  fail('unexpected Minisign algorithm marker in the public key or signature.');
 }
 
 const publicKeyId = publicKeyBytes.subarray(2, 10);
