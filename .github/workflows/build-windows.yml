@@ -6,7 +6,7 @@ on:
     branches: [main]
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: validation-${{ github.ref }}
@@ -35,3 +35,21 @@ jobs:
 
       - name: Run Rust tests
         run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Persist generated dependency lockfiles
+        shell: pwsh
+        run: |
+          if (!(Test-Path "package-lock.json") -or !(Test-Path "src-tauri/Cargo.lock")) {
+            throw "npm install and cargo test should have generated both lockfiles."
+          }
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- package-lock.json src-tauri/Cargo.lock
+          git diff --cached --quiet
+          if ($LASTEXITCODE -ne 0) {
+            git commit -m "Add dependency lockfiles"
+            git push origin HEAD:main
+          } else {
+            Write-Host "Dependency lockfiles are already committed."
+          }
