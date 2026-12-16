@@ -13,6 +13,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@v4
         with:
@@ -23,47 +25,31 @@ jobs:
           toolchain: stable
           targets: x86_64-pc-windows-msvc
 
-      - name: Install frontend dependencies
-        run: npm install
+      - name: Test release and updater preflight scripts
+        run: node --test scripts/prepare-dev-version.test.mjs scripts/workflow-preflight.test.mjs
 
-      - name: Verify release tag matches app version
-        shell: pwsh
-        run: |
-          $tagVersion = $env:GITHUB_REF_NAME -replace '^v', ''
-          $package = Get-Content "package.json" -Raw | ConvertFrom-Json
-          $tauri = Get-Content "src-tauri/tauri.conf.json" -Raw | ConvertFrom-Json
-          $cargoText = Get-Content "src-tauri/Cargo.toml" -Raw
-          $cargoMatch = [regex]::Match($cargoText, '(?m)^version\s*=\s*"([^"]+)"')
-          if (-not $cargoMatch.Success) {
-            throw "Could not read the app version from src-tauri/Cargo.toml."
-          }
-          $versions = @($package.version, $tauri.version, $cargoMatch.Groups[1].Value)
-          if ($versions | Where-Object { $_ -ne $tagVersion }) {
-            throw "Release tag $tagVersion must match package.json, tauri.conf.json and Cargo.toml versions: $($versions -join ', '). Update all three versions before tagging."
-          }
+      - name: Verify release tag and lockfile versions
+        run: node scripts/validate-release-version.mjs
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
 
-      - name: Validate updater public key format
-        shell: pwsh
-        run: |
-          $cfg = Get-Content "src-tauri/tauri.release.conf.json" -Raw | ConvertFrom-Json
-          try {
-            $decoded = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($cfg.plugins.updater.pubkey))
-          } catch {
-            throw "Updater pubkey must be Base64-encoded full minisign .pub file content."
-          }
-          $lines = @($decoded -split '\r?\n' | Where-Object { $_ -ne "" })
-          if ($lines.Count -lt 2 -or $lines[0] -notmatch '^untrusted comment: minisign public key:' -or $lines[1] -notmatch '^R[A-Za-z0-9+/]+={0,2}$') {
-            throw "Decoded updater pubkey is not in the expected minisign public-key format."
-          }
+      - name: Install locked frontend dependencies
+        run: npm ci
 
-      - name: Verify updater signing configuration
-        shell: pwsh
+      - name: Build frontend
+        run: npm run build
+
+      - name: Run locked Rust tests
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+
+      - name: Validate updater configuration and channel
+        run: node scripts/validate-updater-config.mjs release
+
+      - name: Verify updater signing secrets
+        run: node scripts/validate-signing-env.mjs
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-        run: |
-          if ([string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
-            throw "GitHub Actions secret TAURI_SIGNING_PRIVATE_KEY is missing."
-          }
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
 
       - uses: tauri-apps/tauri-action@v1
         env:

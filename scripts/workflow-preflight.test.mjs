@@ -1,0 +1,98 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { test } from 'node:test';
+
+const configScript = resolve('scripts/validate-updater-config.mjs');
+const releaseScript = resolve('scripts/validate-release-version.mjs');
+const publicKey = 'dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IERBNDU2OEU2REZFNDhEQjUKUldTMWplVGY1bWhGMmtiMnJBZENhamJrWm1qbzVDOXAyOWlvT1V1TnlIVXpWWnZOUzAvc2MrQTUK';
+
+function writeJson(path, value) {
+  writeFileSync(path, JSON.stringify(value, null, 2) + '\n');
+}
+
+function spawn(script, args, cwd, env = {}) {
+  return spawnSync(process.execPath, [script, ...args], {
+    cwd,
+    encoding: 'utf8',
+    env: { ...process.env, ...env },
+  });
+}
+
+function createConfigFixture() {
+  const directory = mkdtempSync(join(tmpdir(), 'controller-hub-config-test-'));
+  mkdirSync(join(directory, 'src-tauri'));
+  const updater = { pubkey: publicKey, requireSignedVersion: true };
+  writeJson(join(directory, 'src-tauri/tauri.conf.json'), {
+    plugins: { updater: { ...updater, endpoints: ['https://github.com/example/controller-hub/releases/latest/download/latest.json'] } },
+  });
+  writeJson(join(directory, 'src-tauri/tauri.dev.conf.json'), {
+    plugins: { updater: { ...updater, endpoints: ['https://github.com/example/controller-hub/releases/download/dev/latest.json'] } },
+  });
+  writeJson(join(directory, 'src-tauri/tauri.release.conf.json'), {
+    plugins: { updater: { ...updater } },
+  });
+  return directory;
+}
+
+test('accepts consistent signed-version config for dev and stable channels', () => {
+  const directory = createConfigFixture();
+  try {
+    for (const channel of ['dev', 'release']) {
+      const result = spawn(configScript, [channel], directory);
+      assert.equal(result.status, 0, result.stderr);
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('rejects different public keys across Tauri configs', () => {
+  const directory = createConfigFixture();
+  try {
+    const path = join(directory, 'src-tauri/tauri.release.conf.json');
+    const config = JSON.parse(readFileSync(path, 'utf8'));
+    config.plugins.updater.pubkey = publicKey.slice(0, -4) + 'AAAA';
+    writeJson(path, config);
+    const result = spawn(configScript, ['release'], directory);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /same non-empty updater public key/);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+function createReleaseFixture() {
+  const directory = mkdtempSync(join(tmpdir(), 'controller-hub-release-test-'));
+  mkdirSync(join(directory, 'src-tauri'));
+  const version = '1.0.0';
+  writeJson(join(directory, 'package.json'), { name: 'controller-hub', version });
+  writeJson(join(directory, 'package-lock.json'), {
+    name: 'controller-hub',
+    version,
+    lockfileVersion: 3,
+    packages: { '': { name: 'controller-hub', version } },
+  });
+  writeJson(join(directory, 'src-tauri/tauri.conf.json'), { version });
+  writeFileSync(join(directory, 'src-tauri/Cargo.toml'), '[package]\nname = "controller-hub"\nversion = "' + version + '"\nedition = "2021"\n');
+  writeFileSync(join(directory, 'src-tauri/Cargo.lock'), '[[package]]\nname = "controller-hub"\nversion = "' + version + '"\n');
+  return directory;
+}
+
+test('accepts stable tag only when every manifest and lockfile agrees', () => {
+  const directory = createReleaseFixture();
+  try {
+    const success = spawn(releaseScript, [], directory, { RELEASE_TAG: 'v1.0.0' });
+    assert.equal(success.status, 0, success.stderr);
+
+    const mismatchPath = join(directory, 'src-tauri/Cargo.lock');
+    writeFileSync(mismatchPath, '[[package]]\nname = "controller-hub"\nversion = "0.9.9"\n');
+    const mismatch = spawn(releaseScript, [], directory, { RELEASE_TAG: 'v1.0.0' });
+    assert.notEqual(mismatch.status, 0);
+    assert.match(mismatch.stderr, /does not match all manifests and lockfiles/);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
