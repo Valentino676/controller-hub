@@ -38,7 +38,7 @@ jobs:
         id: version
         shell: pwsh
         env:
-          BASE_VERSION: \${{ inputs.base_version }}
+          BASE_VERSION: ${{ inputs.base_version }}
         run: |
           $base = $env:BASE_VERSION.Trim()
           if ($base -notmatch '^\d+\.\d+\.\d+$') {
@@ -88,7 +88,7 @@ jobs:
       - name: Verify updater signing secret
         shell: pwsh
         env:
-          TAURI_SIGNING_PRIVATE_KEY: \${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         run: |
           if ([string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
             throw "GitHub Actions secret TAURI_SIGNING_PRIVATE_KEY is missing."
@@ -96,14 +96,14 @@ jobs:
 
       - uses: tauri-apps/tauri-action@v1
         env:
-          GITHUB_TOKEN: \${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: \${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: \${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           VITE_UPDATER_ENABLED: "true"
         with:
           tagName: dev
           releaseName: "Controller Hub Development Channel"
-          releaseBody: "Signed development update \${{ steps.version.outputs.version }}. This prerelease is for the Controller Hub development installation."
+          releaseBody: "Signed development update ${{ steps.version.outputs.version }}. This prerelease is for the Controller Hub development installation."
           releaseDraft: false
           prerelease: true
           uploadUpdaterJson: true
