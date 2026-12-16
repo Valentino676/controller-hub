@@ -37,6 +37,11 @@ jobs:
         with:
           node-version: 22
 
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+          targets: x86_64-pc-windows-msvc
+
       - name: Install locked frontend dependencies
         run: npm ci
 
