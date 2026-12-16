@@ -1,8 +1,6 @@
-//! DualSense USB output report (report ID 0x02).
-//!
-//! The common USB report is 48 bytes total (report ID + 47-byte payload).
-//! DualSense Edge exposes a 64-byte USB output report; its extra trailing bytes
-//! are reserved and remain zero. Bluetooth framing is intentionally not supported.
+//! DualSense USB output report (HID report ID 0x02).
+//! The common USB report contains the report ID plus the 47-byte SetStateData payload.
+//! DualSense Edge declares a larger 63-byte payload; the remaining bytes are zero-padded.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TriggerEffect {
@@ -56,12 +54,17 @@ pub struct UsbFeedback {
     pub blue: u8,
     pub player_leds: u8,
     pub mute_led: u8,
-    /// Explicitly send motor values even when both are zero (required to stop rumble).
-    pub rumble_control_enabled: bool,
-    /// Explicitly send both trigger blocks, including Off (required to clear old effects).
-    pub trigger_control_enabled: bool,
     pub right_trigger: TriggerEffect,
     pub left_trigger: TriggerEffect,
+    /// Send motor values, including zero to stop a previous rumble effect.
+    pub update_rumble: bool,
+    /// Send the R2 effect, including Off to clear a previous effect.
+    pub update_right_trigger: bool,
+    /// Send the L2 effect, including Off to clear a previous effect.
+    pub update_left_trigger: bool,
+    pub update_mute_led: bool,
+    pub update_player_leds: bool,
+    pub update_lightbar: bool,
 }
 
 impl Default for UsbFeedback {
@@ -74,81 +77,94 @@ impl Default for UsbFeedback {
             blue: 255,
             player_leds: 0x04,
             mute_led: 0,
-            rumble_control_enabled: false,
-            trigger_control_enabled: false,
             right_trigger: TriggerEffect::Off,
             left_trigger: TriggerEffect::Off,
+            update_rumble: false,
+            update_right_trigger: false,
+            update_left_trigger: false,
+            update_mute_led: false,
+            update_player_leds: false,
+            update_lightbar: false,
         }
     }
 }
 
-/// Builds the 48-byte DualSense USB report: report ID plus the common 47-byte payload.
+/// Builds the common USB report for a standard DualSense (report ID + 47-byte payload).
+///
+/// The three valid-flag bytes are independent: a value is only applied when its matching
+/// update flag is set. This distinction is essential for explicitly stopping rumble and
+/// clearing an adaptive-trigger effect without overwriting unrelated controller state.
 pub fn build_usb_output_report(feedback: UsbFeedback) -> [u8; 48] {
     let mut report = [0u8; 48];
     report[0] = 0x02;
 
-    let mut flags0 = 0u8;
-    if feedback.rumble_control_enabled
-        || feedback.rumble_left != 0
-        || feedback.rumble_right != 0
-    {
-        flags0 |= 0x03; // rumble emulation + use motor rumble
+    let mut valid_flag0 = 0u8;
+    if feedback.update_rumble {
+        // Enable rumble emulation and select the rumble motors. These flags must also be
+        // present when both motor values are zero, otherwise the controller keeps its
+        // previous motor state instead of applying the stop command.
+        valid_flag0 |= 0x03;
     }
-    if feedback.trigger_control_enabled || feedback.right_trigger != TriggerEffect::Off {
-        flags0 |= 0x04; // allow R2 trigger effect
+    if feedback.update_right_trigger {
+        valid_flag0 |= 0x04;
     }
-    if feedback.trigger_control_enabled || feedback.left_trigger != TriggerEffect::Off {
-        flags0 |= 0x08; // allow L2 trigger effect
+    if feedback.update_left_trigger {
+        valid_flag0 |= 0x08;
     }
-    report[1] = flags0;
+    report[1] = valid_flag0;
 
-    // Valid flag 1: mute LED, lightbar color and player indicator control.
-    report[2] = 0x15;
-    report[3] = feedback.rumble_right;
-    report[4] = feedback.rumble_left;
+    let mut valid_flag1 = 0u8;
+    if feedback.update_mute_led {
+        valid_flag1 |= 0x01;
+        // Mute LED mode is payload byte 8, i.e. wire byte 9.
+        report[9] = feedback.mute_led;
+    }
+    if feedback.update_lightbar {
+        valid_flag1 |= 0x04;
+        report[45] = feedback.red;
+        report[46] = feedback.green;
+        report[47] = feedback.blue;
+    }
+    if feedback.update_player_leds {
+        valid_flag1 |= 0x10;
+        report[44] = feedback.player_leds & 0x1f;
+    }
+    report[2] = valid_flag1;
 
-    // USB report ID is byte 0. Mute LED is payload byte 8 (report byte 9);
-    // report byte 10 is the separate power-save control and remains untouched.
-    report[9] = feedback.mute_led;
+    // Trigger blocks are 11 bytes each in the common payload.
+    // R2 payload bytes 10-20 => wire bytes 11-21.
+    if feedback.update_right_trigger {
+        report[11..22].copy_from_slice(&feedback.right_trigger.encode());
+    }
+    // L2 payload bytes 21-31 => wire bytes 22-32.
+    if feedback.update_left_trigger {
+        report[22..33].copy_from_slice(&feedback.left_trigger.encode());
+    }
 
-    // Trigger blocks are 11 bytes each in the reserved output payload area:
-    // R2 = report bytes 11..21; L2 = report bytes 22..32.
-    report[11..22].copy_from_slice(&feedback.right_trigger.encode());
-    report[22..33].copy_from_slice(&feedback.left_trigger.encode());
-
-    // Player LEDs and RGB lightbar are payload bytes 43..46.
-    report[44] = feedback.player_leds & 0x1f;
-    report[45] = feedback.red;
-    report[46] = feedback.green;
-    report[47] = feedback.blue;
     report
 }
 
-/// Returns a USB output report sized for the selected controller model.
-///
-/// DualSense uses 48 wire bytes. DualSense Edge declares a 64-byte output report;
-/// its additional trailing bytes are reserved and sent as zeroes.
+/// Builds a report using the output-report size declared by the connected Sony product.
+/// The DualSense uses 48 wire bytes; the DualSense Edge uses 64. The common 48-byte block
+/// is identical and the Edge's additional descriptor bytes are zero-filled.
 pub fn build_usb_output_report_for_product(
     feedback: UsbFeedback,
     product_id: u16,
 ) -> Result<Vec<u8>, String> {
+    let wire_len = match product_id {
+        0x0ce6 => 48, // DualSense
+        0x0df2 => 64, // DualSense Edge
+        other => return Err(format!("Nicht unterstützte DualSense-Produkt-ID: 0x{other:04x}")),
+    };
+
     let common = build_usb_output_report(feedback);
-    match product_id {
-        0x0ce6 => Ok(common.to_vec()),
-        0x0df2 => {
-            let mut report = vec![0u8; 64];
-            report[..common.len()].copy_from_slice(&common);
-            Ok(report)
-        }
-        other => Err(format!("Nicht unterstützte DualSense-Produkt-ID: 0x{other:04x}")),
-    }
+    let mut report = vec![0u8; wire_len];
+    report[..common.len()].copy_from_slice(&common);
+    Ok(report)
 }
 
 pub fn preset(name: &str) -> Result<UsbFeedback, String> {
-    let mut feedback = UsbFeedback {
-        trigger_control_enabled: true,
-        ..UsbFeedback::default()
-    };
+    let mut feedback = UsbFeedback::default();
     let effect = match name {
         "off" => TriggerEffect::Off,
         "soft" => TriggerEffect::Feedback { position: 5, strength: 3 },
@@ -158,6 +174,8 @@ pub fn preset(name: &str) -> Result<UsbFeedback, String> {
     };
     feedback.right_trigger = effect;
     feedback.left_trigger = effect;
+    feedback.update_right_trigger = true;
+    feedback.update_left_trigger = true;
     Ok(feedback)
 }
 
@@ -166,53 +184,50 @@ mod tests {
     use super::*;
 
     #[test]
-    fn report_uses_usb_id_and_documented_offsets() {
-        let mut f = UsbFeedback::default();
-        f.rumble_left = 0x22;
-        f.rumble_right = 0x77;
-        f.red = 1;
-        f.green = 2;
-        f.blue = 3;
-        f.player_leds = 0x1f;
-        f.right_trigger = TriggerEffect::Feedback { position: 2, strength: 6 };
+    fn report_uses_usb_id_and_documented_field_offsets() {
+        let mut feedback = UsbFeedback::default();
+        feedback.rumble_left = 0x22;
+        feedback.rumble_right = 0x77;
+        feedback.red = 1;
+        feedback.green = 2;
+        feedback.blue = 3;
+        feedback.player_leds = 0x1f;
+        feedback.mute_led = 1;
+        feedback.right_trigger = TriggerEffect::Feedback { position: 2, strength: 6 };
+        feedback.update_rumble = true;
+        feedback.update_right_trigger = true;
+        feedback.update_left_trigger = true;
+        feedback.update_mute_led = true;
+        feedback.update_player_leds = true;
+        feedback.update_lightbar = true;
 
-        let report = build_usb_output_report(f);
+        let report = build_usb_output_report(feedback);
         assert_eq!(report.len(), 48);
         assert_eq!(report[0], 0x02);
+        assert_eq!(report[1] & 0x0f, 0x0f);
+        assert_eq!(report[2], 0x15);
         assert_eq!(&report[3..5], &[0x77, 0x22]);
-        assert_eq!(report[11], 0x21);
-        assert_eq!(report[22], 0x05);
+        assert_eq!(report[9], 1); // mute LED
+        assert_eq!(report[10], 0); // power-save control remains untouched
+        assert_eq!(report[11], 0x21); // R2 begins at wire byte 11
+        assert_eq!(report[22], 0x05); // L2 begins at wire byte 22
         assert_eq!(report[44], 0x1f);
         assert_eq!(&report[45..48], &[1, 2, 3]);
     }
 
     #[test]
-    fn mute_led_does_not_overwrite_power_save_control() {
-        let f = UsbFeedback { mute_led: 0x02, ..UsbFeedback::default() };
-        let report = build_usb_output_report(f);
-
-        assert_eq!(report[9], 0x02);
-        assert_eq!(report[10], 0x00);
-        assert_ne!(report[2] & 0x01, 0);
-    }
-
-    #[test]
-    fn zero_rumble_can_be_sent_as_an_explicit_stop_command() {
-        let f = UsbFeedback {
-            rumble_control_enabled: true,
-            rumble_left: 0,
-            rumble_right: 0,
-            ..UsbFeedback::default()
-        };
-        let report = build_usb_output_report(f);
+    fn zero_rumble_is_still_sent_as_an_update() {
+        let mut feedback = UsbFeedback::default();
+        feedback.update_rumble = true;
+        let report = build_usb_output_report(feedback);
 
         assert_eq!(report[1] & 0x03, 0x03);
         assert_eq!(&report[3..5], &[0, 0]);
     }
 
     #[test]
-    fn off_preset_enables_both_trigger_blocks_to_clear_previous_effects() {
-        let feedback = preset("off").expect("off preset should exist");
+    fn off_trigger_presets_are_explicitly_sent() {
+        let feedback = preset("off").unwrap();
         let report = build_usb_output_report(feedback);
 
         assert_eq!(report[1] & 0x0c, 0x0c);
@@ -237,27 +252,29 @@ mod tests {
     }
 
     #[test]
-    fn report_is_zero_initialized() {
-        let report = build_usb_output_report(UsbFeedback::default());
-        assert_eq!(report[5], 0);
-        assert_eq!(report[10], 0);
-        assert_eq!(report[11 + 10], 0);
-        assert_eq!(report[22 + 10], 0);
+    fn standard_dualsense_report_is_48_bytes() {
+        let report = build_usb_output_report_for_product(UsbFeedback::default(), 0x0ce6).unwrap();
+        assert_eq!(report.len(), 48);
+        assert_eq!(report[0], 0x02);
     }
 
     #[test]
-    fn dualsense_edge_report_has_64_bytes_and_zeroed_reserved_tail() {
-        let feedback = UsbFeedback::default();
-        let report = build_usb_output_report_for_product(feedback, 0x0df2)
-            .expect("DualSense Edge should be supported");
-
+    fn dualsense_edge_report_is_64_bytes_and_zero_padded() {
+        let report = build_usb_output_report_for_product(UsbFeedback::default(), 0x0df2).unwrap();
         assert_eq!(report.len(), 64);
-        assert_eq!(report[0], 0x02);
         assert!(report[48..].iter().all(|byte| *byte == 0));
     }
 
     #[test]
-    fn unsupported_product_id_is_rejected() {
-        assert!(build_usb_output_report_for_product(UsbFeedback::default(), 0x0001).is_err());
+    fn unknown_product_id_is_rejected() {
+        assert!(build_usb_output_report_for_product(UsbFeedback::default(), 0xffff).is_err());
+    }
+
+    #[test]
+    fn report_is_zero_initialized_when_no_fields_are_updated() {
+        let report = build_usb_output_report(UsbFeedback::default());
+        assert_eq!(report[1], 0);
+        assert_eq!(report[2], 0);
+        assert!(report[3..].iter().all(|byte| *byte == 0));
     }
 }
