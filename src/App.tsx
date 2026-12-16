@@ -171,7 +171,7 @@ export default function App() {
         </nav>
         <div className="sidebar-footer">
           <div className="sidebar-status"><i className={connected ? "status-dot online" : "status-dot"} />{connected ? "Controller verbunden" : "Kein Controller verbunden"}</div>
-          <div className="build-label">VERSION 0.1.2 · USB DEV</div>
+          <div className="build-label">VERSION {status?.appVersion ?? "0.1.2"} · USB DEV</div>
         </div>
       </aside>
 
@@ -286,7 +286,7 @@ export default function App() {
           </div>
         )}
 
-        <footer className="app-footer"><span>{runtimeError || status?.implementationStage || "Controller Hub · PlayStation first"}</span><span>BUILD 0.1.2 - DEV</span></footer>
+        <footer className="app-footer"><span>{runtimeError || status?.implementationStage || "Controller Hub · PlayStation first"}</span><span>BUILD {status?.appVersion ?? "0.1.2"} - DEV</span></footer>
       </section>
     </main>
   );
