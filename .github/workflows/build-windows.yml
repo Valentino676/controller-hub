@@ -27,6 +27,12 @@ jobs:
           toolchain: stable
           targets: x86_64-pc-windows-msvc
 
+      - name: Test updater and version preflight scripts
+        run: node --test scripts/prepare-dev-version.test.mjs scripts/workflow-preflight.test.mjs
+
+      - name: Validate updater configuration
+        run: node scripts/validate-updater-config.mjs dev
+
       - name: Install frontend dependencies
         run: npm ci
 
