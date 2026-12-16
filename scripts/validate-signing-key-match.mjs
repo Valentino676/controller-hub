@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 function fail(message) {
@@ -70,6 +70,14 @@ if (!publicKeyId.equals(signatureKeyId)) {
     'Configured public key ID: ' + publicKeyId.toString('hex') +
     '; signing key ID: ' + signatureKeyId.toString('hex') + '.'
   );
+}
+
+// Export normalized inputs so the updater's exact Minisign verifier can test them too.
+try {
+  writeFileSync(resolve(signaturePath + '.raw'), signatureText.endsWith('\n') ? signatureText : signatureText + '\n', 'utf8');
+  writeFileSync(resolve(signaturePath + '.pub'), Buffer.from(encodedPublicKey, 'base64'));
+} catch (error) {
+  fail('cannot prepare normalized signature-verification inputs: ' + error.message);
 }
 
 const displayKeyId = Buffer.from(publicKeyId).reverse().toString('hex').toUpperCase();
