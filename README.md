@@ -22,7 +22,7 @@ Windows 11 DualSense Controller Hub — USB-first development scaffold (v0.1.2).
 
 ## In-app updates
 
-The app has a manual update-check button and uses the Tauri updater plugin with GitHub Releases as its intended update source. Signed update distribution remains disabled until the permanent updater key is configured and a release has been verified. See `docs/SECURE-UPDATES.md`.
+Controller Hub has separate signed development and stable update feeds. Normal pushes to `main` validate the frontend and Rust code without building a Windows installer. A manually triggered GitHub Actions workflow publishes a signed development update to the `dev` prerelease; the installed development app can then install it in place. Stable releases remain separate. See `docs/SECURE-UPDATES.md`.
 
 ## Development
 Requires Node.js, Rust stable with the MSVC toolchain, and the Tauri 2 Windows prerequisites.
