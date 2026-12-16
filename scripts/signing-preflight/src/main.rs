@@ -1,0 +1,65 @@
+use base64::{engine::general_purpose::STANDARD, Engine};
+use minisign::{PublicKey, PublicKeyBox, SecretKeyBox, SignatureBox};
+use minisign_verify::{PublicKey as AppPublicKey, Signature as AppSignature};
+use std::{env, error::Error, fs, io::Cursor, path::Path};
+
+fn decode_base64_key(value: &str, description: &str) -> Result<String, Box<dyn Error>> {
+    let decoded = STANDARD.decode(value.trim())?;
+    Ok(String::from_utf8(decoded).map_err(|error| {
+        format!("{description} is not valid UTF-8: {error}")
+    })?)
+}
+
+fn main() -> Result<(), Box<dyn Error>> {
+    let args: Vec<String> = env::args().skip(1).collect();
+    if args.len() != 3 {
+        return Err(
+            "usage: controller-hub-signing-preflight <public-key.pub> <signature.sig> <signed-file>"
+                .into(),
+        );
+    }
+
+    let public_key_text = fs::read_to_string(Path::new(&args[0]))?;
+    let signature_text = fs::read_to_string(Path::new(&args[1]))?;
+    let signed_file = fs::read(Path::new(&args[2]))?;
+
+    let private_key_b64 = env::var("TAURI_SIGNING_PRIVATE_KEY")?;
+    let password = env::var("TAURI_SIGNING_PRIVATE_KEY_PASSWORD").unwrap_or_default();
+    let private_key_text = decode_base64_key(&private_key_b64, "TAURI_SIGNING_PRIVATE_KEY")?;
+
+    // Derive the public key from the encrypted GitHub private key itself.
+    let secret_box = SecretKeyBox::from_string(&private_key_text)?;
+    let secret_key = secret_box.into_secret_key(Some(password))?;
+    let derived_public_key = PublicKey::from_secret_key(&secret_key)?;
+
+    // Parse the public key exactly as the Tauri signer library does.
+    let configured_public_key = PublicKeyBox::from_string(&public_key_text)?.into_public_key()?;
+    let key_pair_matches = derived_public_key.to_bytes() == configured_public_key.to_bytes();
+    println!("PRIVATE_PUBLIC_KEY_MATCH={key_pair_matches}");
+
+    // Verify with the same minisign implementation used by the Tauri CLI that creates updates.
+    let signature_box = SignatureBox::from_string(&signature_text)?;
+    let signer_result = minisign::verify(
+        &configured_public_key,
+        &signature_box,
+        Cursor::new(&signed_file),
+        true,
+        false,
+        false,
+    );
+    println!("TAURI_SIGNER_LIBRARY_VERIFY={}", signer_result.is_ok());
+
+    // Verify with the exact minisign-verify implementation used by the installed app.
+    let app_public_key = AppPublicKey::decode(&public_key_text)?;
+    let app_signature = AppSignature::decode(&signature_text)?;
+    let app_result = app_public_key.verify(&signed_file, &app_signature, true);
+    println!("APP_UPDATER_VERIFY={}", app_result.is_ok());
+
+    if !key_pair_matches {
+        return Err("The GitHub private key does not derive the public key embedded in Controller Hub.".into());
+    }
+    signer_result?;
+    app_result?;
+    println!("SIGNATURE_PREFLIGHT_OK");
+    Ok(())
+}
