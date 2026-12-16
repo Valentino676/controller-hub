@@ -148,12 +148,6 @@ export default function App() {
     }
   };
 
-  useEffect(() => {
-    if (!UPDATER_ENABLED) return;
-    const timer = window.setTimeout(() => { void checkForUpdates(); }, 1800);
-    return () => window.clearTimeout(timer);
-  }, []);
-
   const connected = devices.length > 0 || Boolean(status?.controllerConnected);
   const title = nav.find((item) => item.id === active)?.label ?? "Übersicht";
   const device = devices[0];
