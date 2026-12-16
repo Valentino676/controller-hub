@@ -59,7 +59,7 @@ jobs:
         run: |
           $probe = Join-Path $env:RUNNER_TEMP "controller-hub-signing-probe.txt"
           [System.IO.File]::WriteAllText($probe, "Controller Hub updater key-pair preflight")
-          npm.cmd run tauri -- signer sign "$probe"
+          npm.cmd run tauri -- signer sign "$probe" --app-version 0.2.0
           if ($LASTEXITCODE -ne 0) {
             throw "Tauri could not sign the updater preflight file."
           }
