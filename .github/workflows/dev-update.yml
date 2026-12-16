@@ -1,6 +1,11 @@
 name: Publish signed Controller Hub development update
 
 on:
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/dev-update.yml"
   workflow_dispatch:
     inputs:
       base_version:
@@ -38,7 +43,7 @@ jobs:
         id: version
         shell: pwsh
         env:
-          BASE_VERSION: ${{ inputs.base_version }}
+          BASE_VERSION: ${{ inputs.base_version || '0.2.0' }}
         run: |
           $base = $env:BASE_VERSION.Trim()
           if ($base -notmatch '^\d+\.\d+\.\d+$') {
