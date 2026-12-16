@@ -5,7 +5,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "untrusted comment: minisign public key: DA4568E6DFE48DB5\nRWS1jeTf5mhF2kb2rAdCajbkWmjo5C9p29ioOUuNyHUzVZvNS0/sc+A5",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IERBNDU2OEU2REZFNDhEQjUKUldTMWplVGY1bWhGMmtiMnJBZENhamJrWm1qbzVDOXAyOWlvT1V1TnlIVXpWWnZOUzAvc2MrQTUK",
       "endpoints": [
         "https://github.com/Valentino676/controller-hub/releases/download/dev/latest.json"
       ]
