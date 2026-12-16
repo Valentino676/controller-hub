@@ -19,7 +19,7 @@ impl ControllerService {
                             buttons: false, sticks: false, triggers: false,
                             battery: false, rumble_output: false, adaptive_triggers: false,
                         },
-                        backend_state: "hid_discovered_read_only".into(),
+                        backend_state: "hid_discovered_experimental_io".into(),
                     }
                 } else {
                     ControllerSnapshot::unavailable("waiting_for_dualsense")
@@ -81,6 +81,7 @@ impl ControllerService {
         #[cfg(target_os = "windows")]
         {
             let mut feedback = super::output::UsbFeedback::default();
+            feedback.rumble_control_enabled = true;
             feedback.rumble_left = 150;
             feedback.rumble_right = 210;
             Self::write_feedback(feedback)?;
@@ -104,7 +105,7 @@ impl ControllerService {
                 && d.usage() == 0x05
         }).ok_or_else(|| "Kein passendes DualSense-USB-Gamepad-HID-Interface gefunden.".to_string())?;
         let device = api.open_path(info.path()).map_err(|e| e.to_string())?;
-        let report = super::output::build_usb_output_report(feedback);
+        let report = super::output::build_usb_output_report_for_product(feedback, info.product_id())?;
         let written = device.write(&report).map_err(|e| e.to_string())?;
         if written != report.len() {
             return Err(format!("Unvollständiger HID-Ausgabereport: {written}/{} Bytes", report.len()));
