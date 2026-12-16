@@ -7,10 +7,10 @@ Windows 11 DualSense Controller Hub — USB-first development scaffold (v0.1.2).
 ## Current milestone
 - Tauri 2 + React/TypeScript frontend and Rust backend.
 - USB DualSense / DualSense Edge HID detection scaffold.
-- Preliminary input report parsing and output report builder.
-- Experimental rumble / adaptive-trigger test commands; protocol offsets and effects are unverified.
+- Preliminary USB input report parsing and tested output-report layout generation.
+- Experimental rumble / adaptive-trigger test commands; physical controller behavior remains unverified.
 - Initial game profile scaffolding for GTA V / FiveM and Steam.
-- Windows CI build and a separate signed GitHub Releases workflow.
+- Windows CI validation (frontend build and Rust tests) plus a separate signed GitHub Releases workflow.
 
 ## Not implemented or verified yet
 - No verified Windows build or physical controller test.
@@ -22,7 +22,7 @@ Windows 11 DualSense Controller Hub — USB-first development scaffold (v0.1.2).
 
 ## In-app updates
 
-Controller Hub has separate signed development and stable update feeds. Normal pushes to `main` validate the frontend and Rust code without building a Windows installer. A manually triggered GitHub Actions workflow publishes a signed development update to the `dev` prerelease; the installed development app can then install it in place. Stable releases remain separate. See `docs/SECURE-UPDATES.md`.
+Controller Hub has separate signed development and stable update feeds. Normal pushes to `main` validate the frontend and Rust code and keep the npm/Cargo dependency lockfiles committed; they do not build a Windows installer. A manually triggered GitHub Actions workflow publishes a signed development update to the `dev` prerelease; the installed development app can then install it in place. Stable releases remain separate. See `docs/SECURE-UPDATES.md`.
 
 ## Development
 Requires Node.js, Rust stable with the MSVC toolchain, and the Tauri 2 Windows prerequisites.
