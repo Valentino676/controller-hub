@@ -44,7 +44,7 @@ impl ControllerService {
                     _ => continue,
                 };
                 // Controller Hub's first supported release is USB-only.
-                if device.bus_type() != hidapi::BusType::Usb { continue; }
+                if !matches!(device.bus_type(), hidapi::BusType::Usb) { continue; }
                 let connection = ConnectionType::Usb;
                 let transport = "USB";
                 if !seen.insert((product_id, transport.to_string(), device.interface_number())) { continue; }
@@ -97,7 +97,7 @@ impl ControllerService {
         let info = api.device_list().find(|d| {
             d.vendor_id() == 0x054c
                 && (d.product_id() == 0x0ce6 || d.product_id() == 0x0df2)
-                && d.bus_type() == hidapi::BusType::Usb
+                && matches!(d.bus_type(), hidapi::BusType::Usb)
                 && d.usage_page() == 0x01
                 && d.usage() == 0x05
         }).ok_or_else(|| "Kein passendes DualSense-USB-Gamepad-HID-Interface gefunden.".to_string())?;
@@ -117,7 +117,7 @@ impl ControllerService {
             let info = match api.device_list()
                 .find(|d| d.vendor_id() == 0x054c
                     && (d.product_id() == 0x0ce6 || d.product_id() == 0x0df2)
-                    && d.bus_type() == hidapi::BusType::Usb) {
+                    && matches!(d.bus_type(), hidapi::BusType::Usb)) {
                 Some(info) => info,
                 None => return Ok(None),
             };

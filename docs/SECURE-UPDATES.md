@@ -27,10 +27,18 @@ After the first successful development build, generate the signing pair from the
 npm.cmd run tauri signer generate -- -w "$env:USERPROFILE\.tauri\controller-hub.key"
 ```
 
-The Tauri CLI writes a private key and a corresponding `.pub` public-key file. Keep a secure offline backup of the private key. Add the private-key file contents and the password (if set) to the repository's Actions secrets. The public-key file contents are safe to publish and must be placed in `src-tauri/tauri.conf.json` as `plugins.updater.pubkey`.
+The Tauri CLI writes a private key and a corresponding `.pub` public-key file. Keep a secure offline backup of the private key. Add the private-key file contents and the password (if set) to the repository's Actions secrets. The public-key file contents are safe to publish and must be placed in `src-tauri/tauri.release.conf.json` as `plugins.updater.pubkey`. The release-only overlay enables updater artifacts; ordinary development builds remain unsigned and do not call the updater.
 
 Only after the public key and GitHub secrets are configured should signed updater artifacts and release publishing be enabled. Existing signed installations are tied to this key; losing it prevents future updates.
 
+## GitHub setup
+
+1. Generate a permanent key pair once with the Tauri CLI command above. Keep the private key in a safe offline backup.
+2. Add the private key contents as the repository Actions secret `TAURI_SIGNING_PRIVATE_KEY`. If you protected the key with a password, also add `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. Never add the private key to the repository.
+3. Copy the contents of the public `.pub` file into `src-tauri/tauri.release.conf.json`, replacing `REPLACE_WITH_TAURI_PUBLIC_KEY`.
+4. Push a version tag such as `v0.1.3`. The release workflow builds a signed Windows installer and a signed updater bundle, and creates a draft GitHub Release with `latest.json`.
+5. Review and publish the draft release. The installed app then checks the public latest-release feed.
+
 ## Current development state
 
-The updater integration, UI, permissions, and GitHub Releases endpoint are prepared. Automatic checking is deliberately disabled in CI until the permanent signing key is installed. This prevents a test build from pretending that unsigned or unverified updates are safe.
+The in-app updater, UI, permissions, release workflow, and release-only updater-artifact configuration are committed. The release workflow intentionally stops with a clear error until the one-time signing key setup is complete. This prevents unsigned or unverified updates from being offered.
