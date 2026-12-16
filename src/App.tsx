@@ -28,6 +28,11 @@ type RuntimeStatus = {
   appVersion: string; platform: string; controllerBackend: string;
   controllerConnected: boolean; implementationStage: string;
 };
+type ControllerState = {
+  devices: Device[];
+  input: ControllerInput | null;
+  lastError: string | null;
+};
 type GameProfile = {
   id: string; displayName: string; executableNames: string[];
   preferredStrategy: string; deadzoneLeft: number; deadzoneRight: number;
@@ -62,28 +67,23 @@ export default function App() {
     let mounted = true;
     let refreshing = false;
 
+    // Runtime metadata does not change while the app is running.
+    void invoke<RuntimeStatus>("get_runtime_status")
+      .then((runtime) => { if (mounted) setStatus(runtime); })
+      .catch((e) => { if (mounted) setRuntimeError(String(e)); });
+
     const refresh = async () => {
-      // Never start a second poll while the previous HID operation is still running.
+      // State reads are served from the central HID worker's cache. The guard
+      // still prevents IPC requests from stacking if the app is under load.
       if (refreshing) return;
       refreshing = true;
 
       try {
-        const [runtime, found] = await Promise.all([
-          invoke<RuntimeStatus>("get_runtime_status"),
-          invoke<Device[]>("get_detected_controllers"),
-        ]);
-
-        // HID input is only opened when a supported controller was actually found.
-        // Keep this after discovery so two HID sessions are not created at once.
-        const live = found.length > 0
-          ? await invoke<ControllerInput | null>("get_controller_input").catch(() => null)
-          : null;
-
+        const state = await invoke<ControllerState>("get_controller_state");
         if (!mounted) return;
-        setStatus(runtime);
-        setDevices(found);
-        setInput(live);
-        setRuntimeError("");
+        setDevices(state.devices);
+        setInput(state.input);
+        setRuntimeError(state.lastError ?? "");
       } catch (e) {
         if (mounted) setRuntimeError(String(e));
       } finally {
@@ -92,8 +92,9 @@ export default function App() {
     };
 
     void refresh();
-    // HID discovery is intentionally sampled at 1 Hz instead of every 400 ms.
-    const timer = window.setInterval(() => { void refresh(); }, 1000);
+    // The HID worker samples the physical device continuously; this only
+    // refreshes the UI from its in-memory state cache.
+    const timer = window.setInterval(() => { void refresh(); }, 100);
 
     void invoke<GameProfile[]>("get_game_profiles")
       .then((saved) => {

@@ -1,154 +1,457 @@
-use super::model::{ConnectionType, ControllerInput, ControllerSnapshot, DetectedController};
+use super::model::{
+    ConnectionType, ControllerInput, ControllerSnapshot, ControllerState,
+    DetectedController, InputCapabilities,
+};
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
-/// Windows HID discovery, one-shot input sampling, and experimental USB output.
-/// HID handles are opened per operation; this is not yet a persistent low-latency session.
-pub struct ControllerService;
+#[cfg(target_os = "windows")]
+use std::ffi::CString;
+#[cfg(target_os = "windows")]
+use std::time::Instant;
+
+#[derive(Clone)]
+pub struct ControllerService {
+    worker: Arc<WorkerHandle>,
+}
+
+struct WorkerHandle {
+    sender: mpsc::Sender<WorkerCommand>,
+    join: Mutex<Option<JoinHandle<()>>>,
+}
+
+enum WorkerCommand {
+    GetState(mpsc::SyncSender<ControllerState>),
+    ApplyTriggerPreset {
+        name: String,
+        reply: mpsc::SyncSender<Result<(), String>>,
+    },
+    TestRumble(mpsc::SyncSender<Result<(), String>>),
+    Shutdown,
+}
 
 impl ControllerService {
-    pub fn snapshot() -> ControllerSnapshot {
-        match Self::devices() {
-            Ok(devices) => {
-                if let Some(device) = devices.first() {
-                    ControllerSnapshot {
-                        connected: true,
-                        name: Some(device.name.clone()),
-                        connection: Some(device.connection.clone()),
-                        battery_percent: None,
-                        charging: None,
-                        capabilities: super::model::InputCapabilities {
-                            buttons: false, sticks: false, triggers: false,
-                            battery: false, rumble_output: false, adaptive_triggers: false,
-                        },
-                        backend_state: "hid_discovered_experimental_io".into(),
-                    }
-                } else {
-                    ControllerSnapshot::unavailable("waiting_for_dualsense")
-                }
+    pub fn new() -> Result<Self, String> {
+        let (sender, receiver) = mpsc::channel();
+        let join = thread::Builder::new()
+            .name("controller-hub-hid".into())
+            .spawn(move || worker_loop(receiver))
+            .map_err(|error| format!("HID-Controller-Dienst konnte nicht gestartet werden: {error}"))?;
+
+        Ok(Self {
+            worker: Arc::new(WorkerHandle {
+                sender,
+                join: Mutex::new(Some(join)),
+            }),
+        })
+    }
+
+    pub fn state(&self) -> Result<ControllerState, String> {
+        let (reply, response) = mpsc::sync_channel(1);
+        self.worker
+            .sender
+            .send(WorkerCommand::GetState(reply))
+            .map_err(|error| format!("HID-Controller-Dienst ist nicht erreichbar: {error}"))?;
+        response
+            .recv_timeout(Duration::from_secs(2))
+            .map_err(|error| format!("Zeitüberschreitung beim Abrufen des Controller-Status: {error}"))
+    }
+
+    pub fn snapshot(&self) -> Result<ControllerSnapshot, String> {
+        let state = self.state()?;
+        Ok(snapshot_from_state(&state))
+    }
+
+    pub fn apply_trigger_preset(&self, name: String) -> Result<(), String> {
+        let (reply, response) = mpsc::sync_channel(1);
+        self.worker
+            .sender
+            .send(WorkerCommand::ApplyTriggerPreset { name, reply })
+            .map_err(|error| format!("HID-Controller-Dienst ist nicht erreichbar: {error}"))?;
+        response
+            .recv_timeout(Duration::from_secs(2))
+            .map_err(|error| format!("Zeitüberschreitung beim Senden des Trigger-Befehls: {error}"))?
+    }
+
+    pub fn test_rumble(&self) -> Result<(), String> {
+        let (reply, response) = mpsc::sync_channel(1);
+        self.worker
+            .sender
+            .send(WorkerCommand::TestRumble(reply))
+            .map_err(|error| format!("HID-Controller-Dienst ist nicht erreichbar: {error}"))?;
+        response
+            .recv_timeout(Duration::from_secs(2))
+            .map_err(|error| format!("Zeitüberschreitung beim Starten des Rumble-Tests: {error}"))?
+    }
+}
+
+impl Drop for WorkerHandle {
+    fn drop(&mut self) {
+        let _ = self.sender.send(WorkerCommand::Shutdown);
+        if let Ok(join) = self.join.get_mut() {
+            if let Some(handle) = join.take() {
+                let _ = handle.join();
             }
-            Err(_) => ControllerSnapshot::unavailable("hid_enumeration_error"),
+        }
+    }
+}
+
+fn worker_loop(receiver: mpsc::Receiver<WorkerCommand>) {
+    let mut runtime = HidRuntime::new();
+
+    loop {
+        match receiver.recv_timeout(Duration::from_millis(3)) {
+            Ok(WorkerCommand::GetState(reply)) => {
+                let _ = reply.send(runtime.state());
+            }
+            Ok(WorkerCommand::ApplyTriggerPreset { name, reply }) => {
+                let result = runtime.apply_trigger_preset(&name);
+                let _ = reply.send(result);
+            }
+            Ok(WorkerCommand::TestRumble(reply)) => {
+                let result = runtime.start_rumble_test();
+                let _ = reply.send(result);
+            }
+            Ok(WorkerCommand::Shutdown) => break,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+
+        // All discovery, input reads and output writes happen on this one thread.
+        runtime.tick();
+    }
+}
+
+struct HidRuntime {
+    devices: Vec<DetectedController>,
+    input: Option<ControllerInput>,
+    last_error: Option<String>,
+
+    #[cfg(target_os = "windows")]
+    api: Option<hidapi::HidApi>,
+    #[cfg(target_os = "windows")]
+    active_device: Option<hidapi::HidDevice>,
+    #[cfg(target_os = "windows")]
+    active_path: Option<CString>,
+    #[cfg(target_os = "windows")]
+    active_product_id: Option<u16>,
+    #[cfg(target_os = "windows")]
+    next_scan: Instant,
+    #[cfg(target_os = "windows")]
+    rumble_stop_at: Option<Instant>,
+}
+
+impl HidRuntime {
+    fn new() -> Self {
+        Self {
+            devices: Vec::new(),
+            input: None,
+            last_error: None,
+            #[cfg(target_os = "windows")]
+            api: None,
+            #[cfg(target_os = "windows")]
+            active_device: None,
+            #[cfg(target_os = "windows")]
+            active_path: None,
+            #[cfg(target_os = "windows")]
+            active_product_id: None,
+            #[cfg(target_os = "windows")]
+            next_scan: Instant::now(),
+            #[cfg(target_os = "windows")]
+            rumble_stop_at: None,
         }
     }
 
-    pub fn devices() -> Result<Vec<DetectedController>, String> {
+    fn state(&self) -> ControllerState {
+        ControllerState {
+            devices: self.devices.clone(),
+            input: self.input.clone(),
+            last_error: self.last_error.clone(),
+        }
+    }
+
+    fn tick(&mut self) {
         #[cfg(target_os = "windows")]
         {
-            let api = hidapi::HidApi::new().map_err(|error| error.to_string())?;
-            let mut found = Vec::new();
-            let mut seen = std::collections::HashSet::new();
-            for device in api.device_list() {
-                if device.vendor_id() != 0x054c { continue; }
-                let product_id = device.product_id();
-                let model = match product_id {
-                    0x0ce6 => "DualSense",
-                    0x0df2 => "DualSense Edge",
-                    _ => continue,
-                };
-                // Controller Hub's first supported release is USB-only.
-                if !matches!(device.bus_type(), hidapi::BusType::Usb) { continue; }
-                // Ignore auxiliary sensor/audio collections; only expose the actual gamepad.
-                if device.usage_page() != 0x01 || device.usage() != 0x05 { continue; }
-                let connection = ConnectionType::Usb;
-                let transport = "USB";
-                if !seen.insert((product_id, transport.to_string(), device.interface_number())) { continue; }
-                let product_name = device.product_string().unwrap_or(model);
-                found.push(DetectedController {
-                    name: product_name.to_string(),
-                    model: model.to_string(),
-                    connection,
-                    transport: transport.to_string(),
-                    vendor_id: device.vendor_id(),
-                    product_id,
-                    interface_number: device.interface_number(),
-                });
+            if Instant::now() >= self.next_scan {
+                self.scan_devices();
             }
-            Ok(found)
+            self.read_input_report();
+            self.stop_rumble_when_due();
         }
-        #[cfg(not(target_os = "windows"))]
-        { Ok(Vec::new()) }
     }
 
-    pub fn apply_trigger_preset(name: &str) -> Result<(), String> {
+    fn apply_trigger_preset(&mut self, name: &str) -> Result<(), String> {
         #[cfg(target_os = "windows")]
         {
             let feedback = super::output::preset(name)?;
-            Self::write_feedback(feedback)
+            self.write_feedback(feedback)
         }
         #[cfg(not(target_os = "windows"))]
-        { let _ = name; Err("DualSense-Ausgabe ist nur unter Windows verfügbar.".into()) }
+        {
+            let _ = name;
+            Err("DualSense-Ausgabe ist nur unter Windows verfügbar.".into())
+        }
     }
 
-    pub fn test_rumble() -> Result<(), String> {
+    fn start_rumble_test(&mut self) -> Result<(), String> {
         #[cfg(target_os = "windows")]
         {
             let mut feedback = super::output::UsbFeedback::default();
             feedback.update_rumble = true;
             feedback.rumble_left = 150;
             feedback.rumble_right = 210;
-            Self::write_feedback(feedback)?;
-            std::thread::sleep(std::time::Duration::from_millis(350));
-            feedback.rumble_left = 0;
-            feedback.rumble_right = 0;
-            Self::write_feedback(feedback)
+            self.write_feedback(feedback)?;
+            // The worker schedules the stop command; it does not sleep and block
+            // input sampling or other queued controller commands for 350 ms.
+            self.rumble_stop_at = Some(Instant::now() + Duration::from_millis(350));
+            Ok(())
         }
         #[cfg(not(target_os = "windows"))]
-        { Err("DualSense-Ausgabe ist nur unter Windows verfügbar.".into()) }
+        {
+            Err("DualSense-Ausgabe ist nur unter Windows verfügbar.".into())
+        }
     }
 
     #[cfg(target_os = "windows")]
-    fn write_feedback(feedback: super::output::UsbFeedback) -> Result<(), String> {
-        let api = hidapi::HidApi::new().map_err(|e| e.to_string())?;
-        let info = api.device_list().find(|d| {
-            d.vendor_id() == 0x054c
-                && (d.product_id() == 0x0ce6 || d.product_id() == 0x0df2)
-                && matches!(d.bus_type(), hidapi::BusType::Usb)
-                && d.usage_page() == 0x01
-                && d.usage() == 0x05
-        }).ok_or_else(|| "Kein passendes DualSense-USB-Gamepad-HID-Interface gefunden.".to_string())?;
-        let device = api.open_path(info.path()).map_err(|e| e.to_string())?;
-        let report = super::output::build_usb_output_report_for_product(feedback, info.product_id())?;
-        let written = device.write(&report).map_err(|e| e.to_string())?;
-        if written != report.len() {
-            return Err(format!("Unvollständiger HID-Ausgabereport: {written}/{} Bytes", report.len()));
+    fn scan_devices(&mut self) {
+        self.next_scan = Instant::now() + Duration::from_secs(1);
+
+        if self.api.is_none() {
+            match hidapi::HidApi::new() {
+                Ok(api) => self.api = Some(api),
+                Err(error) => {
+                    self.last_error = Some(format!("HIDAPI konnte nicht initialisiert werden: {error}"));
+                    return;
+                }
+            }
         }
-        Ok(())
+
+        let scan_result = (|| -> Result<(Vec<DetectedController>, Option<(CString, u16)>), String> {
+            let api = self.api.as_mut().expect("HIDAPI was initialized above");
+            api.refresh_devices().map_err(|error| error.to_string())?;
+
+            let mut found = Vec::new();
+            let mut seen = std::collections::HashSet::new();
+            let mut selected = None;
+
+            for info in api.device_list() {
+                if info.vendor_id() != 0x054c {
+                    continue;
+                }
+
+                let product_id = info.product_id();
+                let model = match product_id {
+                    0x0ce6 => "DualSense",
+                    0x0df2 => "DualSense Edge",
+                    _ => continue,
+                };
+
+                // First supported milestone is USB-only. Ignore auxiliary HID
+                // collections and keep only the actual gamepad interface.
+                if !matches!(info.bus_type(), hidapi::BusType::Usb)
+                    || info.usage_page() != 0x01
+                    || info.usage() != 0x05
+                {
+                    continue;
+                }
+
+                if !seen.insert((product_id, info.interface_number())) {
+                    continue;
+                }
+
+                let name = info.product_string().unwrap_or(model).to_string();
+                found.push(DetectedController {
+                    name,
+                    model: model.to_string(),
+                    connection: ConnectionType::Usb,
+                    transport: "USB".into(),
+                    vendor_id: info.vendor_id(),
+                    product_id,
+                    interface_number: info.interface_number(),
+                });
+
+                if selected.is_none() {
+                    selected = Some((info.path().to_owned(), product_id));
+                }
+            }
+
+            Ok((found, selected))
+        })();
+
+        let (found, selected) = match scan_result {
+            Ok(result) => result,
+            Err(error) => {
+                self.last_error = Some(format!("USB-Controller-Erkennung fehlgeschlagen: {error}"));
+                return;
+            }
+        };
+
+        self.devices = found;
+        self.last_error = None;
+
+        let Some((path, product_id)) = selected else {
+            self.clear_active_device();
+            return;
+        };
+
+        let same_device = self.active_device.is_some()
+            && self.active_path.as_ref() == Some(&path)
+            && self.active_product_id == Some(product_id);
+
+        if same_device {
+            return;
+        }
+
+        self.clear_active_device();
+
+        let open_result = self
+            .api
+            .as_ref()
+            .expect("HIDAPI remains initialized")
+            .open_path(&path);
+
+        match open_result {
+            Ok(device) => {
+                self.active_path = Some(path);
+                self.active_product_id = Some(product_id);
+                self.active_device = Some(device);
+                self.input = None;
+            }
+            Err(error) => {
+                self.last_error = Some(format!("DualSense konnte nicht geöffnet werden: {error}"));
+            }
+        }
     }
 
-    pub fn read_input() -> Result<Option<ControllerInput>, String> {
-        #[cfg(target_os = "windows")]
-        {
-            let api = hidapi::HidApi::new().map_err(|e| e.to_string())?;
-            let info = match api.device_list()
-                .find(|d| d.vendor_id() == 0x054c
-                    && (d.product_id() == 0x0ce6 || d.product_id() == 0x0df2)
-                    && matches!(d.bus_type(), hidapi::BusType::Usb)
-                    && d.usage_page() == 0x01
-                    && d.usage() == 0x05) {
-                Some(info) => info,
-                None => return Ok(None),
+    #[cfg(target_os = "windows")]
+    fn read_input_report(&mut self) {
+        let read_result = {
+            let Some(device) = self.active_device.as_ref() else {
+                return;
             };
-            let bus = info.bus_type();
-            let device = api.open_path(info.path()).map_err(|e| e.to_string())?;
+
             let mut buffer = [0u8; 128];
-            let count = device.read_timeout(&mut buffer, 20).map_err(|e| e.to_string())?;
-            if count == 0 { return Ok(None); }
-            parse_input_report(&buffer[..count], bus)
-                .map(Some)
-                .ok_or_else(|| format!("Nicht unterstütztes DualSense-Eingabeformat ({count} Bytes)"))
+            device
+                .read_timeout(&mut buffer, 5)
+                .map(|count| (count, buffer))
+                .map_err(|error| error.to_string())
+        };
+
+        match read_result {
+            Ok((0, _)) => {}
+            Ok((count, buffer)) => {
+                if let Some(parsed) = parse_input_report(&buffer[..count], hidapi::BusType::Usb) {
+                    self.input = Some(parsed);
+                    self.last_error = None;
+                }
+            }
+            Err(error) => {
+                self.last_error = Some(format!("DualSense-Eingabe fehlgeschlagen: {error}"));
+                self.clear_active_device();
+                self.next_scan = Instant::now();
+            }
         }
-        #[cfg(not(target_os = "windows"))]
-        { Ok(None) }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn write_feedback(&mut self, feedback: super::output::UsbFeedback) -> Result<(), String> {
+        let product_id = self
+            .active_product_id
+            .ok_or_else(|| "Kein unterstützter DualSense per USB verbunden.".to_string())?;
+
+        let report = super::output::build_usb_output_report_for_product(feedback, product_id)?;
+        let result = match self.active_device.as_ref() {
+            Some(device) => device
+                .write(&report)
+                .map_err(|error| error.to_string())
+                .and_then(|written| {
+                    if written == report.len() {
+                        Ok(())
+                    } else {
+                        Err(format!(
+                            "Unvollständiger HID-Ausgabereport: {written}/{} Bytes",
+                            report.len()
+                        ))
+                    }
+                }),
+            None => Err("Der DualSense ist nicht geöffnet.".into()),
+        };
+
+        if let Err(error) = &result {
+            self.last_error = Some(format!("DualSense-Ausgabe fehlgeschlagen: {error}"));
+            self.clear_active_device();
+            self.next_scan = Instant::now();
+        }
+
+        result
+    }
+
+    #[cfg(target_os = "windows")]
+    fn stop_rumble_when_due(&mut self) {
+        let Some(deadline) = self.rumble_stop_at else {
+            return;
+        };
+        if Instant::now() < deadline {
+            return;
+        }
+
+        self.rumble_stop_at = None;
+        let mut feedback = super::output::UsbFeedback::default();
+        feedback.update_rumble = true;
+        if let Err(error) = self.write_feedback(feedback) {
+            self.last_error = Some(format!("Rumble-Stopp konnte nicht bestätigt werden: {error}"));
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn clear_active_device(&mut self) {
+        self.active_device = None;
+        self.active_path = None;
+        self.active_product_id = None;
+        self.input = None;
+        self.rumble_stop_at = None;
     }
 }
 
-/// Parse the DualSense USB input report (0x01/64 bytes).
-/// Bluetooth is deliberately excluded from the first Windows test milestone.
+fn snapshot_from_state(state: &ControllerState) -> ControllerSnapshot {
+    if let Some(device) = state.devices.first() {
+        ControllerSnapshot {
+            connected: true,
+            name: Some(device.name.clone()),
+            connection: Some(device.connection.clone()),
+            battery_percent: state.input.as_ref().and_then(|input| input.battery_percent),
+            charging: state.input.as_ref().and_then(|input| input.charging),
+            capabilities: InputCapabilities {
+                buttons: state.input.is_some(),
+                sticks: state.input.is_some(),
+                triggers: state.input.is_some(),
+                battery: state.input.as_ref().is_some_and(|input| input.battery_percent.is_some()),
+                // Output capabilities remain unverified until physical testing.
+                rumble_output: false,
+                adaptive_triggers: false,
+            },
+            backend_state: if state.input.is_some() {
+                "hid_worker_active".into()
+            } else {
+                "hid_connected_waiting_for_input".into()
+            },
+        }
+    } else {
+        ControllerSnapshot::unavailable("waiting_for_dualsense")
+    }
+}
+
 #[cfg(target_os = "windows")]
 fn parse_input_report(data: &[u8], bus: hidapi::BusType) -> Option<ControllerInput> {
     let payload = match bus {
         hidapi::BusType::Usb if data.len() >= 64 && data[0] == 0x01 => &data[1..],
         _ => return None,
     };
-    if payload.len() < 53 { return None; }
+    if payload.len() < 53 {
+        return None;
+    }
 
     let face = payload[7];
     let shoulder = payload[8];
@@ -169,22 +472,64 @@ fn parse_input_report(data: &[u8], bus: hidapi::BusType) -> Option<ControllerInp
     };
 
     Some(ControllerInput {
-        left_stick_x: payload[0], left_stick_y: payload[1],
-        right_stick_x: payload[2], right_stick_y: payload[3],
-        left_trigger: payload[4], right_trigger: payload[5],
+        left_stick_x: payload[0],
+        left_stick_y: payload[1],
+        right_stick_x: payload[2],
+        right_stick_y: payload[3],
+        left_trigger: payload[4],
+        right_trigger: payload[5],
         dpad: payload[7] & 0x0f,
-        square: (face & 0x10) != 0, cross: (face & 0x20) != 0,
-        circle: (face & 0x40) != 0, triangle: (face & 0x80) != 0,
-        l1: (shoulder & 0x01) != 0, r1: (shoulder & 0x02) != 0,
-        l2_pressed: (shoulder & 0x04) != 0, r2_pressed: (shoulder & 0x08) != 0,
-        create: (shoulder & 0x10) != 0, options: (shoulder & 0x20) != 0,
-        l3: (shoulder & 0x40) != 0, r3: (shoulder & 0x80) != 0,
-        ps: (special & 0x01) != 0, touchpad_click: (special & 0x02) != 0,
+        square: (face & 0x10) != 0,
+        cross: (face & 0x20) != 0,
+        circle: (face & 0x40) != 0,
+        triangle: (face & 0x80) != 0,
+        l1: (shoulder & 0x01) != 0,
+        r1: (shoulder & 0x02) != 0,
+        l2_pressed: (shoulder & 0x04) != 0,
+        r2_pressed: (shoulder & 0x08) != 0,
+        create: (shoulder & 0x10) != 0,
+        options: (shoulder & 0x20) != 0,
+        l3: (shoulder & 0x40) != 0,
+        r3: (shoulder & 0x80) != 0,
+        ps: (special & 0x01) != 0,
+        touchpad_click: (special & 0x02) != 0,
         mute: (special & 0x04) != 0,
-        battery_percent, charging, report_age_ms: None,
+        battery_percent,
+        charging,
+        report_age_ms: None,
     })
 }
 
+#[cfg(test)]
+mod tests {
+    use super::ControllerService;
+    use std::thread;
+
+    #[test]
+    fn one_worker_services_parallel_status_requests() {
+        let service = ControllerService::new().expect("worker should start");
+
+        let requests: Vec<_> = (0..8)
+            .map(|_| {
+                let service = service.clone();
+                thread::spawn(move || service.state().expect("worker should return state"))
+            })
+            .collect();
+
+        for request in requests {
+            let _state = request.join().expect("request thread should finish");
+        }
+    }
+
+    #[test]
+    fn service_clones_share_one_worker() {
+        let service = ControllerService::new().expect("worker should start");
+        let clone = service.clone();
+
+        assert!(service.state().is_ok());
+        assert!(clone.state().is_ok());
+    }
+}
 
 #[cfg(all(test, target_os = "windows"))]
 mod input_report_tests {
@@ -193,17 +538,17 @@ mod input_report_tests {
     #[test]
     fn parses_usb_axes_buttons_and_battery_from_documented_offsets() {
         let mut report = [0u8; 64];
-        report[0] = 0x01; // USB input report ID
+        report[0] = 0x01;
         report[1] = 0x11;
         report[2] = 0x22;
         report[3] = 0x33;
         report[4] = 0x44;
         report[5] = 0x55;
         report[6] = 0x66;
-        report[8] = 0x92; // D-pad right + square + triangle
-        report[9] = 0xff; // L1/R1/L2/R2/Create/Options/L3/R3
-        report[10] = 0x07; // PS, touchpad click, mute
-        report[53] = 0x12; // battery level 2, charging state 1
+        report[8] = 0x92;
+        report[9] = 0xff;
+        report[10] = 0x07;
+        report[53] = 0x12;
 
         let parsed = parse_input_report(&report, hidapi::BusType::Usb)
             .expect("valid DualSense USB report should parse");
