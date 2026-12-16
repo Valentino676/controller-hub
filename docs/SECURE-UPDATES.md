@@ -1,45 +1,66 @@
 # Secure in-app updates
 
-Controller Hub uses the official Tauri v2 updater plugin and GitHub Releases as its update host.
+Controller Hub uses the official Tauri v2 updater plugin and signed Windows NSIS update bundles. Development updates and stable releases use separate GitHub Release feeds.
 
-## Intended update flow
+## How updates work
 
-1. The installed app checks the stable GitHub Releases feed.
-2. The user sees the new version and release notes inside Controller Hub.
-3. On confirmation, Tauri downloads and verifies the signed Windows update bundle.
+1. The installed app checks the feed embedded in that build (development or stable).
+2. The user sees the new version inside Controller Hub.
+3. On confirmation, Tauri downloads and verifies the signed updater bundle.
 4. The Windows installer applies the update and the app relaunches.
-5. Profiles and settings stay in the per-user app config directory; the updater does not replace that data.
+5. Profiles and settings stay in the per-user app config directory.
+
+The Windows updater package is an NSIS archive (`.nsis.zip`) accompanied by a `.sig` signature. Tauri also produces the normal setup `.exe` as a build output. Users who are already on the relevant update channel do not need to download or run that setup executable for each update; the app installs the signed updater package itself.
 
 ## Signing is mandatory
 
-Tauri updater signatures are not disabled. The repository must contain only the public key. The private key and its optional password must be stored as GitHub Actions secrets:
+Tauri updater signatures cannot be disabled. The repository must contain only the public key. The private key and its optional password must be stored as GitHub Actions secrets:
 
 - `TAURI_SIGNING_PRIVATE_KEY`
 - `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`
 
 Never commit the private key, include it in the app, or paste it into source files.
 
-## One-time release-key setup
+The same permanent public key is configured in:
+- `src-tauri/tauri.release.conf.json` for stable releases.
+- `src-tauri/tauri.dev.conf.json` for development updates.
 
-After the first successful development build, generate the signing pair from the project directory:
+Keep a secure offline backup of the private key. Existing signed installations are tied to this key; losing it prevents future updates.
+
+## Development update channel
+
+Normal pushes to `main` run frontend validation and Rust tests only. They do not build a Windows installer.
+
+To publish a development update intentionally:
+
+1. Open **Actions → Publish signed Controller Hub development update**.
+2. Select **Run workflow**.
+3. Enter the next stable release line, initially `0.2.0`. The workflow appends an increasing `-dev.RUN_NUMBER.RUN_ATTEMPT` version automatically.
+4. Run the workflow. It builds and signs the app using `tauri.dev.conf.json`, then updates the prerelease with tag `dev` and its `latest.json` feed.
+5. The installed development-channel app checks this feed from its **Updates prüfen** button and can install the update in place.
+
+The workflow is manual by design; code pushes alone do not publish development updates. Each time you deliberately run it, GitHub builds a fresh signed update package. This is required because the application code must be compiled into a new package before it can be installed. It does not require the user to reinstall the setup executable each time.
+
+### First-time development-channel installation
+
+An existing installation that was built without the development endpoint cannot switch channels automatically. Install the setup `.exe` from the first successful development workflow once. After that bootstrap installation, later development updates can be installed from inside Controller Hub.
+
+Use the same base version throughout one development cycle. For example, use `0.2.0` for all `0.2.0-dev.*` updates. After publishing stable `0.2.0`, use `0.2.1` for the next development cycle. A stable release `0.2.0` sorts newer than its `0.2.0-dev.*` prereleases.
+
+## Stable release channel
+
+The stable app continues to use:
+
+`https://github.com/Valentino676/controller-hub/releases/latest/download/latest.json`
+
+Before tagging a stable release, set the same stable SemVer version in `package.json`, `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json` (for example `0.2.0`). The stable release workflow checks that the `v`-prefixed tag matches all three values, builds signed NSIS updater artifacts, and creates a draft GitHub Release with `latest.json`. Review and publish that draft release.
+
+## Key setup
+
+Generate the signing pair once with:
 
 ```powershell
 npm.cmd run tauri signer generate -- -w "$env:USERPROFILE\.tauri\controller-hub.key"
 ```
 
-The Tauri CLI writes a private key and a corresponding `.pub` public-key file. Keep a secure offline backup of the private key. Add the private-key file contents and the password (if set) to the repository's Actions secrets. The public-key file contents are safe to publish and must be placed in `src-tauri/tauri.release.conf.json` as `plugins.updater.pubkey`. The release-only overlay enables updater artifacts; ordinary development builds remain unsigned and do not call the updater.
-
-Only after the public key and GitHub secrets are configured should signed updater artifacts and release publishing be enabled. Existing signed installations are tied to this key; losing it prevents future updates.
-
-## GitHub setup
-
-1. Generate a permanent key pair once with the Tauri CLI command above. Keep the private key in a safe offline backup.
-2. Add the private key contents as the repository Actions secret `TAURI_SIGNING_PRIVATE_KEY`. If you protected the key with a password, also add `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. Never add the private key to the repository.
-3. Copy the contents of the public `.pub` file into `src-tauri/tauri.release.conf.json`, replacing `REPLACE_WITH_TAURI_PUBLIC_KEY`.
-4. Before tagging, set the same new SemVer version in `package.json`, `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json` (for example `0.1.3`). The release workflow checks that the `v`-prefixed tag matches all three values.
-5. Push the matching version tag (for example `v0.1.3`). The release workflow builds a signed Windows installer and a signed updater bundle, and creates a draft GitHub Release with `latest.json`.
-6. Review and publish the draft release. The installed app then checks the public latest-release feed.
-
-## Current development state
-
-The in-app updater, UI, permissions, release workflow, and release-only updater-artifact configuration are committed. The release workflow intentionally stops with a clear error until the one-time signing key setup is complete. This prevents unsigned or unverified updates from being offered.
+Add the private key file contents and its password (if set) to the Actions secrets named above. Put only the public `.pub` file contents in the two Tauri overlay configs. Never publish or share the private key.
