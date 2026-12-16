@@ -51,6 +51,25 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
 
+      - name: Verify updater private key matches configured public key
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          $probe = Join-Path $env:RUNNER_TEMP "controller-hub-signing-probe.txt"
+          [System.IO.File]::WriteAllText($probe, "Controller Hub updater key-pair preflight")
+          npm.cmd run tauri -- signer sign "$probe"
+          if ($LASTEXITCODE -ne 0) {
+            throw "Tauri could not sign the updater preflight file."
+          }
+          node scripts/validate-signing-key-match.mjs "$probe.sig"
+          if ($LASTEXITCODE -ne 0) {
+            throw "The GitHub signing key does not match the public key trusted by the app."
+          }
+          Remove-Item "$probe" -ErrorAction SilentlyContinue
+          Remove-Item "$probe.sig" -ErrorAction SilentlyContinue
+
       - uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
