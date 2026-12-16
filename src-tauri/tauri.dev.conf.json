@@ -8,7 +8,8 @@
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IERBNDU2OEU2REZFNDhEQjUKUldTMWplVGY1bWhGMmtiMnJBZENhamJrWm1qbzVDOXAyOWlvT1V1TnlIVXpWWnZOUzAvc2MrQTUK",
       "endpoints": [
         "https://github.com/Valentino676/controller-hub/releases/download/dev/latest.json"
-      ]
+      ],
+      "requireSignedVersion": true
     }
   }
 }
