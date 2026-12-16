@@ -10,8 +10,10 @@ fn decode_base64_key(value: &str, description: &str) -> Result<String, Box<dyn E
     })?)
 }
 
-fn display_key_id(key: &PublicKey) -> String {
-    key.keynum()
+fn display_key_id(bytes: &[u8]) -> String {
+    bytes
+        .get(2..10)
+        .unwrap_or_default()
         .iter()
         .rev()
         .map(|byte| format!("{byte:02X}"))
@@ -44,13 +46,13 @@ fn main() -> Result<(), Box<dyn Error>> {
     let configured_public_key = PublicKeyBox::from_string(&public_key_text)?.into_public_key()?;
     let derived_bytes = derived_public_key.to_bytes();
     let configured_bytes = configured_public_key.to_bytes();
-    let key_id_matches = derived_public_key.keynum() == configured_public_key.keynum();
-    let algorithm_matches = derived_public_key.algorithm() == configured_public_key.algorithm();
+    let key_id_matches = derived_bytes.get(2..10) == configured_bytes.get(2..10);
+    let algorithm_matches = derived_bytes.get(..2) == configured_bytes.get(..2);
     let public_material_matches = derived_bytes.get(10..) == configured_bytes.get(10..);
     let key_pair_matches = derived_public_key == configured_public_key;
 
-    println!("DERIVED_PUBLIC_KEY_ID={}", display_key_id(&derived_public_key));
-    println!("CONFIGURED_PUBLIC_KEY_ID={}", display_key_id(&configured_public_key));
+    println!("DERIVED_PUBLIC_KEY_ID={}", display_key_id(&derived_bytes));
+    println!("CONFIGURED_PUBLIC_KEY_ID={}", display_key_id(&configured_bytes));
     println!("KEY_ID_MATCH={key_id_matches}");
     println!("ALGORITHM_MATCH={algorithm_matches}");
     println!("PUBLIC_KEY_MATERIAL_MATCH={public_material_matches}");
