@@ -122,3 +122,38 @@ button { font:inherit; }
   .live-input-content { align-items:flex-start; flex-direction:column; }
   .button-state-row { justify-content:flex-start; }
 }
+
+
+/* In-app update controls */
+.update-check-button {
+  display:flex; align-items:center; gap:8px; min-height:32px; padding:0 11px;
+  border:1px solid #343b46; border-radius:7px; background:#1b222c; color:#c7d8f2;
+  font-size:10px; cursor:pointer; transition:.18s ease;
+}
+.update-check-button:hover:not(:disabled) { border-color:#6389bd; background:#202d3d; }
+.update-check-button:disabled { opacity:.62; cursor:default; }
+.spinning { animation:update-spin 1.1s linear infinite; }
+@keyframes update-spin { to { transform:rotate(360deg); } }
+.update-banner {
+  display:flex; align-items:center; justify-content:space-between; gap:18px;
+  margin:16px auto 0; width:100%; max-width:1130px; padding:15px 18px;
+  border:1px solid #344256; border-radius:10px; background:#18202a;
+}
+.update-banner-copy { min-width:0; flex:1; }
+.update-banner-copy strong { display:block; margin-top:5px; color:#e4ecf8; font-size:12px; font-weight:600; }
+.update-banner-copy p { margin:5px 0 0; color:#a5b1c2; font-size:10px; line-height:1.55; }
+.update-banner.available { border-color:#5279a9; background:#1a293b; }
+.update-banner.error { border-color:#684447; background:#261b1d; }
+.update-banner.disabled { border-color:#343940; background:#191b1f; }
+.update-install-button {
+  flex:0 0 auto; border:1px solid #6c93c8; border-radius:7px; background:#27466c;
+  color:#f1f6ff; padding:10px 14px; font-size:10px; font-weight:600; cursor:pointer;
+}
+.update-install-button:hover { background:#315987; }
+.update-progress { height:4px; overflow:hidden; margin-top:10px; border-radius:99px; background:#303c4c; }
+.update-progress span { display:block; height:100%; border-radius:99px; background:#82b5ff; transition:width .15s ease; }
+@media (max-width: 760px) {
+  .update-banner { align-items:flex-start; flex-direction:column; }
+  .topbar-right { gap:8px; }
+  .update-check-button { font-size:9px; padding:0 8px; }
+}

@@ -1,8 +1,10 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { check } from "@tauri-apps/plugin-updater";
+import { relaunch } from "@tauri-apps/plugin-process";
 import {
   Activity, Battery, ChevronRight, CircleHelp, Command, Gamepad2,
-  Gauge, Layers3, Settings2, ShieldCheck, Usb, Zap
+  Gauge, Layers3, RefreshCw, Settings2, ShieldCheck, Usb, Zap
 } from "lucide-react";
 
 type Device = {
@@ -32,6 +34,8 @@ type GameProfile = {
   invertX: boolean; invertY: boolean;
 };
 
+const UPDATER_ENABLED = import.meta.env.VITE_UPDATER_ENABLED === "true";
+
 const nav = [
   { id: "overview", label: "Übersicht", Icon: Gamepad2 },
   { id: "profiles", label: "Spielprofile", Icon: Layers3 },
@@ -46,6 +50,10 @@ export default function App() {
   const [input, setInput] = useState<ControllerInput | null>(null);
   const [profiles, setProfiles] = useState<GameProfile[]>([]);
   const [error, setError] = useState("");
+  const [availableUpdate, setAvailableUpdate] = useState<Awaited<ReturnType<typeof check>>>(null);
+  const [updateState, setUpdateState] = useState<"idle" | "disabled" | "checking" | "current" | "available" | "installing" | "restarting" | "error">("idle");
+  const [updateMessage, setUpdateMessage] = useState("");
+  const [updateProgress, setUpdateProgress] = useState(0);
 
   useEffect(() => {
     let mounted = true;
@@ -82,6 +90,70 @@ export default function App() {
     }
   };
 
+  const checkForUpdates = async () => {
+    if (!UPDATER_ENABLED) {
+      setUpdateState("disabled");
+      setUpdateMessage("Der signierte Update-Dienst wird vor der ersten Release-Version aktiviert.");
+      return;
+    }
+    setUpdateState("checking");
+    setUpdateMessage("Suche nach einer neuen Version …");
+    try {
+      const result = await check();
+      setAvailableUpdate(result);
+      if (result) {
+        setUpdateState("available");
+        setUpdateMessage(`Version ${result.version} ist verfügbar.`);
+      } else {
+        setUpdateState("current");
+        setUpdateMessage("Controller Hub ist auf dem neuesten Stand.");
+      }
+    } catch (e) {
+      setUpdateState("error");
+      setUpdateMessage(`Update-Prüfung fehlgeschlagen: ${String(e)}`);
+    }
+  };
+
+  const installAvailableUpdate = async () => {
+    if (!availableUpdate) return;
+    setUpdateState("installing");
+    setUpdateProgress(0);
+    setUpdateMessage("Update wird sicher heruntergeladen …");
+    let downloaded = 0;
+    let total = 0;
+    try {
+      await availableUpdate.downloadAndInstall((event) => {
+        if (event.event === "Started") {
+          total = event.data.contentLength ?? 0;
+          setUpdateMessage("Download gestartet …");
+        } else if (event.event === "Progress") {
+          downloaded += event.data.chunkLength;
+          if (total > 0) {
+            const percent = Math.min(100, Math.round((downloaded / total) * 100));
+            setUpdateProgress(percent);
+            setUpdateMessage(`Update wird geladen: ${percent}%`);
+          } else {
+            setUpdateMessage("Update wird heruntergeladen …");
+          }
+        } else if (event.event === "Finished") {
+          setUpdateProgress(100);
+          setUpdateState("restarting");
+          setUpdateMessage("Download abgeschlossen. Controller Hub wird neu gestartet …");
+        }
+      });
+      await relaunch();
+    } catch (e) {
+      setUpdateState("error");
+      setUpdateMessage(`Update konnte nicht installiert werden: ${String(e)}`);
+    }
+  };
+
+  useEffect(() => {
+    if (!UPDATER_ENABLED) return;
+    const timer = window.setTimeout(() => { void checkForUpdates(); }, 1800);
+    return () => window.clearTimeout(timer);
+  }, []);
+
   const connected = devices.length > 0 || Boolean(status?.controllerConnected);
   const title = nav.find((item) => item.id === active)?.label ?? "Übersicht";
   const device = devices[0];
@@ -111,8 +183,31 @@ export default function App() {
       <section className="main-area">
         <header className="topbar">
           <div className="breadcrumb"><span>CONTROLLER HUB</span><b>/</b><strong>{title}</strong></div>
-          <div className="topbar-right"><span className="platform-label">WINDOWS 11</span><button className="help-button" title="Hilfe"><CircleHelp size={17} /></button></div>
+          <div className="topbar-right">
+            <span className="platform-label">WINDOWS 11</span>
+            <button className="update-check-button" onClick={() => void checkForUpdates()} disabled={updateState === "checking" || updateState === "installing" || updateState === "restarting"}>
+              <RefreshCw size={14} className={updateState === "checking" ? "spinning" : ""} />
+              {updateState === "checking" ? "Prüfe …" : updateState === "current" ? "Auf aktuellem Stand" : updateState === "available" ? "Update verfügbar" : "Updates prüfen"}
+            </button>
+            <button className="help-button" title="Hilfe"><CircleHelp size={17} /></button>
+          </div>
         </header>
+
+        {updateMessage && (
+          <section className={`update-banner ${updateState}`} aria-live="polite">
+            <div className="update-banner-copy">
+              <div className="overline">{updateState === "available" ? "UPDATE VERFÜGBAR" : "SOFTWARE-UPDATE"}</div>
+              <strong>{updateState === "available" ? `Controller Hub ${availableUpdate?.version}` : "Update-Status"}</strong>
+              <p>{updateMessage}</p>
+              {updateState === "installing" && <div className="update-progress"><span style={{ width: `${updateProgress}%` }} /></div>}
+            </div>
+            {updateState === "available" && (
+              <button className="update-install-button" onClick={() => void installAvailableUpdate()}>
+                Jetzt installieren
+              </button>
+            )}
+          </section>
+        )}
 
         {active === "overview" ? (
           <div className="page-content">
