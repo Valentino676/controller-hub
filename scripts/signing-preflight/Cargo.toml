@@ -1,0 +1,10 @@
+[package]
+name = "controller-hub-signing-preflight"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+base64 = "=0.23.0"
+minisign = "=0.10.0"
+minisign-verify = "=0.3.2"
