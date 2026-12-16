@@ -38,7 +38,7 @@ jobs:
         id: version
         shell: pwsh
         env:
-          BASE_VERSION: ${{ inputs.base_version }}
+          BASE_VERSION: \${{ inputs.base_version }}
         run: |
           $base = $env:BASE_VERSION.Trim()
           if ($base -notmatch '^\d+\.\d+\.\d+$') {
@@ -60,7 +60,7 @@ jobs:
           $updatedCargo = [regex]::Replace(
             $cargoText,
             '(?m)^version\s*=\s*"[^"]+"',
-            "version = `"$version`"",
+            "version = \`"$version\`"",
             1
           )
           if ($updatedCargo -eq $cargoText) {
@@ -80,38 +80,15 @@ jobs:
           } catch {
             throw "Updater pubkey must be Base64-encoded full minisign .pub file content."
           }
-          $lines = @($decoded -split "\r?\n" | Where-Object { $_ -ne "" })
-          if ($lines.Count -lt 2 -or $lines[0] -notmatch '^untrusted comment: minisign public key:' -or $lines[1] -notmatch '^R[A-Za-z0-9+/]+={0,2}        shell: pwsh
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-        run: |
-          if ([string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
-            throw "GitHub Actions secret TAURI_SIGNING_PRIVATE_KEY is missing."
-          }
-
-      - uses: tauri-apps/tauri-action@v1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          VITE_UPDATER_ENABLED: "true"
-        with:
-          tagName: dev
-          releaseName: "Controller Hub Development Channel"
-          releaseBody: "Signed development update ${{ steps.version.outputs.version }}. This prerelease is for the Controller Hub development installation."
-          releaseDraft: false
-          prerelease: true
-          uploadUpdaterJson: true
-          updaterJsonPreferNsis: true
-          args: "--config src-tauri/tauri.dev.conf.json --bundles nsis"
-) {
+          $lines = @($decoded -split '\r?\n' | Where-Object { $_ -ne "" })
+          if ($lines.Count -lt 2 -or $lines[0] -notmatch '^untrusted comment: minisign public key:' -or $lines[1] -notmatch '^R[A-Za-z0-9+/]+={0,2}$') {
             throw "Decoded updater pubkey is not in the expected minisign public-key format."
           }
 
       - name: Verify updater signing secret
         shell: pwsh
         env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY: \${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         run: |
           if ([string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
             throw "GitHub Actions secret TAURI_SIGNING_PRIVATE_KEY is missing."
@@ -119,14 +96,14 @@ jobs:
 
       - uses: tauri-apps/tauri-action@v1
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          GITHUB_TOKEN: \${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: \${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: \${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           VITE_UPDATER_ENABLED: "true"
         with:
           tagName: dev
           releaseName: "Controller Hub Development Channel"
-          releaseBody: "Signed development update ${{ steps.version.outputs.version }}. This prerelease is for the Controller Hub development installation."
+          releaseBody: "Signed development update \${{ steps.version.outputs.version }}. This prerelease is for the Controller Hub development installation."
           releaseDraft: false
           prerelease: true
           uploadUpdaterJson: true
