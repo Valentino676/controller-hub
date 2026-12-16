@@ -344,6 +344,7 @@ dependencies = [
 name = "controller-hub"
 version = "0.1.2"
 dependencies = [
+ "minisign-verify",
  "hidapi",
  "serde",
  "serde_json",
