@@ -121,6 +121,13 @@ pub fn build_usb_output_report(feedback: UsbFeedback) -> [u8; 48] {
     }
     report[1] = valid_flag0;
 
+    if feedback.update_rumble {
+        // USB payload bytes 2 and 3 are the right/high-frequency and left/low-frequency
+        // rumble motors. Write zero values too when explicitly stopping rumble.
+        report[3] = feedback.rumble_right;
+        report[4] = feedback.rumble_left;
+    }
+
     let mut valid_flag1 = 0u8;
     if feedback.update_mute_led {
         valid_flag1 |= 0x01;
