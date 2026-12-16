@@ -46,8 +46,9 @@ controller's HID interface and confirming the write succeeds.
 ## Windows CI validation
 
 The normal GitHub Actions workflow runs on Windows x64 and validates the frontend build
-and Rust tests. It also persists the generated `package-lock.json` and
-`src-tauri/Cargo.lock` files so dependency versions remain reproducible.
+and Rust tests using the committed `package-lock.json` and `src-tauri/Cargo.lock`
+files. It uses `npm ci` and Cargo's `--locked` mode so dependency versions cannot drift
+silently during validation.
 
 This validation workflow does **not** create or upload a Windows installer. Signed
 development installers and updater packages are produced only by the separate,

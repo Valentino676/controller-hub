@@ -15,8 +15,12 @@ impl TriggerEffect {
         match self {
             Self::Off => out[0] = 0x05,
             Self::Feedback { position, strength } => {
+                if strength == 0 {
+                    out[0] = 0x05;
+                    return out;
+                }
                 let position = position.min(9);
-                let strength = strength.clamp(1, 8);
+                let strength = strength.min(8);
                 let mut zones: u16 = 0;
                 let mut forces: u64 = 0;
                 for zone in position..10 {
@@ -32,13 +36,17 @@ impl TriggerEffect {
                 out[6] = (forces >> 24) as u8;
             }
             Self::Weapon { start, end, strength } => {
+                if strength == 0 {
+                    out[0] = 0x05;
+                    return out;
+                }
                 let start = start.clamp(2, 7);
                 let end = end.clamp(start + 1, 8);
                 let zones = (1u16 << start) | (1u16 << end);
                 out[0] = 0x25;
                 out[1] = zones as u8;
                 out[2] = (zones >> 8) as u8;
-                out[3] = strength.clamp(1, 8) - 1;
+                out[3] = strength.min(8) - 1;
             }
         }
         out
@@ -233,6 +241,16 @@ mod tests {
         assert_eq!(report[1] & 0x0c, 0x0c);
         assert_eq!(report[11], 0x05);
         assert_eq!(report[22], 0x05);
+    }
+
+
+    #[test]
+    fn zero_strength_trigger_effects_encode_off() {
+        let feedback = TriggerEffect::Feedback { position: 4, strength: 0 }.encode();
+        let weapon = TriggerEffect::Weapon { start: 2, end: 5, strength: 0 }.encode();
+
+        assert_eq!(feedback[0], 0x05);
+        assert_eq!(weapon[0], 0x05);
     }
 
     #[test]

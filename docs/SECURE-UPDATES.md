@@ -21,7 +21,8 @@ Tauri updater signatures cannot be disabled. The repository must contain only th
 
 Never commit the private key, include it in the app, or paste it into source files.
 
-The same permanent public key is configured in Base64 form in:
+The same permanent public key is configured in Base64 form in all three Tauri configurations:
+- `src-tauri/tauri.conf.json` for local/default startup.
 - `src-tauri/tauri.release.conf.json` for stable releases.
 - `src-tauri/tauri.dev.conf.json` for development updates.
 
@@ -65,4 +66,4 @@ Generate the signing pair once with:
 npm.cmd run tauri signer generate -- -w "$env:USERPROFILE\.tauri\controller-hub.key"
 ```
 
-Add the private key file contents and its password (if set) to the Actions secrets named above. Put only the Base64-encoded complete public `.pub` file content in the two Tauri overlay configs. Never publish or share the private key.
+Add the private key file contents and its password (if set) to the Actions secrets named above. Put only the Base64-encoded complete public `.pub` file content in the base Tauri config and both channel overlays. Never publish or share the private key.
