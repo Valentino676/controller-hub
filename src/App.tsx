@@ -60,13 +60,25 @@ export default function App() {
 
   useEffect(() => {
     let mounted = true;
+    let refreshing = false;
+
     const refresh = async () => {
+      // Never start a second poll while the previous HID operation is still running.
+      if (refreshing) return;
+      refreshing = true;
+
       try {
-        const [runtime, found, live] = await Promise.all([
+        const [runtime, found] = await Promise.all([
           invoke<RuntimeStatus>("get_runtime_status"),
           invoke<Device[]>("get_detected_controllers"),
-          invoke<ControllerInput | null>("get_controller_input").catch(() => null),
         ]);
+
+        // HID input is only opened when a supported controller was actually found.
+        // Keep this after discovery so two HID sessions are not created at once.
+        const live = found.length > 0
+          ? await invoke<ControllerInput | null>("get_controller_input").catch(() => null)
+          : null;
+
         if (!mounted) return;
         setStatus(runtime);
         setDevices(found);
@@ -74,10 +86,15 @@ export default function App() {
         setRuntimeError("");
       } catch (e) {
         if (mounted) setRuntimeError(String(e));
+      } finally {
+        refreshing = false;
       }
     };
+
     void refresh();
-    const timer = window.setInterval(refresh, 400);
+    // HID discovery is intentionally sampled at 1 Hz instead of every 400 ms.
+    const timer = window.setInterval(() => { void refresh(); }, 1000);
+
     void invoke<GameProfile[]>("get_game_profiles")
       .then((saved) => {
         if (mounted) {
@@ -88,6 +105,7 @@ export default function App() {
       .catch((e) => {
         if (mounted) setProfileError(String(e));
       });
+
     return () => { mounted = false; window.clearInterval(timer); };
   }, []);
 
