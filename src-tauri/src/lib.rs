@@ -80,8 +80,11 @@ fn save_game_profile(
     let file = dir.join("profiles.json");
     let mut profiles = if file.exists() {
         let raw = std::fs::read_to_string(&file).map_err(|e| e.to_string())?;
-        serde_json::from_str::<Vec<games::profile::GameProfile>>(&raw)
-            .unwrap_or_else(|_| games::profile::default_profiles())
+        serde_json::from_str::<Vec<games::profile::GameProfile>>(&raw).map_err(|error| {
+            format!(
+                "Die gespeicherten Spielprofile sind beschädigt. Die Datei wurde nicht überschrieben: {error}"
+            )
+        })?
     } else {
         games::profile::default_profiles()
     };
