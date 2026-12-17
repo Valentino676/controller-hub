@@ -1,6 +1,7 @@
 mod controller;
 mod games;
 
+use controller::virtual_output::VirtualOutputState;
 use serde::Serialize;
 use tauri::{Manager, State};
 
@@ -102,6 +103,34 @@ async fn test_controller_rumble(
         .map_err(|error| format!("Rumble-Test konnte nicht ausgeführt werden: {error}"))?
 }
 
+
+#[tauri::command]
+fn start_fivem_xinput(
+    app: tauri::AppHandle,
+    controller: State<'_, controller::ControllerService>,
+    output: State<'_, VirtualOutputState>,
+) -> Result<(), String> {
+    controller::virtual_output::start(app, controller.inner(), output.inner())
+}
+
+#[tauri::command]
+fn stop_fivem_xinput(output: State<'_, VirtualOutputState>) {
+    output.stop();
+}
+
+#[tauri::command]
+fn remove_fivem_driver(
+    app: tauri::AppHandle,
+    output: State<'_, VirtualOutputState>,
+) -> Result<(), String> {
+    controller::virtual_output::uninstall(app, output.inner())
+}
+
+#[tauri::command]
+fn get_fivem_xinput_status(output: State<'_, VirtualOutputState>) -> bool {
+    output.is_running()
+}
+
 #[tauri::command]
 async fn get_game_profiles(
     app: tauri::AppHandle,
@@ -162,6 +191,7 @@ pub fn run() {
 
     tauri::Builder::default()
         .manage(controller_service)
+        .manage(VirtualOutputState::default())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .invoke_handler(tauri::generate_handler![
@@ -172,6 +202,10 @@ pub fn run() {
             get_controller_input,
             apply_trigger_preset,
             test_controller_rumble,
+            start_fivem_xinput,
+            stop_fivem_xinput,
+            remove_fivem_driver,
+            get_fivem_xinput_status,
             get_game_profiles,
             save_game_profile
         ])
