@@ -109,6 +109,8 @@ export default function App() {
   const [profiles, setProfiles] = useState<GameProfile[]>([]);
   const [runtimeError, setRuntimeError] = useState("");
   const [hardwareMessage, setHardwareMessage] = useState("");
+  const [fivemRunning, setFivemRunning] = useState(false);
+  const [fivemMessage, setFivemMessage] = useState("");
   const [profileError, setProfileError] = useState("");
   const [availableUpdate, setAvailableUpdate] = useState<Awaited<ReturnType<typeof check>>>(null);
   const [updateState, setUpdateState] = useState<"idle" | "disabled" | "checking" | "current" | "available" | "installing" | "restarting" | "error">("idle");
@@ -159,7 +161,16 @@ export default function App() {
         if (mounted) setProfileError(String(e));
       });
 
-    return () => { mounted = false; window.clearInterval(timer); };
+    const refreshFiveMStatus = async () => {
+      try {
+        const running = await invoke<boolean>("get_fivem_xinput_status");
+        if (mounted) setFivemRunning(running);
+      } catch { /* FiveM commands are available in the integrated build. */ }
+    };
+    void refreshFiveMStatus();
+    const fiveMTimer = window.setInterval(() => { void refreshFiveMStatus(); }, 750);
+
+    return () => { mounted = false; window.clearInterval(timer); window.clearInterval(fiveMTimer); };
   }, []);
 
   const runHardwareTest = async (command: string, args?: Record<string, unknown>) => {
@@ -168,6 +179,47 @@ export default function App() {
       setHardwareMessage("Befehl gesendet. Hardware-Verhalten muss noch am Controller geprüft werden.");
     } catch (e) {
       setHardwareMessage(String(e));
+    }
+  };
+
+
+  const startFiveM = async () => {
+    const accepted = window.confirm(
+      "FiveM-XInput-Modus starten?\n\nDafür wird der HIDMaestro-Virtual-Controller-Treiber benötigt. Beim ersten Start kann Windows eine UAC-Abfrage anzeigen und HIDMaestro ein Zertifikat sowie Treiber systemweit installieren. Der Helfer ist in dieser Entwicklungsversion nicht Authenticode-signiert. Secure Boot und die Windows-Treibersignaturprüfung bleiben aktiviert.\n\nNur fortfahren, wenn du diese Änderungen ausdrücklich erlaubst."
+    );
+    if (!accepted) return;
+    setFivemMessage("FiveM-XInput wird gestartet. Bitte eine mögliche Windows-UAC-Abfrage prüfen …");
+    try {
+      await invoke("start_fivem_xinput");
+      setFivemRunning(true);
+      setFivemMessage("XInput-Bridge gestartet. Bitte den virtuellen Controller in Windows und anschließend in FiveM prüfen.");
+    } catch (e) {
+      setFivemRunning(false);
+      setFivemMessage(String(e));
+    }
+  };
+
+  const stopFiveM = async () => {
+    try {
+      await invoke("stop_fivem_xinput");
+      setFivemRunning(false);
+      setFivemMessage("FiveM-XInput wurde gestoppt.");
+    } catch (e) {
+      setFivemMessage(String(e));
+    }
+  };
+
+  const removeFiveMDriver = async () => {
+    const accepted = window.confirm(
+      "HIDMaestro-Treiber entfernen? Das kann auch andere Programme beeinträchtigen, die HIDMaestro verwenden. Der offizielle Uninstaller zeigt vor dem Entfernen eine Vorschau. Fortfahren?"
+    );
+    if (!accepted) return;
+    try {
+      await invoke("remove_fivem_driver");
+      setFivemRunning(false);
+      setFivemMessage("Der HIDMaestro-Uninstaller wurde mit Windows-UAC geöffnet. Bitte seine Vorschau prüfen.");
+    } catch (e) {
+      setFivemMessage(String(e));
     }
   };
 
@@ -404,6 +456,22 @@ export default function App() {
                 {["soft", "firm", "weapon", "off"].map((name) => <button className="test-action" disabled={!connected} key={name} onClick={() => void runHardwareTest("apply_trigger_preset", { name })}>{name === "off" ? "Trigger zurücksetzen" : "Trigger: " + (name === "weapon" ? "Weapon" : name === "soft" ? "Soft" : "Firm")}</button>)}
               </div>
               {hardwareMessage && <p className="output-feedback">{hardwareMessage}</p>}
+            </section>
+
+            <section className="tester-card tester-output-card">
+              <div className="tester-card-heading">
+                <div><div className="console-eyebrow">FIVEM / XINPUT</div><h2>Virtueller Xbox-Controller</h2></div>
+                <span className={"tester-output-tag " + (fivemRunning ? "channel-state" : "")}>{fivemRunning ? "AKTIV" : "GESTOPPT"}</span>
+              </div>
+              <p className="tester-footnote tester-output-warning">
+                USB-DualSense erforderlich. Beim ersten Start kann eine Administratorfreigabe zur Installation des virtuellen HIDMaestro-Treibers erscheinen. Der Treiber verändert die Windows-Zertifikat- und Treiberinstallation systemweit; Secure Boot und die Treibersignaturprüfung bleiben eingeschaltet.
+              </p>
+              <div className="output-actions">
+                <button className="test-action" disabled={!connected || fivemRunning} onClick={() => void startFiveM()}>FiveM-Modus starten</button>
+                <button className="test-action" disabled={!fivemRunning} onClick={() => void stopFiveM()}>FiveM-Modus stoppen</button>
+                <button className="test-action" onClick={() => void removeFiveMDriver()}>Treiber entfernen …</button>
+              </div>
+              {fivemMessage && <p className="output-feedback">{fivemMessage}</p>}
             </section>
           </div>
         ) : active === "profiles" ? (
