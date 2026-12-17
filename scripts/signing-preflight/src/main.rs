@@ -34,12 +34,14 @@ fn main() -> Result<(), Box<dyn Error>> {
     let signed_file = fs::read(Path::new(&args[2]))?;
 
     let private_key_b64 = env::var("TAURI_SIGNING_PRIVATE_KEY")?;
-    let password = env::var("TAURI_SIGNING_PRIVATE_KEY_PASSWORD").unwrap_or_default();
+    let password = env::var("TAURI_SIGNING_PRIVATE_KEY_PASSWORD")
+        .ok()
+        .filter(|value| !value.is_empty());
     let private_key_text = decode_base64_key(&private_key_b64, "TAURI_SIGNING_PRIVATE_KEY")?;
 
     // Verify that the rotated GitHub private key matches the newly trusted app public key.
     let secret_box = SecretKeyBox::from_string(&private_key_text)?;
-    let secret_key = secret_box.into_secret_key(Some(password))?;
+    let secret_key = secret_box.into_secret_key(password)?;
     let derived_public_key = PublicKey::from_secret_key(&secret_key)?;
 
     // Parse the public key exactly as the Tauri updater does after decoding its config value.
