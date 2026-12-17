@@ -290,6 +290,6 @@ pub fn start(
     _app: tauri::AppHandle,
     _controller: &ControllerService,
     _state: &VirtualOutputState,
-) -> Result<(), String> {
+) -> Result<String, String> {
     Err("Der FiveM-XInput-Modus ist nur unter Windows verfügbar.".into())
 }
