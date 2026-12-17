@@ -1,6 +1,9 @@
 name: Publish signed Controller Hub development update
 
 on:
+  push:
+    branches:
+      - dev
   workflow_dispatch:
     inputs:
       base_version:
@@ -40,7 +43,7 @@ jobs:
         id: version
         shell: pwsh
         env:
-          BASE_VERSION: ${{ inputs.base_version }}
+          BASE_VERSION: ${{ inputs.base_version || '0.2.0' }}
         run: |
           $version = node scripts/prepare-dev-version.mjs $env:BASE_VERSION
           if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($version)) {
