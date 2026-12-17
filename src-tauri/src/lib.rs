@@ -105,12 +105,18 @@ async fn test_controller_rumble(
 
 
 #[tauri::command]
-fn start_fivem_xinput(
+async fn start_fivem_xinput(
     app: tauri::AppHandle,
     controller: State<'_, controller::ControllerService>,
     output: State<'_, VirtualOutputState>,
 ) -> Result<String, String> {
-    controller::virtual_output::start(app, controller.inner(), output.inner())
+    let controller = controller.inner().clone();
+    let output = output.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        controller::virtual_output::start(app, &controller, &output)
+    })
+    .await
+    .map_err(|error| format!("FiveM-XInput-Start konnte nicht ausgeführt werden: {error}"))?
 }
 
 #[tauri::command]
