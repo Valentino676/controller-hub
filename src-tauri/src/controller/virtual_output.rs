@@ -1,0 +1,317 @@
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+};
+use std::thread::JoinHandle;
+
+#[derive(Default)]
+pub struct VirtualOutputState {
+    session: Mutex<Option<Session>>,
+}
+
+struct Session {
+    stop: Arc<AtomicBool>,
+    worker: JoinHandle<()>,
+}
+
+impl VirtualOutputState {
+    pub fn is_running(&self) -> bool {
+        self.session
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .is_some_and(|session| !session.worker.is_finished())
+    }
+
+    pub fn stop(&self) {
+        let session = self
+            .session
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+
+        if let Some(session) = session {
+            session.stop.store(true, Ordering::SeqCst);
+            let _ = session.worker.join();
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub fn start(
+    app: tauri::AppHandle,
+    state: &VirtualOutputState,
+) -> Result<(), String> {
+    use std::{
+        fs::{File, OpenOptions},
+        io::Read,
+        process::Command,
+        sync::mpsc,
+        time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    };
+    use tauri::Manager;
+
+    {
+        let mut current = state
+            .session
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(session) = current.as_ref() {
+            if !session.worker.is_finished() {
+                return Ok(());
+            }
+        }
+        *current = None;
+    }
+
+    if !crate::controller::ControllerService::devices()?.iter().any(|device| {
+        device.vendor_id == 0x054c
+            && (device.product_id == 0x0ce6 || device.product_id == 0x0df2)
+    }) {
+        return Err("Bitte verbinde zuerst deinen DualSense per USB.".into());
+    }
+
+    let resource_dir = app.path().resource_dir().map_err(|error| error.to_string())?;
+    let helper = resource_dir.join("controller-hub-xinput-helper.exe");
+    if !helper.is_file() {
+        return Err(format!(
+            "Der FiveM-XInput-Helfer wurde nicht gefunden: {}",
+            helper.display()
+        ));
+    }
+
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let pipe_name = format!("controllerhub-xinput-{}-{nonce}", std::process::id());
+    let escaped_helper = helper.to_string_lossy().replace('\'', "''");
+    let script = format!(
+        "Start-Process -FilePath '{escaped_helper}' -ArgumentList @('--pipe','{pipe_name}') -Verb RunAs"
+    );
+
+    let launch = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .output()
+        .map_err(|error| format!("UAC-Helfer konnte nicht gestartet werden: {error}"))?;
+    if !launch.status.success() {
+        let detail = String::from_utf8_lossy(&launch.stderr).trim().to_string();
+        return Err(if detail.is_empty() {
+            "Die Administratorfreigabe wurde abgebrochen oder der Helfer konnte nicht gestartet werden.".into()
+        } else {
+            format!("Der Helfer konnte nicht gestartet werden: {detail}")
+        });
+    }
+
+    let pipe_path = format!(r"\\.\pipe\{pipe_name}");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut pipe: Option<File> = None;
+    let mut last_error = String::new();
+    while Instant::now() < deadline {
+        match OpenOptions::new().read(true).write(true).open(&pipe_path) {
+            Ok(file) => {
+                pipe = Some(file);
+                break;
+            }
+            Err(error) => {
+                last_error = error.to_string();
+                std::thread::sleep(Duration::from_millis(150));
+            }
+        }
+    }
+    let mut pipe = pipe.ok_or_else(|| {
+        format!("Keine Verbindung zum erhöhten XInput-Helfer. {last_error}")
+    })?;
+
+    let mut response = Vec::new();
+    loop {
+        let mut byte = [0u8; 1];
+        pipe.read_exact(&mut byte)
+            .map_err(|error| format!("Keine Rückmeldung vom XInput-Helfer: {error}"))?;
+        if byte[0] == b'\n' {
+            break;
+        }
+        if response.len() >= 2048 {
+            return Err("Ungültige Rückmeldung vom XInput-Helfer.".into());
+        }
+        response.push(byte[0]);
+    }
+    let response = String::from_utf8_lossy(&response).trim().to_string();
+    if response != "READY" {
+        return Err(format!("XInput-Helfer konnte nicht gestartet werden: {response}"));
+    }
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let worker_stop = Arc::clone(&stop);
+    let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(), String>>(1);
+    let worker = std::thread::spawn(move || {
+        stream_dualsense(pipe, worker_stop, ready_tx);
+    });
+
+    match ready_rx.recv_timeout(Duration::from_secs(5)) {
+        Ok(Ok(())) => {
+            let mut current = state
+                .session
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *current = Some(Session { stop, worker });
+            Ok(())
+        }
+        Ok(Err(error)) => {
+            stop.store(true, Ordering::SeqCst);
+            let _ = worker.join();
+            Err(error)
+        }
+        Err(error) => {
+            stop.store(true, Ordering::SeqCst);
+            let _ = worker.join();
+            Err(format!("DualSense konnte nicht für die XInput-Ausgabe geöffnet werden: {error}"))
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn stream_dualsense(
+    mut pipe: std::fs::File,
+    stop: Arc<AtomicBool>,
+    ready: std::sync::mpsc::SyncSender<Result<(), String>>,
+) {
+    use std::{io::Write, time::Duration};
+
+    let api = match hidapi::HidApi::new() {
+        Ok(api) => api,
+        Err(error) => {
+            let _ = ready.send(Err(format!("HIDAPI konnte nicht initialisiert werden: {error}")));
+            return;
+        }
+    };
+
+    let mut device: Option<hidapi::HidDevice> = None;
+    let mut ready_sender = Some(ready);
+    let mut neutral_sent = false;
+    let mut buffer = [0u8; 128];
+
+    while !stop.load(Ordering::SeqCst) {
+        if device.is_none() {
+            let info = api.device_list().find(|info| {
+                info.vendor_id() == 0x054c
+                    && (info.product_id() == 0x0ce6 || info.product_id() == 0x0df2)
+                    && matches!(info.bus_type(), hidapi::BusType::Usb)
+                    && info.usage_page() == 0x01
+                    && info.usage() == 0x05
+            });
+
+            if let Some(info) = info {
+                match api.open_path(info.path()) {
+                    Ok(opened) => {
+                        device = Some(opened);
+                        neutral_sent = false;
+                        if let Some(sender) = ready_sender.take() {
+                            let _ = sender.send(Ok(()));
+                        }
+                    }
+                    Err(_) => std::thread::sleep(Duration::from_millis(250)),
+                }
+            } else {
+                if let Some(sender) = ready_sender.take() {
+                    let _ = sender.send(Err(
+                        "Der DualSense wurde während des Starts getrennt.".into()
+                    ));
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            continue;
+        }
+
+        let read_result = device
+            .as_ref()
+            .expect("device was checked above")
+            .read_timeout(&mut buffer, 20);
+
+        match read_result {
+            Ok(count) if count >= 64 && buffer[0] == 0x01 => {
+                if pipe.write_all(&buffer[..64]).is_err() {
+                    break;
+                }
+                neutral_sent = false;
+            }
+            Ok(_) => {}
+            Err(_) => {
+                device = None;
+                if !neutral_sent {
+                    let mut neutral = [0u8; 64];
+                    neutral[0] = 0x01;
+                    neutral[1..5].fill(128);
+                    neutral[8] = 0x08;
+                    if pipe.write_all(&neutral).is_err() {
+                        break;
+                    }
+                    neutral_sent = true;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+    }
+
+    let mut neutral = [0u8; 64];
+    neutral[0] = 0x01;
+    neutral[1..5].fill(128);
+    neutral[8] = 0x08;
+    let _ = pipe.write_all(&neutral);
+}
+
+
+#[cfg(target_os = "windows")]
+pub fn uninstall(
+    app: tauri::AppHandle,
+    state: &VirtualOutputState,
+) -> Result<(), String> {
+    use std::process::Command;
+    use tauri::Manager;
+
+    // Release our virtual device and pipe before the shared driver cleanup starts.
+    state.stop();
+
+    let resource_dir = app.path().resource_dir().map_err(|error| error.to_string())?;
+    let uninstaller = resource_dir.join("HIDMaestroUninstall.exe");
+    if !uninstaller.is_file() {
+        return Err(format!(
+            "Der HIDMaestro-Uninstaller wurde nicht gefunden: {}",
+            uninstaller.display()
+        ));
+    }
+
+    let escaped_path = uninstaller.to_string_lossy().replace('\'', "''");
+    let script = format!("Start-Process -FilePath '{escaped_path}' -Verb RunAs");
+    let launch = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .output()
+        .map_err(|error| format!("Uninstaller konnte nicht gestartet werden: {error}"))?;
+    if !launch.status.success() {
+        let detail = String::from_utf8_lossy(&launch.stderr).trim().to_string();
+        return Err(if detail.is_empty() {
+            "Die Administratorfreigabe wurde abgebrochen oder der Uninstaller konnte nicht gestartet werden.".into()
+        } else {
+            format!("Uninstaller konnte nicht gestartet werden: {detail}")
+        });
+    }
+
+    Ok(())
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn uninstall(
+    _app: tauri::AppHandle,
+    _state: &VirtualOutputState,
+) -> Result<(), String> {
+    Err("Die HIDMaestro-Treiberverwaltung ist nur unter Windows verfügbar.".into())
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn start(
+    _app: tauri::AppHandle,
+    _state: &VirtualOutputState,
+) -> Result<(), String> {
+    Err("Der FiveM-XInput-Modus ist nur unter Windows verfügbar.".into())
+}

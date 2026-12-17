@@ -17,7 +17,9 @@
         "height": 780,
         "minWidth": 900,
         "minHeight": 650,
-        "resizable": true
+        "resizable": true,
+        "decorations": false,
+        "shadow": true
       }
     ],
     "security": {
@@ -42,7 +44,13 @@
         "installMode": "currentUser"
       }
     },
-    "createUpdaterArtifacts": false
+    "createUpdaterArtifacts": false,
+    "resources": [
+      "resources/controller-hub-xinput-helper.exe",
+      "resources/HIDMAESTRO-LICENSE.txt",
+      "resources/HIDMAESTRO-THIRD-PARTY-NOTICES.txt",
+      "resources/HIDMaestroUninstall.exe"
+    ]
   },
   "plugins": {
     "updater": {
