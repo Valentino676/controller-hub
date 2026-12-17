@@ -4,9 +4,15 @@ on:
   workflow_dispatch:
   push:
     branches: [main, "feature/**"]
+  pull_request:
+    branches: [main]
 
 permissions:
   contents: read
+
+concurrency:
+  group: windows-validation-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   windows:
