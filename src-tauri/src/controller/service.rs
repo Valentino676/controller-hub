@@ -318,11 +318,27 @@ impl HidRuntime {
                 self.active_product_id = Some(product_id);
                 self.active_device = Some(device);
                 self.input = None;
+
+                // The DualSense USB lightbar is off by default. Reset its LED
+                // ownership first, then apply our blue lightbar/player LED state.
+                if let Err(error) = self.initialize_default_leds() {
+                    if self.last_error.is_none() {
+                        self.last_error = Some(format!(
+                            "DualSense-LEDs konnten nicht initialisiert werden: {error}"
+                        ));
+                    }
+                }
             }
             Err(error) => {
                 self.last_error = Some(format!("DualSense konnte nicht geöffnet werden: {error}"));
             }
         }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn initialize_default_leds(&mut self) -> Result<(), String> {
+        self.write_feedback(super::output::lightbar_setup_reset())?;
+        self.write_feedback(super::output::startup_leds())
     }
 
     #[cfg(target_os = "windows")]
