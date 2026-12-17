@@ -14,6 +14,7 @@ use std::time::Instant;
 #[derive(Clone)]
 pub struct ControllerService {
     worker: Arc<WorkerHandle>,
+    latest_report: Arc<Mutex<Option<[u8; 64]>>>,
 }
 
 struct WorkerHandle {
@@ -34,17 +35,24 @@ enum WorkerCommand {
 impl ControllerService {
     pub fn new() -> Result<Self, String> {
         let (sender, receiver) = mpsc::channel();
+        let latest_report = Arc::new(Mutex::new(None));
+        let worker_report = Arc::clone(&latest_report);
         let join = thread::Builder::new()
             .name("controller-hub-hid".into())
-            .spawn(move || worker_loop(receiver))
+            .spawn(move || worker_loop(receiver, worker_report))
             .map_err(|error| format!("HID-Controller-Dienst konnte nicht gestartet werden: {error}"))?;
 
         Ok(Self {
+            latest_report,
             worker: Arc::new(WorkerHandle {
                 sender,
                 join: Mutex::new(Some(join)),
             }),
         })
+    }
+
+    pub fn latest_input_report(&self) -> Option<[u8; 64]> {
+        *self.latest_report.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     pub fn state(&self) -> Result<ControllerState, String> {
@@ -97,8 +105,11 @@ impl Drop for WorkerHandle {
     }
 }
 
-fn worker_loop(receiver: mpsc::Receiver<WorkerCommand>) {
-    let mut runtime = HidRuntime::new();
+fn worker_loop(
+    receiver: mpsc::Receiver<WorkerCommand>,
+    latest_report: Arc<Mutex<Option<[u8; 64]>>>,
+) {
+    let mut runtime = HidRuntime::new(latest_report);
 
     loop {
         match receiver.recv_timeout(Duration::from_millis(3)) {
@@ -140,10 +151,11 @@ struct HidRuntime {
     next_scan: Instant,
     #[cfg(target_os = "windows")]
     rumble_stop_at: Option<Instant>,
+    latest_report: Arc<Mutex<Option<[u8; 64]>>>,
 }
 
 impl HidRuntime {
-    fn new() -> Self {
+    fn new(latest_report: Arc<Mutex<Option<[u8; 64]>>>) -> Self {
         Self {
             devices: Vec::new(),
             input: None,
@@ -160,6 +172,7 @@ impl HidRuntime {
             next_scan: Instant::now(),
             #[cfg(target_os = "windows")]
             rumble_stop_at: None,
+            latest_report,
         }
     }
 
@@ -358,6 +371,11 @@ impl HidRuntime {
         match read_result {
             Ok((0, _)) => {}
             Ok((count, buffer)) => {
+                if count >= 64 && buffer[0] == 0x01 {
+                    let mut report = [0u8; 64];
+                    report.copy_from_slice(&buffer[..64]);
+                    *self.latest_report.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(report);
+                }
                 if let Some(parsed) = parse_input_report(&buffer[..count], hidapi::BusType::Usb) {
                     self.input = Some(parsed);
                     self.last_error = None;
@@ -428,6 +446,7 @@ impl HidRuntime {
         self.active_product_id = None;
         self.input = None;
         self.rumble_stop_at = None;
+        *self.latest_report.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
     }
 }
 
