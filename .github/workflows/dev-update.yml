@@ -1,4 +1,5 @@
 name: Publish signed Controller Hub development update
+# Installer lifecycle fixes are validated and published through this signed dev channel.
 
 on:
   push:
