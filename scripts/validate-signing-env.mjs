@@ -1,10 +1,10 @@
-const required = [
-  'TAURI_SIGNING_PRIVATE_KEY',
-  'TAURI_SIGNING_PRIVATE_KEY_PASSWORD',
-];
-const missing = required.filter((name) => !process.env[name]?.trim());
-if (missing.length > 0) {
-  console.error('validate-signing-env: required GitHub Actions secret(s) missing: ' + missing.join(', ') + '.');
+const privateKey = process.env.TAURI_SIGNING_PRIVATE_KEY?.trim();
+
+if (!privateKey) {
+  console.error('validate-signing-env: TAURI_SIGNING_PRIVATE_KEY is missing.');
   process.exit(1);
 }
-process.stdout.write('Updater signing secrets are present.\n');
+
+// Tauri supports keys without a passphrase. In that case the password
+// environment variable is intentionally omitted from the build workflow.
+process.stdout.write('Updater private signing key is present.\n');
