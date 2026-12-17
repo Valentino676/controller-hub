@@ -194,3 +194,8 @@ body { min-width:900px; min-height:650px; overflow:hidden; }
   .page-intro { margin-bottom:22px; }
   .controller-card { min-height:245px; }
 }
+
+.dualsense-art { width:100%; max-width:330px; height:auto; overflow:visible; filter:drop-shadow(0 18px 22px #0009); opacity:.92; }
+.controller-visual { top:15px; right:6%; width:340px; height:225px; opacity:.72; transform:rotate(-5deg); }
+.controller-visual .visual-ring { width:220px; height:220px; border-color:#8eadd5; opacity:.14; }
+@media (max-width:1050px) { .controller-visual { right:-5%; opacity:.48; } }
