@@ -1,12 +1,11 @@
 ; Controller Hub NSIS installer hook.
-; Tauri's updater launches the NSIS installer and exits the app immediately.
-; On Windows the installer can race the old process while it is still releasing
-; its executable image, resulting in "Failed to kill Controller Hub".
-; During in-app updates only, wait briefly for the installed executable to be
-; released. Tauri's normal Restart Manager check still runs afterwards and
-; remains responsible for closing a genuinely running app.
+; The elevated FiveM XInput helper is a separate process. The app closes its
+; named pipe during updater shutdown; the helper then disposes HIDMaestro and
+; exits. Do not replace its executable until Windows releases the image lock.
 ;
-; Maximum wait: 80 x 250 ms = 20 seconds. Manual installs are unaffected.
+; Wait for both the app and helper. This avoids NSIS asking the user to retry
+; or ignore a helper that is still shutting down during an in-app update.
+; Maximum wait: 120 x 500 ms = 60 seconds. Manual installs are unaffected.
 
 !macro NSIS_HOOK_PREINSTALL
   Push $R8
@@ -15,23 +14,29 @@
   StrCmp $UpdateMode "1" 0 ctrlhub_wait_done
 
   StrCpy $R9 0
-  ctrlhub_wait_for_exit:
-    IfFileExists "$INSTDIR\${MAINBINARYNAME}.exe" 0 ctrlhub_wait_done
-
+  ctrlhub_wait_for_process_images:
+    ; Check the main application image.
+    IfFileExists "$INSTDIR\${MAINBINARYNAME}.exe" 0 ctrlhub_check_helper
     ClearErrors
-    ; Append mode does not modify the executable. Windows refuses this open
-    ; while the running process still holds the image for execution.
     FileOpen $R8 "$INSTDIR\${MAINBINARYNAME}.exe" a
-    IfErrors ctrlhub_executable_still_locked
+    IfErrors ctrlhub_still_locked
+    FileClose $R8
 
+  ctrlhub_check_helper:
+    ; The helper runs elevated and may need a moment to observe pipe closure
+    ; and release its driver/HID resources after the parent app exits.
+    IfFileExists "$INSTDIR\resources\controller-hub-xinput-helper.exe" 0 ctrlhub_wait_done
+    ClearErrors
+    FileOpen $R8 "$INSTDIR\resources\controller-hub-xinput-helper.exe" a
+    IfErrors ctrlhub_still_locked
     FileClose $R8
     Goto ctrlhub_wait_done
 
-  ctrlhub_executable_still_locked:
+  ctrlhub_still_locked:
     IntOp $R9 $R9 + 1
-    IntCmp $R9 80 ctrlhub_wait_done
-    Sleep 250
-    Goto ctrlhub_wait_for_exit
+    IntCmp $R9 120 ctrlhub_wait_done
+    Sleep 500
+    Goto ctrlhub_wait_for_process_images
 
   ctrlhub_wait_done:
   Pop $R9
