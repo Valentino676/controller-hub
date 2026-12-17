@@ -29,6 +29,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Re-run this validation after rotating to the password-protected updater keypair.
   signing-preflight:
     # Push with [signing-preflight] to validate secrets without publishing a release.
     if: github.event_name == 'push' && contains(github.event.head_commit.message, '[signing-preflight]')
