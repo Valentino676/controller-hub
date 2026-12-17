@@ -37,7 +37,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let password = env::var("TAURI_SIGNING_PRIVATE_KEY_PASSWORD").unwrap_or_default();
     let private_key_text = decode_base64_key(&private_key_b64, "TAURI_SIGNING_PRIVATE_KEY")?;
 
-    // Re-check the current GitHub secret and updater signature after the secret update.
+    // Verify that the rotated GitHub private key matches the newly trusted app public key.
     let secret_box = SecretKeyBox::from_string(&private_key_text)?;
     let secret_key = secret_box.into_secret_key(Some(password))?;
     let derived_public_key = PublicKey::from_secret_key(&secret_key)?;
