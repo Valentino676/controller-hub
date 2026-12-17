@@ -44,7 +44,12 @@
         "installMode": "currentUser"
       }
     },
-    "createUpdaterArtifacts": false
+    "createUpdaterArtifacts": false,
+    "resources": [
+      "resources/controller-hub-xinput-helper.exe",
+      "resources/HIDMAESTRO-LICENSE.txt",
+      "resources/HIDMAESTRO-THIRD-PARTY-NOTICES.txt"
+    ]
   },
   "plugins": {
     "updater": {
