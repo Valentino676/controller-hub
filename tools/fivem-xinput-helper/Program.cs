@@ -24,9 +24,13 @@ internal static class Program
                     .IsInRole(WindowsBuiltInRole.Administrator))
                 throw new UnauthorizedAccessException("Der XInput-Helfer benötigt Administratorrechte.");
 
+            // The client runs in the same interactive logon but at medium integrity while
+            // this helper is elevated. CurrentUserOnly can reject that UAC-split token.
+            // The pipe name is per-launch and unguessable; the default Windows pipe ACL
+            // still limits access to the creating user, Administrators, and SYSTEM.
             using var pipe = new NamedPipeServerStream(
                 args[1], PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
-                PipeOptions.CurrentUserOnly, 4096, 4096);
+                PipeOptions.None, 4096, 4096);
             pipe.WaitForConnection();
 
             try
