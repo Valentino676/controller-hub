@@ -34,14 +34,14 @@ button:focus-visible { outline: 2px solid #60a5ff; outline-offset: 3px; }
 .window-controls {
   position: absolute;
   top: 0;
-  right: 16px;
+  right: 30px;
   display: flex;
   height: 40px;
   pointer-events: auto;
 }
 .window-controls button {
   display: grid;
-  width: 46px;
+  width: 68px;
   height: 40px;
   place-items: center;
   border: 0;
@@ -77,8 +77,8 @@ button:focus-visible { outline: 2px solid #60a5ff; outline-offset: 3px; }
   display: flex;
   align-items: center;
   min-height: 80px;
-  gap: 20px;
-  padding: 0 17px;
+  gap: 27px;
+  padding: 0 8px 0 26px;
   margin-bottom: 48px;
   white-space: nowrap;
 }
@@ -104,7 +104,7 @@ button:focus-visible { outline: 2px solid #60a5ff; outline-offset: 3px; }
   align-items: center;
   width: 100%;
   height: 62px;
-  gap: 27px;
+  gap: 45px;
   padding: 0 27px;
   border: 1px solid transparent;
   border-radius: 16px;
