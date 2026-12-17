@@ -34,9 +34,13 @@
 
   ctrlhub_still_locked:
     IntOp $R9 $R9 + 1
-    IntCmp $R9 180 ctrlhub_wait_done
+    IntCmp $R9 180 ctrlhub_wait_timeout
     Sleep 500
     Goto ctrlhub_wait_for_process_images
+
+  ctrlhub_wait_timeout:
+    MessageBox MB_ICONSTOP|MB_OK "Controller Hub kann das Update nicht sicher fortsetzen, weil der XInput-Helfer oder die App-Datei weiterhin verwendet wird. Bitte Controller Hub und den FiveM-Modus vollständig schließen und das Update erneut starten."
+    Abort
 
   ctrlhub_wait_done:
   Pop $R9
