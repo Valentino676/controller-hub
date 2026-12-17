@@ -2,9 +2,10 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { check } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   Activity, Battery, ChevronRight, Download, Gamepad2, Home, Layers3,
-  RefreshCw, Settings, ShieldCheck, SlidersHorizontal, Usb, Zap
+  RefreshCw, Settings, ShieldCheck, SlidersHorizontal, Usb, Zap, Minus, Square, X
 } from "lucide-react";
 
 type Device = {
@@ -106,6 +107,7 @@ function PlaystationMark({ className = "" }: { className?: string }) {
 }
 
 export default function App() {
+  const appWindow = getCurrentWindow();
   const [active, setActive] = useState("overview");
   const [status, setStatus] = useState<RuntimeStatus | null>(null);
   const [devices, setDevices] = useState<Device[]>([]);
@@ -240,6 +242,14 @@ export default function App() {
 
   return (
     <main className="app-shell">
+      <div className="window-titlebar">
+        <div className="window-drag-region" data-tauri-drag-region />
+        <div className="window-controls">
+          <button type="button" aria-label="Minimieren" onClick={() => void appWindow.minimize()}><Minus size={17} strokeWidth={1.6} /></button>
+          <button type="button" aria-label="Maximieren oder Wiederherstellen" onClick={() => void appWindow.toggleMaximize()}><Square size={16} strokeWidth={1.6} /></button>
+          <button type="button" aria-label="Schließen" className="window-close" onClick={() => void appWindow.close()}><X size={20} strokeWidth={1.7} /></button>
+        </div>
+      </div>
       <aside className="sidebar">
         <div className="brand">
           <div className="brand-mark"><PlaystationMark /></div>
