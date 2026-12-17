@@ -241,9 +241,13 @@ export default function App() {
           className="window-drag-region"
           role="presentation"
           onMouseDown={(event) => {
-            if (event.button === 0) void appWindow.startDragging();
+            if (event.button !== 0) return;
+            if (event.detail === 2) {
+              void appWindow.toggleMaximize();
+            } else {
+              void appWindow.startDragging();
+            }
           }}
-          onDoubleClick={() => void appWindow.toggleMaximize()}
         />
         <div className="window-controls">
           <button type="button" aria-label="Minimieren" onClick={() => void appWindow.minimize()}><Minus size={17} strokeWidth={1.6} /></button>
