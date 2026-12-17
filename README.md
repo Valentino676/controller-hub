@@ -13,11 +13,10 @@ Windows 11 DualSense Controller Hub — USB-first development build (v0.1.2).
 - Windows CI validation (frontend build and Rust tests) plus a separate signed GitHub Releases workflow.
 
 ## Not implemented or verified yet
-- No validated standalone Windows installer or physical controller test.
-- No virtual XInput/DS4 controller backend.
+- The FiveM XInput bridge is not yet confirmed in real gameplay; virtual-device installation and reconnect behavior need manual testing.
 - No robust automatic game detection or profile switching.
-- No published signed update release yet; the in-app updater foundation is prepared, but requires the permanent signing key.
-- No signed driver package or Bluetooth support.
+- Bluetooth is not supported by the FiveM bridge.
+- The development helper is not Authenticode-signed; do not treat the integration as production-ready.
 - Adaptive triggers and rumble must be treated as experimental until tested on a real DualSense over USB.
 
 ## In-app updates
