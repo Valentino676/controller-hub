@@ -50,7 +50,7 @@
   "plugins": {
     "updater": {
       "endpoints": [
-        "https://github.com/Valentino676/controller-hub/releases/download/dev/latest.json"
+        "https://github.com/Valentino676/controller-hub/releases/latest/download/latest.json"
       ],
       "windows": {
         "installMode": "passive"
