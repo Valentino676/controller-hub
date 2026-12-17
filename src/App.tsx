@@ -84,6 +84,9 @@ export default function App() {
   const [profiles, setProfiles] = useState<GameProfile[]>([]);
   const [runtimeError, setRuntimeError] = useState("");
   const [hardwareMessage, setHardwareMessage] = useState("");
+  const [fivemXinputRunning, setFivemXinputRunning] = useState(false);
+  const [fivemXinputBusy, setFivemXinputBusy] = useState(false);
+  const [fivemXinputMessage, setFivemXinputMessage] = useState("");
   const [availableUpdate, setAvailableUpdate] = useState<Awaited<ReturnType<typeof check>>>(null);
   const [updateState, setUpdateState] = useState<"idle" | "disabled" | "checking" | "current" | "available" | "installing" | "restarting" | "error">("idle");
   const [updateMessage, setUpdateMessage] = useState("");
@@ -93,15 +96,19 @@ export default function App() {
     let mounted = true;
     const refresh = async () => {
       try {
-        const [runtime, found, live] = await Promise.all([
+        const [runtime, found, xinputRunning] = await Promise.all([
           invoke<RuntimeStatus>("get_runtime_status"),
           invoke<Device[]>("get_detected_controllers"),
-          invoke<ControllerInput | null>("get_controller_input").catch(() => null),
+          invoke<boolean>("get_fivem_xinput_status").catch(() => false),
         ]);
+        const live = xinputRunning
+          ? null
+          : await invoke<ControllerInput | null>("get_controller_input").catch(() => null);
         if (!mounted) return;
         setStatus(runtime);
         setDevices(found);
         setInput(live);
+        setFivemXinputRunning(xinputRunning);
         setRuntimeError("");
       } catch (e) {
         if (mounted) setRuntimeError(String(e));
@@ -114,6 +121,46 @@ export default function App() {
       .catch(() => undefined);
     return () => { mounted = false; window.clearInterval(timer); };
   }, []);
+
+  const toggleFiveMXinput = async () => {
+    if (fivemXinputBusy) return;
+    if (fivemXinputRunning) {
+      setFivemXinputBusy(true);
+      try {
+        await invoke("stop_fivem_xinput");
+        setFivemXinputRunning(false);
+        setFivemXinputMessage("FiveM-XInput-Modus wurde beendet.");
+      } catch (error) {
+        setFivemXinputMessage(String(error));
+      } finally {
+        setFivemXinputBusy(false);
+      }
+      return;
+    }
+
+    if (!connected) {
+      setFivemXinputMessage("Bitte verbinde zuerst deinen DualSense per USB.");
+      return;
+    }
+
+    const accepted = window.confirm(
+      "Für den virtuellen Xbox-Controller muss HIDMaestro einen Treiber installieren. Dabei wird ein selbstsigniertes Zertifikat in die lokalen Windows-Zertifikatsspeicher „Trusted Root“ und „Trusted Publishers“ aufgenommen. Das ist eine systemweite Vertrauensänderung und benötigt Administratorrechte (UAC). Secure Boot und die Windows-Treibersignaturprüfung bleiben aktiviert. Möchtest du fortfahren?"
+    );
+    if (!accepted) return;
+
+    setFivemXinputBusy(true);
+    setFivemXinputMessage("XInput-Treiber wird eingerichtet. Bitte die Windows-UAC-Abfrage bestätigen …");
+    try {
+      await invoke("start_fivem_xinput");
+      setFivemXinputRunning(true);
+      setFivemXinputMessage("Virtueller Xbox-Controller ist aktiv. FiveM kann jetzt XInput verwenden.");
+    } catch (error) {
+      setFivemXinputRunning(false);
+      setFivemXinputMessage(String(error));
+    } finally {
+      setFivemXinputBusy(false);
+    }
+  };
 
   const runHardwareTest = async (command: string, args?: Record<string, unknown>) => {
     try {
@@ -345,6 +392,20 @@ export default function App() {
                 {["soft", "firm", "weapon", "off"].map((name) => <button key={name} className="test-action" onClick={() => void runHardwareTest("apply_trigger_preset", { name })}>Trigger: {name === "off" ? "Aus" : name[0].toUpperCase() + name.slice(1)}</button>)}
               </div>
               {hardwareMessage && <p className="output-feedback">{hardwareMessage}</p>}
+            </section>
+            <section className="live-input-panel output-panel">
+              <div className="live-panel-heading">
+                <div><div className="overline">FIVEM XINPUT BRIDGE</div><h2>FiveM-Modus</h2></div>
+                <span className="live-indicator"><i />{fivemXinputRunning ? "Virtueller Controller aktiv" : "Nicht gestartet"}</span>
+              </div>
+              <p className="subpage-description">Übersetzt die Eingaben deines per USB verbundenen DualSense in einen virtuellen Xbox-360-Controller (XInput), den FiveM und GTA V erkennen können.</p>
+              <div className="output-actions">
+                <button className="test-action" onClick={() => void toggleFiveMXinput()} disabled={fivemXinputBusy || (!fivemXinputRunning && !connected)}>
+                  {fivemXinputBusy ? "Bitte warten …" : fivemXinputRunning ? "FiveM-Modus stoppen" : "FiveM-Modus starten"}
+                </button>
+              </div>
+              {fivemXinputMessage && <p className="output-feedback">{fivemXinputMessage}</p>}
+              <p className="subpage-description">Beim ersten Start erscheint eine UAC-Abfrage. Die Treiberinstallation verändert die lokalen Windows-Zertifikatsspeicher. Secure Boot und die Treibersignaturprüfung werden nicht deaktiviert.</p>
             </section>
             <section className="principle-strip"><div className="principle-icon"><ShieldCheck size={19} /></div><div><strong>PlayStation zuerst.</strong><span>Native DualSense-Unterstützung bleibt immer aktiv, wenn ein Spiel sie bietet.</span></div><ChevronRight className="principle-arrow" size={17} /></section>
           </div>
