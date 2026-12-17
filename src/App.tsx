@@ -40,26 +40,31 @@ const appWindow = getCurrentWindow();
 
 function WindowControls() {
   const [maximized, setMaximized] = useState(false);
-  useEffect(() => {
-    let active = true;
-    void appWindow.isMaximized().then((value) => { if (active) setMaximized(value); }).catch(() => undefined);
-    const unlisten = appWindow.onResized(() => {
-      void appWindow.isMaximized().then((value) => setMaximized(value)).catch(() => undefined);
-    });
-    return () => {
-      active = false;
-      void unlisten.then((dispose) => dispose()).catch(() => undefined);
-    };
-  }, []);
+
+  const toggleMaximize = async () => {
+    try {
+      await appWindow.toggleMaximize();
+      setMaximized((value) => !value);
+    } catch (error) {
+      console.error("Could not toggle window size:", error);
+    }
+  };
+
   return (
     <div className="window-controls" aria-label="Fenstersteuerung">
       <button type="button" className="window-control" aria-label="Minimieren" title="Minimieren"
-        onMouseDown={(event) => event.stopPropagation()} onClick={() => void appWindow.minimize()}><Minus size={14} /></button>
+        onMouseDown={(event) => event.stopPropagation()} onClick={() => void appWindow.minimize()}>
+        <Minus size={14} />
+      </button>
       <button type="button" className="window-control" aria-label={maximized ? "Wiederherstellen" : "Maximieren"}
         title={maximized ? "Wiederherstellen" : "Maximieren"}
-        onMouseDown={(event) => event.stopPropagation()} onClick={() => void appWindow.toggleMaximize()}><Square size={12} /></button>
+        onMouseDown={(event) => event.stopPropagation()} onClick={() => void toggleMaximize()}>
+        <Square size={12} />
+      </button>
       <button type="button" className="window-control close" aria-label="Schließen" title="Schließen"
-        onMouseDown={(event) => event.stopPropagation()} onClick={() => void appWindow.close()}><X size={15} /></button>
+        onMouseDown={(event) => event.stopPropagation()} onClick={() => void appWindow.close()}>
+        <X size={15} />
+      </button>
     </div>
   );
 }
