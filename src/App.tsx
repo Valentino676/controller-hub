@@ -97,13 +97,7 @@ const dpadCells = [
 ];
 
 function PlaystationMark({ className = "" }: { className?: string }) {
-  return (
-    <svg className={className} viewBox="0 0 100 90" aria-hidden="true">
-      <path d="M24 5v66l17 5V25l16 5c10 3 16 8 16 15 0 7-7 10-16 7l-8-2v14l10 3c22 5 40-4 40-22 0-14-9-22-27-28L24 5Z" fill="currentColor" />
-      <path d="m8 70 21 9 44-15-17-7-30 10-7-3L8 70Z" fill="currentColor" />
-      <path d="m55 61 17 7 21-8-18-8-20 9Z" fill="currentColor" />
-    </svg>
-  );
+  return <img className={className} src="/playstation-mark.png" alt="" aria-hidden="true" />;
 }
 
 export default function App() {
