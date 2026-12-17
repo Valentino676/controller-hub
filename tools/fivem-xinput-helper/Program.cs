@@ -31,7 +31,10 @@ internal static class Program
             using var pipe = new NamedPipeServerStream(
                 args[1], PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
                 PipeOptions.None, 4096, 4096);
-            pipe.WaitForConnection();
+            // Do not leave an elevated orphan process behind if the parent app
+            // fails before connecting. The parent uses the same startup window.
+            using (var connectTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(30)))
+                pipe.WaitForConnectionAsync(connectTimeout.Token).GetAwaiter().GetResult();
 
             try
             {
@@ -89,9 +92,11 @@ internal static class Program
     internal static HMGamepadState? MapDualSenseReport(byte[] report, HMProfile profile)
     {
         if (report.Length != ReportLength || report[0] != 0x01) return null;
-        var face = report[7];
-        var shoulder = report[8];
-        var special = report[9];
+        // USB report byte 0 is the report ID. Button data begins at byte 8
+        // in the complete 64-byte report (payload offset 7).
+        var face = report[8];
+        var shoulder = report[9];
+        var special = report[10];
         var buttons = HMButton.None;
         if ((face & 0x20) != 0) buttons |= HMButton.A;
         if ((face & 0x40) != 0) buttons |= HMButton.B;
@@ -105,7 +110,7 @@ internal static class Program
         if ((shoulder & 0x80) != 0) buttons |= HMButton.RightStick;
         if ((special & 0x01) != 0) buttons |= HMButton.Guide;
 
-        var hat = (report[7] & 0x0f) switch
+        var hat = (report[8] & 0x0f) switch
         {
             0 => HMHat.North, 1 => HMHat.NorthEast, 2 => HMHat.East,
             3 => HMHat.SouthEast, 4 => HMHat.South, 5 => HMHat.SouthWest,
@@ -152,15 +157,22 @@ internal static class Program
         report[4] = 128;
         report[5] = 255;
         report[6] = 0;
-        report[7] = 0x22;
-        report[8] = 0x01;
+        report[8] = 0x22;
         report[9] = 0x01;
+        report[10] = 0x01;
 
         var mapped = MapDualSenseReport(report, profile);
         if (!mapped.HasValue) return Fail("Gültiger USB-Report wurde verworfen.");
         if (!mapped.Value.Buttons.HasFlag(HMButton.A | HMButton.LeftBumper | HMButton.Guide))
             return Fail("Button-Mapping ist unvollständig.");
         if (mapped.Value.Hat != HMHat.East) return Fail("D-Pad-Mapping ist falsch.");
+        report[8] = 0x08;
+        report[9] = 0;
+        report[10] = 0;
+        var neutralButtons = MapDualSenseReport(report, profile);
+        if (!neutralButtons.HasValue || neutralButtons.Value.Buttons != HMButton.None ||
+            neutralButtons.Value.Hat != HMHat.None)
+            return Fail("Neutrale Button-/D-Pad-Werte werden falsch interpretiert.");
         if (mapped.Value.Axes is null || mapped.Value.Axes.Count < 4)
             return Fail("Stick-/Trigger-Achsen fehlen.");
         if (MapDualSenseReport(new byte[ReportLength], profile).HasValue)
