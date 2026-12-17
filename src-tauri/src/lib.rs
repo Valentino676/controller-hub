@@ -109,7 +109,7 @@ fn start_fivem_xinput(
     app: tauri::AppHandle,
     controller: State<'_, controller::ControllerService>,
     output: State<'_, VirtualOutputState>,
-) -> Result<(), String> {
+) -> Result<String, String> {
     controller::virtual_output::start(app, controller.inner(), output.inner())
 }
 
