@@ -549,3 +549,5 @@ button:focus-visible { outline: 2px solid #60a5ff; outline-offset: 3px; }
 /* PlayStation reference UI finalization — signed dev build target. */
 
 /* Window controls: explicit ACLs, isolated drag strip; compact 3:2 display tuning. */
+
+/* [publish-dev] Compact Windows titlebar controls and native drag behavior. */
