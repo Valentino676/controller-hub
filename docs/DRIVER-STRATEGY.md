@@ -1,30 +1,31 @@
 # Driver strategy and distribution decision
 
-## User requirement
+## Selected development backend
 
-The end user should not need to find or separately install a driver package. If a signed component is required, Controller Hub's installer may carry it and request consent/elevation before installation.
+Controller Hub uses the pinned **HIDMaestro v2.4.2** SDK for its experimental virtual Xbox 360 / XInput bridge. The official SDK supplies the `xbox-360-wired` profile and embeds the required UMDF2/XUSB driver payloads. The SDK and its companion uninstaller are retrieved from the official release archive in CI, with the archive SHA-256 checked before extraction.
 
-## Current research decision (2026-12-16)
+This is a development integration, not yet a public-release driver-signing decision.
 
-Do not start a new kernel-mode virtual gamepad driver from scratch for the first release.
+## First-use behavior and security impact
 
-Candidates to evaluate:
-- HIDMaestro: user-mode/UMDF-oriented virtual device framework; verify exact release, licensing, support contract, packaging rights, and API before adopting.
-- libvirtualhid: Windows package includes a UMDF driver and broker, but current docs describe source-available/licensing and service/entitlement constraints. Do not bundle until legal and technical review is complete.
-- Microsoft VHF: framework for a custom kernel-mode HID source driver. This still requires a custom driver, WDK work, and Microsoft driver signing for public distribution.
+- Starting FiveM mode requires an explicit in-app confirmation and a Windows UAC elevation prompt.
+- HIDMaestro's `InstallDriver()` creates and trusts a self-signed certificate in the local Windows certificate stores, signs its driver packages, and registers the packages. This is a machine-wide trust change.
+- The Controller Hub helper is not Authenticode-signed in this development build; Windows may show **Unknown publisher** in the UAC prompt. Users should only approve the helper launched from their Controller Hub installation.
+- Secure Boot and Windows driver-signature enforcement must remain enabled.
+- No driver installation occurs silently or during ordinary app startup.
 
-## Signing and installer rules
+## Removal and shared ownership
 
-- Never disable Secure Boot, driver signature enforcement, or Windows security features.
-- Never ship a test-signed driver in a public release.
-- Never silently install a driver. Explain purpose, publisher, version, permissions, and reboot requirement; ask for explicit consent.
-- Verify Authenticode/catalog signature and expected publisher before installation.
-- Stage driver package with Windows-supported installation APIs and log the result.
-- Provide a clean uninstall path and rollback.
-- Keep driver package version pinned and update it independently from app code when necessary.
+The official `HIDMaestroUninstall.exe` is bundled as a separate user-invoked tool. It previews what will be removed and requests confirmation. It removes HIDMaestro virtual devices, driver packages, and its certificate. HIDMaestro is shared infrastructure: removal can affect other applications embedding HIDMaestro, and the uninstaller refuses to proceed while another such program is running. A later HIDMaestro application can install the driver again.
 
-Microsoft states that public kernel-mode driver packages on modern Windows require Microsoft signing; dashboard submission requires an EV certificate. Prefer a supported user-mode virtual-device approach where its license and API allow it.
+## Public release gate
 
-## Important product limitation
+Do not publish this integration as production-ready until:
+- the helper and installer are Authenticode-signed with a trusted publisher;
+- driver deployment and removal have been reviewed on supported Windows versions;
+- physical DualSense and FiveM testing passes;
+- rollback, failure recovery, and user-facing security disclosures are verified.
+
+## Product limitations
 
 A virtual Xbox/XInput device may make a game accept input, but it does not force PlayStation glyphs. PS glyphs require native game support or a verified, permitted game-specific integration. Do not promise universal PS button prompts.
