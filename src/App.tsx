@@ -233,26 +233,51 @@ export default function App() {
   const title = nav.find((item) => item.id === active)?.label ?? "Übersicht";
   const device = devices[0];
 
+  const runWindowAction = (action: () => Promise<void>) => {
+    void action().catch((error) => {
+      setRuntimeError(`Fenstersteuerung fehlgeschlagen: ${String(error)}`);
+    });
+  };
+
 
   return (
     <main className="app-shell">
       <div className="window-titlebar">
         <div
           className="window-drag-region"
+          data-tauri-drag-region="true"
           role="presentation"
-          onMouseDown={(event) => {
-            if (event.button !== 0) return;
-            if (event.detail === 2) {
-              void appWindow.toggleMaximize();
-            } else {
-              void appWindow.startDragging();
-            }
-          }}
+          onDoubleClick={() => runWindowAction(() => appWindow.toggleMaximize())}
         />
         <div className="window-controls">
-          <button type="button" aria-label="Minimieren" onClick={() => void appWindow.minimize()}><Minus size={17} strokeWidth={1.6} /></button>
-          <button type="button" aria-label="Maximieren oder Wiederherstellen" onClick={() => void appWindow.toggleMaximize()}><Square size={16} strokeWidth={1.6} /></button>
-          <button type="button" aria-label="Schließen" className="window-close" onClick={() => void appWindow.close()}><X size={20} strokeWidth={1.7} /></button>
+          <button
+            type="button"
+            aria-label="Minimieren"
+            title="Minimieren"
+            onClick={(event) => {
+              event.stopPropagation();
+              runWindowAction(() => appWindow.minimize());
+            }}
+          ><Minus size={14} strokeWidth={1.7} /></button>
+          <button
+            type="button"
+            aria-label="Maximieren oder Wiederherstellen"
+            title="Maximieren / Wiederherstellen"
+            onClick={(event) => {
+              event.stopPropagation();
+              runWindowAction(() => appWindow.toggleMaximize());
+            }}
+          ><Square size={14} strokeWidth={1.7} /></button>
+          <button
+            type="button"
+            aria-label="Schließen"
+            title="Schließen"
+            className="window-close"
+            onClick={(event) => {
+              event.stopPropagation();
+              runWindowAction(() => appWindow.close());
+            }}
+          ><X size={16} strokeWidth={1.8} /></button>
         </div>
       </div>
       <aside className="sidebar">
