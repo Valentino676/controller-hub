@@ -28,11 +28,18 @@ button:focus-visible { outline: 2px solid #60a5ff; outline-offset: 3px; }
 }
 .window-drag-region {
   position: absolute;
-  inset: 0;
+  top: 0;
+  right: 234px;
+  bottom: 0;
+  left: 0;
+  z-index: 1;
   pointer-events: auto;
+  cursor: grab;
 }
+.window-drag-region:active { cursor: grabbing; }
 .window-controls {
   position: absolute;
+  z-index: 2;
   top: 0;
   right: 30px;
   display: flex;
