@@ -482,7 +482,7 @@ export default function App() {
                       {group.buttons.map((button) => (
                         <div
                           key={button.key}
-                          className={`tester-button ${input?.[button.key] ? "pressed" : ""} {"tone" in button ? `tone-${button.tone}` : ""}`}
+                          className={["tester-button", input?.[button.key] ? "pressed" : "", "tone" in button ? `tone-${button.tone}` : ""].filter(Boolean).join(" ")}
                         >
                           <strong>{button.symbol}</strong>
                           <span>{button.label}</span>
