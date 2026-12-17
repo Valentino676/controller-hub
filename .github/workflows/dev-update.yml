@@ -7,6 +7,9 @@ on:
     paths:
       - "src/**"
       - "src-tauri/src/**"
+      - "src-tauri/tauri.conf.json"
+      - "src-tauri/tauri.dev.conf.json"
+      - "src-tauri/tauri.release.conf.json"
       - ".github/workflows/dev-update.yml"
       - "scripts/signing-preflight/**"
       - "scripts/validate-signing-key-match.mjs"
