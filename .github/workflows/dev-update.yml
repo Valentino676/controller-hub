@@ -3,7 +3,7 @@ name: Publish signed Controller Hub development update
 on:
   push:
     branches:
-      - main
+      - dev
     paths:
       - "src/**"
       - "src-tauri/src/**"
