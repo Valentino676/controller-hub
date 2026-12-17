@@ -14,7 +14,7 @@ use std::time::Instant;
 #[derive(Clone)]
 pub struct ControllerService {
     worker: Arc<WorkerHandle>,
-    latest_report: Arc<Mutex<Option<[u8; 64]>>>,
+    latest_report: Arc<Mutex<Option<([u8; 64], std::time::Instant)>>>,
 }
 
 struct WorkerHandle {
@@ -52,7 +52,13 @@ impl ControllerService {
     }
 
     pub fn latest_input_report(&self) -> Option<[u8; 64]> {
-        *self.latest_report.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.latest_report
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .and_then(|(report, received_at)| {
+                (received_at.elapsed() <= Duration::from_millis(250)).then_some(*report)
+            })
     }
 
     pub fn state(&self) -> Result<ControllerState, String> {
@@ -374,7 +380,7 @@ impl HidRuntime {
                 if count >= 64 && buffer[0] == 0x01 {
                     let mut report = [0u8; 64];
                     report.copy_from_slice(&buffer[..64]);
-                    *self.latest_report.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(report);
+                    *self.latest_report.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((report, std::time::Instant::now()));
                 }
                 if let Some(parsed) = parse_input_report(&buffer[..count], hidapi::BusType::Usb) {
                     self.input = Some(parsed);
