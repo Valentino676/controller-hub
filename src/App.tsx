@@ -2,9 +2,10 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { check } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   Activity, Battery, ChevronRight, CircleHelp, Command, Gamepad2,
-  Gauge, Layers3, RefreshCw, Settings2, ShieldCheck, Usb, Zap
+  Gauge, Layers3, Minus, RefreshCw, Settings2, ShieldCheck, Square, Usb, X, Zap
 } from "lucide-react";
 
 type Device = {
@@ -35,6 +36,38 @@ type GameProfile = {
 };
 
 const UPDATER_ENABLED = import.meta.env.VITE_UPDATER_ENABLED === "true";
+const appWindow = getCurrentWindow();
+
+function WindowControls() {
+  const [maximized, setMaximized] = useState(false);
+
+  const toggleMaximize = async () => {
+    try {
+      await appWindow.toggleMaximize();
+      setMaximized((value) => !value);
+    } catch (error) {
+      console.error("Could not toggle window size:", error);
+    }
+  };
+
+  return (
+    <div className="window-controls" aria-label="Fenstersteuerung">
+      <button type="button" className="window-control" aria-label="Minimieren" title="Minimieren"
+        onMouseDown={(event) => event.stopPropagation()} onClick={() => void appWindow.minimize()}>
+        <Minus size={14} />
+      </button>
+      <button type="button" className="window-control" aria-label={maximized ? "Wiederherstellen" : "Maximieren"}
+        title={maximized ? "Wiederherstellen" : "Maximieren"}
+        onMouseDown={(event) => event.stopPropagation()} onClick={() => void toggleMaximize()}>
+        <Square size={12} />
+      </button>
+      <button type="button" className="window-control close" aria-label="Schließen" title="Schließen"
+        onMouseDown={(event) => event.stopPropagation()} onClick={() => void appWindow.close()}>
+        <X size={15} />
+      </button>
+    </div>
+  );
+}
 
 const nav = [
   { id: "overview", label: "Übersicht", Icon: Gamepad2 },
@@ -51,8 +84,9 @@ export default function App() {
   const [profiles, setProfiles] = useState<GameProfile[]>([]);
   const [runtimeError, setRuntimeError] = useState("");
   const [hardwareMessage, setHardwareMessage] = useState("");
-  const [profileError, setProfileError] = useState("");
-  const [helpOpen, setHelpOpen] = useState(false);
+  const [fivemXinputRunning, setFivemXinputRunning] = useState(false);
+  const [fivemXinputBusy, setFivemXinputBusy] = useState(false);
+  const [fivemXinputMessage, setFivemXinputMessage] = useState("");
   const [availableUpdate, setAvailableUpdate] = useState<Awaited<ReturnType<typeof check>>>(null);
   const [updateState, setUpdateState] = useState<"idle" | "disabled" | "checking" | "current" | "available" | "installing" | "restarting" | "error">("idle");
   const [updateMessage, setUpdateMessage] = useState("");
@@ -62,15 +96,19 @@ export default function App() {
     let mounted = true;
     const refresh = async () => {
       try {
-        const [runtime, found, live] = await Promise.all([
+        const [runtime, found, xinputRunning] = await Promise.all([
           invoke<RuntimeStatus>("get_runtime_status"),
           invoke<Device[]>("get_detected_controllers"),
-          invoke<ControllerInput | null>("get_controller_input").catch(() => null),
+          invoke<boolean>("get_fivem_xinput_status").catch(() => false),
         ]);
+        const live = xinputRunning
+          ? null
+          : await invoke<ControllerInput | null>("get_controller_input").catch(() => null);
         if (!mounted) return;
         setStatus(runtime);
         setDevices(found);
         setInput(live);
+        setFivemXinputRunning(xinputRunning);
         setRuntimeError("");
       } catch (e) {
         if (mounted) setRuntimeError(String(e));
@@ -79,17 +117,67 @@ export default function App() {
     void refresh();
     const timer = window.setInterval(refresh, 400);
     void invoke<GameProfile[]>("get_game_profiles")
-      .then((saved) => {
-        if (mounted) {
-          setProfiles(saved);
-          setProfileError("");
-        }
-      })
-      .catch((e) => {
-        if (mounted) setProfileError(String(e));
-      });
+      .then((saved) => { if (mounted) setProfiles(saved); })
+      .catch(() => undefined);
     return () => { mounted = false; window.clearInterval(timer); };
   }, []);
+
+  const toggleFiveMXinput = async () => {
+    if (fivemXinputBusy) return;
+    if (fivemXinputRunning) {
+      setFivemXinputBusy(true);
+      try {
+        await invoke("stop_fivem_xinput");
+        setFivemXinputRunning(false);
+        setFivemXinputMessage("FiveM-XInput-Modus wurde beendet.");
+      } catch (error) {
+        setFivemXinputMessage(String(error));
+      } finally {
+        setFivemXinputBusy(false);
+      }
+      return;
+    }
+
+    if (!connected) {
+      setFivemXinputMessage("Bitte verbinde zuerst deinen DualSense per USB.");
+      return;
+    }
+
+    const accepted = window.confirm(
+      "Für den virtuellen Xbox-Controller muss HIDMaestro einen Treiber installieren. Dabei wird ein selbstsigniertes Zertifikat in die lokalen Windows-Zertifikatsspeicher „Trusted Root“ und „Trusted Publishers“ aufgenommen. Das ist eine systemweite Vertrauensänderung und benötigt Administratorrechte (UAC). Secure Boot und die Windows-Treibersignaturprüfung bleiben aktiviert. Möchtest du fortfahren?"
+    );
+    if (!accepted) return;
+
+    setFivemXinputBusy(true);
+    setFivemXinputMessage("XInput-Treiber wird eingerichtet. Bitte die Windows-UAC-Abfrage bestätigen …");
+    try {
+      await invoke("start_fivem_xinput");
+      setFivemXinputRunning(true);
+      setFivemXinputMessage("Virtueller Xbox-Controller ist aktiv. FiveM kann jetzt XInput verwenden.");
+    } catch (error) {
+      setFivemXinputRunning(false);
+      setFivemXinputMessage(String(error));
+    } finally {
+      setFivemXinputBusy(false);
+    }
+  };
+
+  const removeFiveMDriver = async () => {
+    const accepted = window.confirm(
+      "Der HIDMaestro-Uninstaller entfernt den virtuellen Controller-Treiber, das zugehörige Zertifikat und virtuelle Geräte systemweit. Andere Programme, die HIDMaestro verwenden, können dadurch ebenfalls betroffen sein. Die Entfernung wird blockiert, solange ein anderes HIDMaestro-Programm aktiv ist. Möchtest du den Uninstaller öffnen?"
+    );
+    if (!accepted) return;
+    setFivemXinputBusy(true);
+    try {
+      await invoke("remove_fivem_driver");
+      setFivemXinputRunning(false);
+      setFivemXinputMessage("HIDMaestro-Uninstaller wurde mit Administratorrechten geöffnet. Bitte die dort angezeigte Vorschau prüfen und die Entfernung bestätigen.");
+    } catch (error) {
+      setFivemXinputMessage(String(error));
+    } finally {
+      setFivemXinputBusy(false);
+    }
+  };
 
   const runHardwareTest = async (command: string, args?: Record<string, unknown>) => {
     try {
@@ -164,6 +252,14 @@ export default function App() {
 
   return (
     <main className="app-shell">
+      <header className="window-titlebar" data-tauri-drag-region>
+        <div className="window-brand" data-tauri-drag-region>
+          <span className="window-brand-mark"><Gamepad2 size={13} /></span>
+          <span data-tauri-drag-region>Controller Hub</span>
+        </div>
+        <WindowControls />
+      </header>
+      <div className="app-layout">
       <aside className="sidebar">
         <div className="brand">
           <div className="brand-symbol"><Command size={19} /></div>
@@ -180,7 +276,7 @@ export default function App() {
         </nav>
         <div className="sidebar-footer">
           <div className="sidebar-status"><i className={connected ? "status-dot online" : "status-dot"} />{connected ? "Controller verbunden" : "Kein Controller verbunden"}</div>
-          <div className="build-label">VERSION {status?.appVersion ?? "0.1.2"} · USB DEV</div>
+          <div className="build-label">VERSION 0.1.2 · USB DEV</div>
         </div>
       </aside>
 
@@ -193,27 +289,9 @@ export default function App() {
               <RefreshCw size={14} className={updateState === "checking" ? "spinning" : ""} />
               {updateState === "checking" ? "Prüfe …" : updateState === "current" ? "Auf aktuellem Stand" : updateState === "available" ? "Update verfügbar" : "Updates prüfen"}
             </button>
-            <button className="help-button" title="Hilfe" aria-label="Hilfe" aria-expanded={helpOpen} onClick={() => setHelpOpen((open) => !open)}><CircleHelp size={17} /></button>
+            <button className="help-button" title="Hilfe"><CircleHelp size={17} /></button>
           </div>
         </header>
-
-        {helpOpen && (
-          <section className="help-panel" role="dialog" aria-label="Controller Hub Hilfe">
-            <div>
-              <strong>Controller verbinden</strong>
-              <p>Schließe deinen DualSense oder DualSense Edge mit einem USB-C-Datenkabel an. Bluetooth ist in dieser Entwicklungsstufe noch nicht freigeschaltet.</p>
-            </div>
-            <div>
-              <strong>Hardwaretests</strong>
-              <p>Rumble- und Trigger-Tests sind experimentell. Starte sie nicht, während ein Spiel oder Steam Input den Controller aktiv steuert.</p>
-            </div>
-            <div>
-              <strong>Aktueller Entwicklungsstand</strong>
-              <p>Controller Hub prüft USB-Eingaben und stellt Testausgaben bereit. Virtuelle XInput-/DS4-Ausgabe und automatische Spielprofile sind noch nicht implementiert.</p>
-            </div>
-            <button type="button" className="help-close-button" onClick={() => setHelpOpen(false)}>Schließen</button>
-          </section>
-        )}
 
         {updateMessage && (
           <section className={`update-banner ${updateState}`} aria-live="polite">
@@ -251,8 +329,44 @@ export default function App() {
               </div>
               <div className="controller-visual">
                 <div className="visual-ring" />
-                <Gamepad2 size={190} strokeWidth={0.9} />
-                <div className="symbol-cluster"><b>✕</b><b>○</b><b>□</b><b>△</b></div>
+                <svg className="dualsense-art" viewBox="0 0 420 260" role="img" aria-label="DualSense Controller">
+                  <defs>
+                    <linearGradient id="pad-shell" x1="0" y1="0" x2="1" y2="1">
+                      <stop offset="0" stopColor="#f4f6fa" />
+                      <stop offset="0.55" stopColor="#cbd2dc" />
+                      <stop offset="1" stopColor="#8f9aaa" />
+                    </linearGradient>
+                    <linearGradient id="pad-touch" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0" stopColor="#343b47" />
+                      <stop offset="1" stopColor="#171c25" />
+                    </linearGradient>
+                  </defs>
+                  <path d="M91 68 C66 70 52 91 43 121 L20 194 C12 222 38 242 62 224 L125 175 C157 191 263 191 295 175 L358 224 C382 242 408 222 400 194 L377 121 C368 91 354 70 329 68 C294 84 255 92 210 92 C165 92 126 84 91 68Z"
+                    fill="url(#pad-shell)" stroke="#f4f7fc" strokeWidth="3" />
+                  <path d="M151 64 Q210 49 269 64 L260 119 Q210 133 160 119Z" fill="url(#pad-touch)" stroke="#8995a5" strokeWidth="2" />
+                  <path d="M182 53 Q210 48 238 53" fill="none" stroke="#f5f7fb" strokeWidth="2" opacity=".8" />
+                  <g fill="#202630" stroke="#aab4c2" strokeWidth="2">
+                    <circle cx="158" cy="151" r="26" /><circle cx="262" cy="151" r="26" />
+                  </g>
+                  <g fill="#111722" stroke="#d4dce7" strokeWidth="2">
+                    <circle cx="158" cy="151" r="18" /><circle cx="262" cy="151" r="18" />
+                  </g>
+                  <g stroke="#3b4554" strokeWidth="5" strokeLinecap="round">
+                    <path d="M78 122 V158 M60 140 H96" />
+                  </g>
+                  <g fill="none" strokeWidth="3">
+                    <circle cx="337" cy="119" r="9" stroke="#7ab2ff" />
+                    <path d="M355 139 l-9 9 9 9 9-9Z" stroke="#f2a0c4" />
+                    <rect x="321" y="146" width="17" height="17" rx="3" stroke="#bca7ff" />
+                    <path d="M355 99 l10 17 h-20Z" stroke="#83d8c6" />
+                  </g>
+                  <g fill="#4a5361">
+                    <rect x="195" y="139" width="13" height="4" rx="2" /><rect x="212" y="139" width="13" height="4" rx="2" />
+                    <circle cx="210" cy="157" r="4" />
+                  </g>
+                  <path d="M105 75 Q210 111 315 75" fill="none" stroke="#fff" strokeWidth="2" opacity=".55" />
+                  <path d="M76 201 Q93 214 110 196 M344 196 Q361 214 378 201" fill="none" stroke="#687485" strokeWidth="2" opacity=".7" />
+                </svg>
               </div>
               <div className="controller-card-bottom">
                 <div className="device-meta"><span>VERBINDUNG</span><strong>{connected ? "Aktiv" : "—"}</strong></div>
@@ -296,13 +410,29 @@ export default function App() {
               </div>
               {hardwareMessage && <p className="output-feedback">{hardwareMessage}</p>}
             </section>
+            <section className="live-input-panel output-panel">
+              <div className="live-panel-heading">
+                <div><div className="overline">FIVEM XINPUT BRIDGE</div><h2>FiveM-Modus</h2></div>
+                <span className="live-indicator"><i />{fivemXinputRunning ? "Virtueller Controller aktiv" : "Nicht gestartet"}</span>
+              </div>
+              <p className="subpage-description">Übersetzt die Eingaben deines per USB verbundenen DualSense in einen virtuellen Xbox-360-Controller (XInput), den FiveM und GTA V erkennen können.</p>
+              <div className="output-actions">
+                <button className="test-action" onClick={() => void toggleFiveMXinput()} disabled={fivemXinputBusy || (!fivemXinputRunning && !connected)}>
+                  {fivemXinputBusy ? "Bitte warten …" : fivemXinputRunning ? "FiveM-Modus stoppen" : "FiveM-Modus starten"}
+                </button>
+                <button className="test-action" onClick={() => void removeFiveMDriver()} disabled={fivemXinputBusy}>
+                  HIDMaestro-Treiber entfernen
+                </button>
+              </div>
+              {fivemXinputMessage && <p className="output-feedback">{fivemXinputMessage}</p>}
+              <p className="subpage-description">Beim ersten Start erscheint eine UAC-Abfrage; Windows kann „Unbekannter Herausgeber“ anzeigen, da der Helfer nicht Authenticode-signiert ist. Die Treiberinstallation verändert lokale Windows-Zertifikatsspeicher. Secure Boot und die Treibersignaturprüfung bleiben aktiviert.</p>
+            </section>
             <section className="principle-strip"><div className="principle-icon"><ShieldCheck size={19} /></div><div><strong>PlayStation zuerst.</strong><span>Native DualSense-Unterstützung bleibt immer aktiv, wenn ein Spiel sie bietet.</span></div><ChevronRight className="principle-arrow" size={17} /></section>
           </div>
         ) : active === "profiles" ? (
           <div className="page-content subpage">
             <div className="overline">AUTOMATISCHE KONFIGURATION</div><h1>Spielprofile</h1>
             <p className="subpage-description">Vordefinierte Profile als Ausgangspunkt. Native Unterstützung bleibt grundsätzlich die erste Wahl.</p>
-            {profileError && <p className="profile-error">Gespeicherte Profile konnten nicht geladen werden: {profileError}</p>}
             <div className="profile-list">{profiles.map((profile) => <article className="profile-row" key={profile.id}><div className="profile-avatar"><Gamepad2 size={20} /></div><div className="profile-main"><strong>{profile.displayName}</strong><span>{profile.executableNames.join(" · ")}</span></div><div className="profile-meta"><span>DEADZONE</span><strong>{Math.round(profile.deadzoneLeft * 100)}%</strong></div><span className="profile-native">NATIVE FIRST</span></article>)}</div>
             {profiles.length === 0 && <div className="coming-panel"><strong>Keine Profile vorhanden</strong></div>}
           </div>
@@ -314,8 +444,9 @@ export default function App() {
           </div>
         )}
 
-        <footer className="app-footer"><span>{runtimeError || status?.implementationStage || "Controller Hub · PlayStation first"}</span><span>BUILD {status?.appVersion ?? "0.1.2"} - DEV</span></footer>
+        <footer className="app-footer"><span>{runtimeError || status?.implementationStage || "Controller Hub · PlayStation first"}</span><span>BUILD 0.1.2 - DEV</span></footer>
       </section>
+      </div>
     </main>
   );
 }
