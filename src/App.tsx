@@ -252,7 +252,7 @@ export default function App() {
         <nav className="navigation" aria-label="Hauptnavigation">
           {nav.map(({ id, label, Icon }) => (
             <button key={id} className={"nav-link " + (active === id ? "active" : "")} onClick={() => setActive(id)} aria-current={active === id ? "page" : undefined}>
-              <Icon size={29} strokeWidth={1.7} /><span>{label}</span>
+              <Icon size={34} strokeWidth={1.7} /><span>{label}</span>
             </button>
           ))}
         </nav>
