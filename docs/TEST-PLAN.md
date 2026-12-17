@@ -20,6 +20,18 @@
 5. Rumble- und Trigger-Test nur einzeln und vorsichtig durchführen. Trigger-Ausgabe kann mit Spiele-Ausgabe kollidieren; während ein Spiel läuft keine Hardwaretests auslösen.
 6. Windows-App schließen und erneut starten. Erwartung: kein Treiber wird installiert und kein Autostart wird eingerichtet.
 
+## Controller-Tester in der App
+
+1. Controller Hub öffnen und den DualSense über ein USB-C-Datenkabel verbinden.
+2. In der linken Navigation **Controller-Tester** öffnen. Oben müssen Modell, Transport und Akkustand erscheinen.
+3. Linken und rechten Stick nacheinander bewegen. Der jeweilige Punkt muss der Bewegung folgen und nach dem Loslassen ungefähr zur Mitte zurückkehren. X-/Y-Rohwerte beobachten.
+4. Jede D-Pad-Richtung einzeln drücken und prüfen, ob das entsprechende Feld hervorgehoben wird.
+5. L2 und R2 langsam betätigen. Die Prozentanzeige und der Balken müssen sich stufenlos verändern.
+6. Alle Aktionstasten, Schultertasten, Stick-Klicks und Systemtasten einzeln drücken. Nur die jeweils gedrückte Taste soll hervorgehoben werden.
+7. Rumble nur kurz testen. Trigger-Presets einzeln ausprobieren und anschließend **Trigger zurücksetzen** wählen. Währenddessen kein Spiel und möglichst kein Steam Input den Controller steuern lassen.
+
+Die Tester-Anzeige macht den aktuellen HID-Eingabebericht sichtbar. Sie bestätigt nicht automatisch, dass jeder Protokollwert oder jedes Hardware-Ausgabeverhalten auf allen Controller-Revisionen korrekt ist.
+
 ## Fehlerbericht
 Bei Problemen bitte Windows-11-Build, DualSense-Modell, USB-Verbindung, App-Fehlermeldung und laufende Controller-Tools (z. B. Steam Input oder DS4Windows) notieren. Keine Seriennummern oder persönlichen Gerätekennungen veröffentlichen.
 
