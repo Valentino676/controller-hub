@@ -10,6 +10,7 @@ on:
       - "src-tauri/tauri.conf.json"
       - "src-tauri/tauri.dev.conf.json"
       - "src-tauri/tauri.release.conf.json"
+      - "tools/fivem-xinput-helper/**"
       - ".github/workflows/dev-update.yml"
       - "scripts/signing-preflight/**"
       - "scripts/validate-signing-key-match.mjs"
