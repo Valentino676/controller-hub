@@ -190,9 +190,9 @@ export default function App() {
     if (!accepted) return;
     setFivemMessage("FiveM-XInput wird gestartet. Bitte eine mögliche Windows-UAC-Abfrage prüfen …");
     try {
-      await invoke("start_fivem_xinput");
+      const result = await invoke<string>("start_fivem_xinput");
       setFivemRunning(true);
-      setFivemMessage("XInput-Bridge gestartet. Bitte den virtuellen Controller in Windows und anschließend in FiveM prüfen.");
+      setFivemMessage(result);
     } catch (e) {
       setFivemRunning(false);
       setFivemMessage(String(e));
