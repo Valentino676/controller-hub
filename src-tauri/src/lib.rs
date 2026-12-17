@@ -1,6 +1,8 @@
 mod controller;
 mod games;
 
+use controller::virtual_output::VirtualOutputState;
+
 use serde::Serialize;
 use tauri::Manager;
 
@@ -59,6 +61,24 @@ fn test_controller_rumble() -> Result<(), String> {
 }
 
 #[tauri::command]
+fn start_fivem_xinput(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, VirtualOutputState>,
+) -> Result<(), String> {
+    controller::virtual_output::start(app, &state)
+}
+
+#[tauri::command]
+fn stop_fivem_xinput(state: tauri::State<'_, VirtualOutputState>) {
+    state.stop();
+}
+
+#[tauri::command]
+fn get_fivem_xinput_status(state: tauri::State<'_, VirtualOutputState>) -> bool {
+    state.is_running()
+}
+
+#[tauri::command]
 fn get_game_profiles(app: tauri::AppHandle) -> Result<Vec<games::profile::GameProfile>, String> {
     let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
     let file = dir.join("profiles.json");
@@ -97,6 +117,7 @@ fn save_game_profile(
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .manage(VirtualOutputState::default())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .invoke_handler(tauri::generate_handler![
@@ -106,6 +127,9 @@ pub fn run() {
             get_controller_input,
             apply_trigger_preset,
             test_controller_rumble,
+            start_fivem_xinput,
+            stop_fivem_xinput,
+            get_fivem_xinput_status,
             get_game_profiles,
             save_game_profile
         ])
