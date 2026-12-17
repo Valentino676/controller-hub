@@ -11,4 +11,4 @@ if (!password) {
   process.exit(1);
 }
 
-process.stdout.write('Updater private signing key and password are present.\\n');
+process.stdout.write('Updater private signing key and password are present.\n');
