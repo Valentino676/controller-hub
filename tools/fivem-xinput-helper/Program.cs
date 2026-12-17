@@ -34,12 +34,14 @@ internal static class Program
                 using var context = new HMContext();
                 context.LoadDefaultProfiles();
                 context.InstallDriver();
+                var installOutcome = context.LastDriverInstall
+                    ?? throw new InvalidOperationException("HIDMaestro hat kein Installationsergebnis zurückgegeben.");
 
                 var profile = context.GetProfile("xbox-360-wired")
                     ?? throw new InvalidOperationException("Das HIDMaestro-Xbox-360-Profil fehlt.");
                 using var controller = context.CreateController(profile);
                 controller.SubmitState(NeutralState(profile));
-                WritePipeLine(pipe, "READY");
+                WritePipeLine(pipe, "READY:" + installOutcome);
 
                 var report = new byte[ReportLength];
                 while (true)
