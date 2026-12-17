@@ -4,6 +4,8 @@ use std::sync::{
 };
 use std::thread::JoinHandle;
 
+use super::service::ControllerService;
+
 #[derive(Default)]
 pub struct VirtualOutputState {
     session: Mutex<Option<Session>>,
@@ -40,8 +42,9 @@ impl VirtualOutputState {
 #[cfg(target_os = "windows")]
 pub fn start(
     app: tauri::AppHandle,
+    controller: &ControllerService,
     state: &VirtualOutputState,
-) -> Result<(), String> {
+) -> Result<String, String> {
     use std::{
         fs::{File, OpenOptions},
         io::Read,
@@ -58,13 +61,13 @@ pub fn start(
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(session) = current.as_ref() {
             if !session.worker.is_finished() {
-                return Ok(());
+                return Ok("FiveM-XInput läuft bereits.".into());
             }
         }
         *current = None;
     }
 
-    if !crate::controller::ControllerService::devices()?.iter().any(|device| {
+    if !controller.state()?.devices.iter().any(|device| {
         device.vendor_id == 0x054c
             && (device.product_id == 0x0ce6 || device.product_id == 0x0df2)
     }) {
@@ -137,15 +140,19 @@ pub fn start(
         response.push(byte[0]);
     }
     let response = String::from_utf8_lossy(&response).trim().to_string();
-    if response != "READY" {
+    let Some(driver_outcome) = response.strip_prefix("READY:") else {
         return Err(format!("XInput-Helfer konnte nicht gestartet werden: {response}"));
+    };
+    if driver_outcome.is_empty() {
+        return Err("HIDMaestro hat keinen Treiberstatus zurückgegeben.".into());
     }
 
     let stop = Arc::new(AtomicBool::new(false));
     let worker_stop = Arc::clone(&stop);
+    let controller = controller.clone();
     let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(), String>>(1);
     let worker = std::thread::spawn(move || {
-        stream_dualsense(pipe, worker_stop, ready_tx);
+        stream_dualsense(pipe, controller, worker_stop, ready_tx);
     });
 
     match ready_rx.recv_timeout(Duration::from_secs(5)) {
@@ -155,7 +162,7 @@ pub fn start(
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             *current = Some(Session { stop, worker });
-            Ok(())
+            Ok(format!("XInput-Bridge gestartet. HIDMaestro-Treiberstatus: {driver_outcome}. Bitte den virtuellen Controller in Windows und anschließend in FiveM prüfen."))
         }
         Ok(Err(error)) => {
             stop.store(true, Ordering::SeqCst);
@@ -165,7 +172,7 @@ pub fn start(
         Err(error) => {
             stop.store(true, Ordering::SeqCst);
             let _ = worker.join();
-            Err(format!("DualSense konnte nicht für die XInput-Ausgabe geöffnet werden: {error}"))
+            Err(format!("DualSense-Eingabedaten konnten nicht an XInput übertragen werden: {error}"))
         }
     }
 }
@@ -173,73 +180,36 @@ pub fn start(
 #[cfg(target_os = "windows")]
 fn stream_dualsense(
     mut pipe: std::fs::File,
+    controller: ControllerService,
     stop: Arc<AtomicBool>,
     ready: std::sync::mpsc::SyncSender<Result<(), String>>,
 ) {
     use std::{io::Write, time::Duration};
 
-    let api = match hidapi::HidApi::new() {
-        Ok(api) => api,
-        Err(error) => {
-            let _ = ready.send(Err(format!("HIDAPI konnte nicht initialisiert werden: {error}")));
-            return;
-        }
-    };
-
-    let mut device: Option<hidapi::HidDevice> = None;
     let mut ready_sender = Some(ready);
+    let mut last_report: Option<[u8; 64]> = None;
     let mut neutral_sent = false;
-    let mut buffer = [0u8; 128];
+    let first_report_deadline = std::time::Instant::now() + Duration::from_secs(4);
 
     while !stop.load(Ordering::SeqCst) {
-        if device.is_none() {
-            let info = api.device_list().find(|info| {
-                info.vendor_id() == 0x054c
-                    && (info.product_id() == 0x0ce6 || info.product_id() == 0x0df2)
-                    && matches!(info.bus_type(), hidapi::BusType::Usb)
-                    && info.usage_page() == 0x01
-                    && info.usage() == 0x05
-            });
-
-            if let Some(info) = info {
-                match api.open_path(info.path()) {
-                    Ok(opened) => {
-                        device = Some(opened);
-                        neutral_sent = false;
+        match controller.latest_input_report() {
+            Some(report) => {
+                if last_report != Some(report) {
+                    if pipe.write_all(&report).is_err() {
                         if let Some(sender) = ready_sender.take() {
-                            let _ = sender.send(Ok(()));
+                            let _ = sender.send(Err("Die Verbindung zum XInput-Helfer wurde getrennt.".into()));
                         }
+                        break;
                     }
-                    Err(_) => std::thread::sleep(Duration::from_millis(250)),
-                }
-            } else {
-                if let Some(sender) = ready_sender.take() {
-                    let _ = sender.send(Err(
-                        "Der DualSense wurde während des Starts getrennt.".into()
-                    ));
-                    return;
-                }
-                std::thread::sleep(Duration::from_millis(250));
-            }
-            continue;
-        }
-
-        let read_result = device
-            .as_ref()
-            .expect("device was checked above")
-            .read_timeout(&mut buffer, 20);
-
-        match read_result {
-            Ok(count) if count >= 64 && buffer[0] == 0x01 => {
-                if pipe.write_all(&buffer[..64]).is_err() {
-                    break;
+                    last_report = Some(report);
                 }
                 neutral_sent = false;
+                if let Some(sender) = ready_sender.take() {
+                    let _ = sender.send(Ok(()));
+                }
             }
-            Ok(_) => {}
-            Err(_) => {
-                device = None;
-                if !neutral_sent {
+            None => {
+                if last_report.is_some() && !neutral_sent {
                     let mut neutral = [0u8; 64];
                     neutral[0] = 0x01;
                     neutral[1..5].fill(128);
@@ -248,10 +218,19 @@ fn stream_dualsense(
                         break;
                     }
                     neutral_sent = true;
+                    last_report = None;
                 }
-                std::thread::sleep(Duration::from_millis(100));
+                if ready_sender.is_some() && std::time::Instant::now() >= first_report_deadline {
+                    if let Some(sender) = ready_sender.take() {
+                        let _ = sender.send(Err(
+                            "Der DualSense hat innerhalb von vier Sekunden keine USB-Eingabedaten geliefert.".into()
+                        ));
+                    }
+                    break;
+                }
             }
         }
+        std::thread::sleep(Duration::from_millis(4));
     }
 
     let mut neutral = [0u8; 64];
@@ -261,7 +240,6 @@ fn stream_dualsense(
     let _ = pipe.write_all(&neutral);
 }
 
-
 #[cfg(target_os = "windows")]
 pub fn uninstall(
     app: tauri::AppHandle,
@@ -270,7 +248,6 @@ pub fn uninstall(
     use std::process::Command;
     use tauri::Manager;
 
-    // Release our virtual device and pipe before the shared driver cleanup starts.
     state.stop();
 
     let resource_dir = app.path().resource_dir().map_err(|error| error.to_string())?;
@@ -311,7 +288,8 @@ pub fn uninstall(
 #[cfg(not(target_os = "windows"))]
 pub fn start(
     _app: tauri::AppHandle,
+    _controller: &ControllerService,
     _state: &VirtualOutputState,
-) -> Result<(), String> {
+) -> Result<String, String> {
     Err("Der FiveM-XInput-Modus ist nur unter Windows verfügbar.".into())
 }

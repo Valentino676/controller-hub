@@ -1,30 +1,33 @@
 # Driver strategy and distribution decision
 
-## Selected development backend
+## Development backend
 
-Controller Hub uses the pinned **HIDMaestro v2.4.2** SDK for its experimental virtual Xbox 360 / XInput bridge. The official SDK supplies the `xbox-360-wired` profile and embeds the required UMDF2/XUSB driver payloads. The SDK and its companion uninstaller are retrieved from the official release archive in CI, with the archive SHA-256 checked before extraction.
+The experimental FiveM XInput bridge uses the pinned **HIDMaestro v2.4.2** SDK and its `xbox-360-wired` profile. CI downloads the official release archive and verifies its SHA-256 before building the self-contained helper. The helper is bundled with the Windows app; end users do not need to install .NET separately.
 
-This is a development integration, not yet a public-release driver-signing decision.
+This is a development integration only. The helper is not Authenticode-signed, and first use may add HIDMaestro's self-signed certificate to the local Windows Root and Trusted Publishers stores and install its driver packages. This is a machine-wide trust change.
 
-## First-use behavior and security impact
+## Consent and security
 
-- Starting FiveM mode requires an explicit in-app confirmation and a Windows UAC elevation prompt.
-- HIDMaestro's `InstallDriver()` creates and trusts a self-signed certificate in the local Windows certificate stores, signs its driver packages, and registers the packages. This is a machine-wide trust change.
-- The Controller Hub helper is not Authenticode-signed in this development build; Windows may show **Unknown publisher** in the UAC prompt. Users should only approve the helper launched from their Controller Hub installation.
+- FiveM mode requires an explicit in-app confirmation before the helper starts.
+- Windows UAC elevation is required. The helper may show **Unknown publisher** because it is not Authenticode-signed; only approve it when the path belongs to the Controller Hub installation.
+- No driver installation occurs during normal app startup.
 - Secure Boot and Windows driver-signature enforcement must remain enabled.
-- No driver installation occurs silently or during ordinary app startup.
+- Do not disable anti-cheat, Windows security, or driver-signature enforcement to make the virtual device work.
 
 ## Removal and shared ownership
 
-The official `HIDMaestroUninstall.exe` is bundled as a separate user-invoked tool. It previews what will be removed and requests confirmation. It removes HIDMaestro virtual devices, driver packages, and its certificate. HIDMaestro is shared infrastructure: removal can affect other applications embedding HIDMaestro, and the uninstaller refuses to proceed while another such program is running. A later HIDMaestro application can install the driver again.
+The official `HIDMaestroUninstall.exe` is bundled as a separate user-invoked tool. It previews what will be removed and requests confirmation. HIDMaestro is shared infrastructure: removal can affect other applications embedding HIDMaestro, and the uninstaller may refuse to proceed while another such program is running. Review the uninstaller's preview before confirming.
 
 ## Public release gate
 
-Do not publish this integration as production-ready until:
-- the helper and installer are Authenticode-signed with a trusted publisher;
-- driver deployment and removal have been reviewed on supported Windows versions;
-- physical DualSense and FiveM testing passes;
-- rollback, failure recovery, and user-facing security disclosures are verified.
+Do not publish this integration as production-ready until all of the following are complete:
+
+- The helper is Authenticode-signed by a trusted publisher.
+- Driver certificate trust, installation, update, and removal have undergone security review.
+- Physical DualSense tests pass for USB connection, disconnect/reconnect, latency, and all controls.
+- The virtual controller is confirmed in `joy.cpl` and real FiveM gameplay tests pass.
+- Failure recovery and rollback are verified on supported Windows versions.
+- License and redistribution terms for the pinned HIDMaestro release are approved.
 
 ## Product limitations
 

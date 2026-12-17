@@ -73,6 +73,10 @@ pub struct UsbFeedback {
     pub update_mute_led: bool,
     pub update_player_leds: bool,
     pub update_lightbar: bool,
+    /// Reconfigure lightbar ownership/setup during controller initialization.
+    pub update_lightbar_setup: bool,
+    /// DualSense lightbar setup mode (0x02 = LIGHT_OUT/reset sequence).
+    pub lightbar_setup: u8,
 }
 
 impl Default for UsbFeedback {
@@ -93,8 +97,26 @@ impl Default for UsbFeedback {
             update_mute_led: false,
             update_player_leds: false,
             update_lightbar: false,
+            update_lightbar_setup: false,
+            lightbar_setup: 0,
         }
     }
+}
+
+/// First connection command: hand control of the lightbar back to the host.
+pub fn lightbar_setup_reset() -> UsbFeedback {
+    let mut feedback = UsbFeedback::default();
+    feedback.update_lightbar_setup = true;
+    feedback.lightbar_setup = 0x02;
+    feedback
+}
+
+/// Default Controller Hub LED state: blue lightbar and centered player indicator.
+pub fn startup_leds() -> UsbFeedback {
+    let mut feedback = UsbFeedback::default();
+    feedback.update_lightbar = true;
+    feedback.update_player_leds = true;
+    feedback
 }
 
 /// Builds the common USB report for a standard DualSense (report ID + 47-byte payload).
@@ -145,6 +167,13 @@ pub fn build_usb_output_report(feedback: UsbFeedback) -> [u8; 48] {
         report[44] = feedback.player_leds & 0x1f;
     }
     report[2] = valid_flag1;
+
+    // valid_flag2 is at wire byte 39. Bit 1 releases/resets the lightbar setup
+    // so the host can take control of LEDs after the controller is opened.
+    if feedback.update_lightbar_setup {
+        report[39] |= 0x02;
+        report[42] = feedback.lightbar_setup;
+    }
 
     // Trigger blocks are 11 bytes each in the common payload.
     // R2 payload bytes 10-20 => wire bytes 11-21.
@@ -228,6 +257,23 @@ mod tests {
         assert_eq!(report[22], 0x05); // L2 begins at wire byte 22
         assert_eq!(report[44], 0x1f);
         assert_eq!(&report[45..48], &[1, 2, 3]);
+    }
+
+    #[test]
+    fn lightbar_setup_reset_uses_the_dedicated_setup_flag_and_offset() {
+        let report = build_usb_output_report(lightbar_setup_reset());
+
+        assert_eq!(report[39], 0x02); // valid_flag2: lightbar setup control
+        assert_eq!(report[42], 0x02); // lightbar_setup: LIGHT_OUT/reset sequence
+    }
+
+    #[test]
+    fn startup_leds_enable_blue_lightbar_and_center_player_indicator() {
+        let report = build_usb_output_report(startup_leds());
+
+        assert_eq!(report[2], 0x14); // lightbar control + player indicator control
+        assert_eq!(report[44], 0x04); // center player LED
+        assert_eq!(&report[45..48], &[32, 120, 255]); // Controller Hub blue
     }
 
     #[test]

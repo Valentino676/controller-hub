@@ -9,11 +9,7 @@ internal static class Program
 
     private static int Main(string[] args)
     {
-        if (args.Length == 1 && args[0] == "--self-test")
-        {
-            return RunSelfTests();
-        }
-
+        if (args.Length == 1 && args[0] == "--self-test") return RunSelfTests();
         if (args.Length != 2 || args[0] != "--pipe" ||
             string.IsNullOrWhiteSpace(args[1]) ||
             args[1].Any(c => !char.IsAsciiLetterOrDigit(c) && c != '-'))
@@ -26,19 +22,11 @@ internal static class Program
         {
             if (!new WindowsPrincipal(WindowsIdentity.GetCurrent())
                     .IsInRole(WindowsBuiltInRole.Administrator))
-            {
                 throw new UnauthorizedAccessException("Der XInput-Helfer benötigt Administratorrechte.");
-            }
 
             using var pipe = new NamedPipeServerStream(
-                args[1],
-                PipeDirection.InOut,
-                1,
-                PipeTransmissionMode.Byte,
-                PipeOptions.CurrentUserOnly,
-                4096,
-                4096);
-
+                args[1], PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
+                PipeOptions.CurrentUserOnly, 4096, 4096);
             pipe.WaitForConnection();
 
             try
@@ -46,41 +34,31 @@ internal static class Program
                 using var context = new HMContext();
                 context.LoadDefaultProfiles();
                 context.InstallDriver();
+                var installOutcome = context.LastDriverInstall
+                    ?? throw new InvalidOperationException("HIDMaestro hat kein Installationsergebnis zurückgegeben.");
 
                 var profile = context.GetProfile("xbox-360-wired")
                     ?? throw new InvalidOperationException("Das HIDMaestro-Xbox-360-Profil fehlt.");
-
                 using var controller = context.CreateController(profile);
                 controller.SubmitState(NeutralState(profile));
-
-                WritePipeLine(pipe, "READY");
+                WritePipeLine(pipe, "READY:" + installOutcome);
 
                 var report = new byte[ReportLength];
                 while (true)
                 {
-                    try
-                    {
-                        pipe.ReadExactly(report);
-                    }
-                    catch (EndOfStreamException)
-                    {
-                        break;
-                    }
+                    try { pipe.ReadExactly(report); }
+                    catch (EndOfStreamException) { break; }
 
                     var state = MapDualSenseReport(report, profile);
-                    if (state.HasValue)
-                    {
-                        controller.SubmitState(state.Value);
-                    }
+                    if (state.HasValue) controller.SubmitState(state.Value);
                 }
             }
             catch (Exception ex)
             {
                 try { WritePipeLine(pipe, "ERROR:" + ex.GetType().Name + ": " + ex.Message); }
-                catch { /* The parent may have closed the pipe already. */ }
+                catch { /* Parent may have closed the pipe. */ }
                 return 1;
             }
-
             return 0;
         }
         catch (Exception ex)
@@ -106,39 +84,28 @@ internal static class Program
 
     internal static HMGamepadState? MapDualSenseReport(byte[] report, HMProfile profile)
     {
-        if (report.Length != ReportLength || report[0] != 0x01)
-        {
-            return null;
-        }
-
+        if (report.Length != ReportLength || report[0] != 0x01) return null;
         var face = report[8];
         var shoulder = report[9];
         var special = report[10];
-
         var buttons = HMButton.None;
-        if ((face & 0x20) != 0) buttons |= HMButton.A;            // Cross
-        if ((face & 0x40) != 0) buttons |= HMButton.B;            // Circle
-        if ((face & 0x10) != 0) buttons |= HMButton.X;            // Square
-        if ((face & 0x80) != 0) buttons |= HMButton.Y;            // Triangle
+        if ((face & 0x20) != 0) buttons |= HMButton.A;
+        if ((face & 0x40) != 0) buttons |= HMButton.B;
+        if ((face & 0x10) != 0) buttons |= HMButton.X;
+        if ((face & 0x80) != 0) buttons |= HMButton.Y;
         if ((shoulder & 0x01) != 0) buttons |= HMButton.LeftBumper;
         if ((shoulder & 0x02) != 0) buttons |= HMButton.RightBumper;
-        if ((shoulder & 0x10) != 0) buttons |= HMButton.Back;     // Create / Share
-        if ((shoulder & 0x20) != 0) buttons |= HMButton.Start;    // Options
+        if ((shoulder & 0x10) != 0) buttons |= HMButton.Back;
+        if ((shoulder & 0x20) != 0) buttons |= HMButton.Start;
         if ((shoulder & 0x40) != 0) buttons |= HMButton.LeftStick;
         if ((shoulder & 0x80) != 0) buttons |= HMButton.RightStick;
-        if ((special & 0x01) != 0) buttons |= HMButton.Guide;     // PS button
+        if ((special & 0x01) != 0) buttons |= HMButton.Guide;
 
         var hat = (report[8] & 0x0f) switch
         {
-            0 => HMHat.North,
-            1 => HMHat.NorthEast,
-            2 => HMHat.East,
-            3 => HMHat.SouthEast,
-            4 => HMHat.South,
-            5 => HMHat.SouthWest,
-            6 => HMHat.West,
-            7 => HMHat.NorthWest,
-            _ => HMHat.None
+            0 => HMHat.North, 1 => HMHat.NorthEast, 2 => HMHat.East,
+            3 => HMHat.SouthEast, 4 => HMHat.South, 5 => HMHat.SouthWest,
+            6 => HMHat.West, 7 => HMHat.NorthWest, _ => HMHat.None
         };
 
         return new HMGamepadState
@@ -161,15 +128,7 @@ internal static class Program
         var value = (raw - 127.5f) / 127.5f;
         const float deadzone = 0.08f;
         var magnitude = Math.Abs(value);
-        if (magnitude <= deadzone)
-        {
-            value = 0;
-        }
-        else
-        {
-            value = Math.Sign(value) * ((magnitude - deadzone) / (1.0f - deadzone));
-        }
-
+        value = magnitude <= deadzone ? 0 : Math.Sign(value) * ((magnitude - deadzone) / (1.0f - deadzone));
         if (invert) value = -value;
         return Math.Clamp((value + 1.0f) * 0.5f, 0.0f, 1.0f);
     }
@@ -189,9 +148,9 @@ internal static class Program
         report[4] = 128;
         report[5] = 255;
         report[6] = 0;
-        report[8] = 0x22; // D-pad right + Cross
-        report[9] = 0x01; // L1
-        report[10] = 0x01; // PS button
+        report[8] = 0x22;
+        report[9] = 0x01;
+        report[10] = 0x01;
 
         var mapped = MapDualSenseReport(report, profile);
         if (!mapped.HasValue) return Fail("Gültiger USB-Report wurde verworfen.");
@@ -204,7 +163,6 @@ internal static class Program
             return Fail("Report-ID 0 wurde fälschlich akzeptiert.");
         if (MapDualSenseReport(report[..20], profile).HasValue)
             return Fail("Ein zu kurzer Report wurde fälschlich akzeptiert.");
-
         Console.WriteLine("FiveM XInput helper self-tests passed.");
         return 0;
     }
