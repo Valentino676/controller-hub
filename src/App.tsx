@@ -265,8 +265,44 @@ export default function App() {
               </div>
               <div className="controller-visual">
                 <div className="visual-ring" />
-                <Gamepad2 size={190} strokeWidth={0.9} />
-                <div className="symbol-cluster"><b>✕</b><b>○</b><b>□</b><b>△</b></div>
+                <svg className="dualsense-art" viewBox="0 0 420 260" role="img" aria-label="DualSense Controller">
+                  <defs>
+                    <linearGradient id="pad-shell" x1="0" y1="0" x2="1" y2="1">
+                      <stop offset="0" stopColor="#f4f6fa" />
+                      <stop offset="0.55" stopColor="#cbd2dc" />
+                      <stop offset="1" stopColor="#8f9aaa" />
+                    </linearGradient>
+                    <linearGradient id="pad-touch" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0" stopColor="#343b47" />
+                      <stop offset="1" stopColor="#171c25" />
+                    </linearGradient>
+                  </defs>
+                  <path d="M91 68 C66 70 52 91 43 121 L20 194 C12 222 38 242 62 224 L125 175 C157 191 263 191 295 175 L358 224 C382 242 408 222 400 194 L377 121 C368 91 354 70 329 68 C294 84 255 92 210 92 C165 92 126 84 91 68Z"
+                    fill="url(#pad-shell)" stroke="#f4f7fc" strokeWidth="3" />
+                  <path d="M151 64 Q210 49 269 64 L260 119 Q210 133 160 119Z" fill="url(#pad-touch)" stroke="#8995a5" strokeWidth="2" />
+                  <path d="M182 53 Q210 48 238 53" fill="none" stroke="#f5f7fb" strokeWidth="2" opacity=".8" />
+                  <g fill="#202630" stroke="#aab4c2" strokeWidth="2">
+                    <circle cx="158" cy="151" r="26" /><circle cx="262" cy="151" r="26" />
+                  </g>
+                  <g fill="#111722" stroke="#d4dce7" strokeWidth="2">
+                    <circle cx="158" cy="151" r="18" /><circle cx="262" cy="151" r="18" />
+                  </g>
+                  <g stroke="#3b4554" strokeWidth="5" strokeLinecap="round">
+                    <path d="M78 122 V158 M60 140 H96" />
+                  </g>
+                  <g fill="none" strokeWidth="3">
+                    <circle cx="337" cy="119" r="9" stroke="#7ab2ff" />
+                    <path d="M355 139 l-9 9 9 9 9-9Z" stroke="#f2a0c4" />
+                    <rect x="321" y="146" width="17" height="17" rx="3" stroke="#bca7ff" />
+                    <path d="M355 99 l10 17 h-20Z" stroke="#83d8c6" />
+                  </g>
+                  <g fill="#4a5361">
+                    <rect x="195" y="139" width="13" height="4" rx="2" /><rect x="212" y="139" width="13" height="4" rx="2" />
+                    <circle cx="210" cy="157" r="4" />
+                  </g>
+                  <path d="M105 75 Q210 111 315 75" fill="none" stroke="#fff" strokeWidth="2" opacity=".55" />
+                  <path d="M76 201 Q93 214 110 196 M344 196 Q361 214 378 201" fill="none" stroke="#687485" strokeWidth="2" opacity=".7" />
+                </svg>
               </div>
               <div className="controller-card-bottom">
                 <div className="device-meta"><span>VERBINDUNG</span><strong>{connected ? "Aktiv" : "—"}</strong></div>
