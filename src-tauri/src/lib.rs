@@ -74,6 +74,14 @@ fn stop_fivem_xinput(state: tauri::State<'_, VirtualOutputState>) {
 }
 
 #[tauri::command]
+fn remove_fivem_driver(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, VirtualOutputState>,
+) -> Result<(), String> {
+    controller::virtual_output::uninstall(app, &state)
+}
+
+#[tauri::command]
 fn get_fivem_xinput_status(state: tauri::State<'_, VirtualOutputState>) -> bool {
     state.is_running()
 }
@@ -129,6 +137,7 @@ pub fn run() {
             test_controller_rumble,
             start_fivem_xinput,
             stop_fivem_xinput,
+            remove_fivem_driver,
             get_fivem_xinput_status,
             get_game_profiles,
             save_game_profile

@@ -52,6 +52,9 @@ jobs:
           if (-not $license -or -not $notices) { throw 'Required HIDMaestro license notices are missing.' }
           Copy-Item $license.FullName 'src-tauri/resources/HIDMAESTRO-LICENSE.txt' -Force
           Copy-Item $notices.FullName 'src-tauri/resources/HIDMAESTRO-THIRD-PARTY-NOTICES.txt' -Force
+          $uninstaller = Get-ChildItem -Path $extract -Filter 'HIDMaestroUninstall.exe' -Recurse | Select-Object -First 1
+          if (-not $uninstaller) { throw 'HIDMaestroUninstall.exe is missing from the verified release archive.' }
+          Copy-Item $uninstaller.FullName 'src-tauri/resources/HIDMaestroUninstall.exe' -Force
           Remove-Item 'src-tauri/resources/xinput-helper-build' -Recurse -Force
 
       - uses: dtolnay/rust-toolchain@stable

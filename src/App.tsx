@@ -162,6 +162,23 @@ export default function App() {
     }
   };
 
+  const removeFiveMDriver = async () => {
+    const accepted = window.confirm(
+      "Der HIDMaestro-Uninstaller entfernt den virtuellen Controller-Treiber, das zugehörige Zertifikat und virtuelle Geräte systemweit. Andere Programme, die HIDMaestro verwenden, können dadurch ebenfalls betroffen sein. Die Entfernung wird blockiert, solange ein anderes HIDMaestro-Programm aktiv ist. Möchtest du den Uninstaller öffnen?"
+    );
+    if (!accepted) return;
+    setFivemXinputBusy(true);
+    try {
+      await invoke("remove_fivem_driver");
+      setFivemXinputRunning(false);
+      setFivemXinputMessage("HIDMaestro-Uninstaller wurde mit Administratorrechten geöffnet. Bitte die dort angezeigte Vorschau prüfen und die Entfernung bestätigen.");
+    } catch (error) {
+      setFivemXinputMessage(String(error));
+    } finally {
+      setFivemXinputBusy(false);
+    }
+  };
+
   const runHardwareTest = async (command: string, args?: Record<string, unknown>) => {
     try {
       await invoke(command, args);
@@ -403,9 +420,12 @@ export default function App() {
                 <button className="test-action" onClick={() => void toggleFiveMXinput()} disabled={fivemXinputBusy || (!fivemXinputRunning && !connected)}>
                   {fivemXinputBusy ? "Bitte warten …" : fivemXinputRunning ? "FiveM-Modus stoppen" : "FiveM-Modus starten"}
                 </button>
+                <button className="test-action" onClick={() => void removeFiveMDriver()} disabled={fivemXinputBusy}>
+                  HIDMaestro-Treiber entfernen
+                </button>
               </div>
               {fivemXinputMessage && <p className="output-feedback">{fivemXinputMessage}</p>}
-              <p className="subpage-description">Beim ersten Start erscheint eine UAC-Abfrage. Die Treiberinstallation verändert die lokalen Windows-Zertifikatsspeicher. Secure Boot und die Treibersignaturprüfung werden nicht deaktiviert.</p>
+              <p className="subpage-description">Beim ersten Start erscheint eine UAC-Abfrage; Windows kann „Unbekannter Herausgeber“ anzeigen, da der Helfer nicht Authenticode-signiert ist. Die Treiberinstallation verändert lokale Windows-Zertifikatsspeicher. Secure Boot und die Treibersignaturprüfung bleiben aktiviert.</p>
             </section>
             <section className="principle-strip"><div className="principle-icon"><ShieldCheck size={19} /></div><div><strong>PlayStation zuerst.</strong><span>Native DualSense-Unterstützung bleibt immer aktiv, wenn ein Spiel sie bietet.</span></div><ChevronRight className="principle-arrow" size={17} /></section>
           </div>

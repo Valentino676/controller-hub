@@ -44,7 +44,7 @@ pub fn start(
 ) -> Result<(), String> {
     use std::{
         fs::{File, OpenOptions},
-        io::{Read, Write},
+        io::Read,
         process::Command,
         sync::mpsc,
         time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -259,6 +259,53 @@ fn stream_dualsense(
     neutral[1..5].fill(128);
     neutral[8] = 0x08;
     let _ = pipe.write_all(&neutral);
+}
+
+
+#[cfg(target_os = "windows")]
+pub fn uninstall(
+    app: tauri::AppHandle,
+    state: &VirtualOutputState,
+) -> Result<(), String> {
+    use std::process::Command;
+    use tauri::Manager;
+
+    // Release our virtual device and pipe before the shared driver cleanup starts.
+    state.stop();
+
+    let resource_dir = app.path().resource_dir().map_err(|error| error.to_string())?;
+    let uninstaller = resource_dir.join("HIDMaestroUninstall.exe");
+    if !uninstaller.is_file() {
+        return Err(format!(
+            "Der HIDMaestro-Uninstaller wurde nicht gefunden: {}",
+            uninstaller.display()
+        ));
+    }
+
+    let escaped_path = uninstaller.to_string_lossy().replace('\'', "''");
+    let script = format!("Start-Process -FilePath '{escaped_path}' -Verb RunAs");
+    let launch = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .output()
+        .map_err(|error| format!("Uninstaller konnte nicht gestartet werden: {error}"))?;
+    if !launch.status.success() {
+        let detail = String::from_utf8_lossy(&launch.stderr).trim().to_string();
+        return Err(if detail.is_empty() {
+            "Die Administratorfreigabe wurde abgebrochen oder der Uninstaller konnte nicht gestartet werden.".into()
+        } else {
+            format!("Uninstaller konnte nicht gestartet werden: {detail}")
+        });
+    }
+
+    Ok(())
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn uninstall(
+    _app: tauri::AppHandle,
+    _state: &VirtualOutputState,
+) -> Result<(), String> {
+    Err("Die HIDMaestro-Treiberverwaltung ist nur unter Windows verfügbar.".into())
 }
 
 #[cfg(not(target_os = "windows"))]
