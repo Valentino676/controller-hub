@@ -75,13 +75,26 @@ pub fn start(
     }
 
     let resource_dir = app.path().resource_dir().map_err(|error| error.to_string())?;
-    let helper = resource_dir.join("controller-hub-xinput-helper.exe");
-    if !helper.is_file() {
-        return Err(format!(
-            "Der FiveM-XInput-Helfer wurde nicht gefunden: {}",
-            helper.display()
-        ));
-    }
+    // Tauri bundles resources with their relative directory structure on Windows.
+    // Keep the root-level fallback for older development/package layouts.
+    let helper_candidates = [
+        resource_dir.join("controller-hub-xinput-helper.exe"),
+        resource_dir.join("resources").join("controller-hub-xinput-helper.exe"),
+    ];
+    let helper = helper_candidates
+        .iter()
+        .find(|candidate| candidate.is_file())
+        .cloned()
+        .ok_or_else(|| {
+            format!(
+                "Der FiveM-XInput-Helfer wurde an keinem erwarteten Speicherort gefunden. Geprüft: {}",
+                helper_candidates
+                    .iter()
+                    .map(|path| path.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            )
+        })?;
 
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -251,13 +264,24 @@ pub fn uninstall(
     state.stop();
 
     let resource_dir = app.path().resource_dir().map_err(|error| error.to_string())?;
-    let uninstaller = resource_dir.join("HIDMaestroUninstall.exe");
-    if !uninstaller.is_file() {
-        return Err(format!(
-            "Der HIDMaestro-Uninstaller wurde nicht gefunden: {}",
-            uninstaller.display()
-        ));
-    }
+    let uninstaller_candidates = [
+        resource_dir.join("HIDMaestroUninstall.exe"),
+        resource_dir.join("resources").join("HIDMaestroUninstall.exe"),
+    ];
+    let uninstaller = uninstaller_candidates
+        .iter()
+        .find(|candidate| candidate.is_file())
+        .cloned()
+        .ok_or_else(|| {
+            format!(
+                "Der HIDMaestro-Uninstaller wurde an keinem erwarteten Speicherort gefunden. Geprüft: {}",
+                uninstaller_candidates
+                    .iter()
+                    .map(|path| path.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            )
+        })?;
 
     let escaped_path = uninstaller.to_string_lossy().replace('\'', "''");
     let script = format!("Start-Process -FilePath '{escaped_path}' -Verb RunAs");
