@@ -1,3 +1,4 @@
+// Keep updater shutdown and helper lifecycle changes in the signed development release path.
 mod controller;
 mod games;
 
