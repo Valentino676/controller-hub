@@ -6,7 +6,7 @@
 ; released. Tauri's normal Restart Manager check still runs afterwards and
 ; remains responsible for closing a genuinely running app.
 ;
-; Maximum wait: 40 x 250 ms = 10 seconds. Manual installs are unaffected.
+; Maximum wait: 80 x 250 ms = 20 seconds. Manual installs are unaffected.
 
 !macro NSIS_HOOK_PREINSTALL
   Push $R8
@@ -29,7 +29,7 @@
 
   ctrlhub_executable_still_locked:
     IntOp $R9 $R9 + 1
-    IntCmp $R9 40 ctrlhub_wait_done
+    IntCmp $R9 80 ctrlhub_wait_done
     Sleep 250
     Goto ctrlhub_wait_for_exit
 
