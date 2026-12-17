@@ -44,7 +44,7 @@ pub fn start(
     app: tauri::AppHandle,
     controller: &ControllerService,
     state: &VirtualOutputState,
-) -> Result<(), String> {
+) -> Result<String, String> {
     use std::{
         fs::{File, OpenOptions},
         io::Read,
@@ -140,8 +140,11 @@ pub fn start(
         response.push(byte[0]);
     }
     let response = String::from_utf8_lossy(&response).trim().to_string();
-    if response != "READY" {
+    let Some(driver_outcome) = response.strip_prefix("READY:") else {
         return Err(format!("XInput-Helfer konnte nicht gestartet werden: {response}"));
+    };
+    if driver_outcome.is_empty() {
+        return Err("HIDMaestro hat keinen Treiberstatus zurückgegeben.".into());
     }
 
     let stop = Arc::new(AtomicBool::new(false));
@@ -159,7 +162,7 @@ pub fn start(
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             *current = Some(Session { stop, worker });
-            Ok(())
+            Ok(format!("XInput-Bridge gestartet. HIDMaestro-Treiberstatus: {driver_outcome}. Bitte den virtuellen Controller in Windows und anschließend in FiveM prüfen."))
         }
         Ok(Err(error)) => {
             stop.store(true, Ordering::SeqCst);
