@@ -61,6 +61,23 @@ impl ControllerService {
                     interface_number: device.interface_number(),
                 });
             }
+            // Apply the default blue lightbar once when a supported USB controller appears.
+            // Avoid reopening the HID device and resending the output report on every UI poll.
+            static LAST_LED_DEVICE: std::sync::OnceLock<std::sync::Mutex<Option<(u16, i32)>>> =
+                std::sync::OnceLock::new();
+            let last_led_device = LAST_LED_DEVICE.get_or_init(|| std::sync::Mutex::new(None));
+            if let Some(first) = found.first() {
+                let key = (first.product_id, first.interface_number);
+                let mut last = last_led_device.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                if *last != Some(key) {
+                    let _ = Self::write_feedback(super::output::UsbFeedback::default());
+                    *last = Some(key);
+                }
+            } else {
+                let mut last = last_led_device.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                *last = None;
+            }
+
             Ok(found)
         }
         #[cfg(not(target_os = "windows"))]
