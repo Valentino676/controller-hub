@@ -2,9 +2,10 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { check } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   Activity, Battery, ChevronRight, CircleHelp, Command, Gamepad2,
-  Gauge, Layers3, RefreshCw, Settings2, ShieldCheck, Usb, Zap
+  Gauge, Layers3, Minus, RefreshCw, Settings2, ShieldCheck, Square, Usb, X, Zap
 } from "lucide-react";
 
 type Device = {
@@ -35,6 +36,33 @@ type GameProfile = {
 };
 
 const UPDATER_ENABLED = import.meta.env.VITE_UPDATER_ENABLED === "true";
+const appWindow = getCurrentWindow();
+
+function WindowControls() {
+  const [maximized, setMaximized] = useState(false);
+  useEffect(() => {
+    let active = true;
+    void appWindow.isMaximized().then((value) => { if (active) setMaximized(value); }).catch(() => undefined);
+    const unlisten = appWindow.onResized(() => {
+      void appWindow.isMaximized().then((value) => setMaximized(value)).catch(() => undefined);
+    });
+    return () => {
+      active = false;
+      void unlisten.then((dispose) => dispose()).catch(() => undefined);
+    };
+  }, []);
+  return (
+    <div className="window-controls" aria-label="Fenstersteuerung">
+      <button type="button" className="window-control" aria-label="Minimieren" title="Minimieren"
+        onMouseDown={(event) => event.stopPropagation()} onClick={() => void appWindow.minimize()}><Minus size={14} /></button>
+      <button type="button" className="window-control" aria-label={maximized ? "Wiederherstellen" : "Maximieren"}
+        title={maximized ? "Wiederherstellen" : "Maximieren"}
+        onMouseDown={(event) => event.stopPropagation()} onClick={() => void appWindow.toggleMaximize()}><Square size={12} /></button>
+      <button type="button" className="window-control close" aria-label="Schließen" title="Schließen"
+        onMouseDown={(event) => event.stopPropagation()} onClick={() => void appWindow.close()}><X size={15} /></button>
+    </div>
+  );
+}
 
 const nav = [
   { id: "overview", label: "Übersicht", Icon: Gamepad2 },
@@ -155,6 +183,14 @@ export default function App() {
 
   return (
     <main className="app-shell">
+      <header className="window-titlebar" data-tauri-drag-region>
+        <div className="window-brand" data-tauri-drag-region>
+          <span className="window-brand-mark"><Gamepad2 size={13} /></span>
+          <span data-tauri-drag-region>Controller Hub</span>
+        </div>
+        <WindowControls />
+      </header>
+      <div className="app-layout">
       <aside className="sidebar">
         <div className="brand">
           <div className="brand-symbol"><Command size={19} /></div>
@@ -288,6 +324,7 @@ export default function App() {
 
         <footer className="app-footer"><span>{runtimeError || status?.implementationStage || "Controller Hub · PlayStation first"}</span><span>BUILD 0.1.2 - DEV</span></footer>
       </section>
+      </div>
     </main>
   );
 }
