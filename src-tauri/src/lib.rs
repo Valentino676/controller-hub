@@ -105,6 +105,7 @@ async fn test_controller_rumble(
 
 
 #[tauri::command]
+// Run helper/driver initialization away from Tauri's main UI thread.
 async fn start_fivem_xinput(
     app: tauri::AppHandle,
     controller: State<'_, controller::ControllerService>,
