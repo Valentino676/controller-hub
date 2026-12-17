@@ -255,6 +255,9 @@ export default function App() {
     let downloaded = 0;
     let total = 0;
     try {
+      // Close the XInput pipe and wait for the elevated helper to release
+      // HIDMaestro and its executable before NSIS replaces bundled files.
+      await invoke("stop_fivem_xinput");
       await availableUpdate.downloadAndInstall((event) => {
         if (event.event === "Started") {
           total = event.data.contentLength ?? 0;
