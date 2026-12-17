@@ -85,9 +85,9 @@ internal static class Program
     internal static HMGamepadState? MapDualSenseReport(byte[] report, HMProfile profile)
     {
         if (report.Length != ReportLength || report[0] != 0x01) return null;
-        var face = report[8];
-        var shoulder = report[9];
-        var special = report[10];
+        var face = report[7];
+        var shoulder = report[8];
+        var special = report[9];
         var buttons = HMButton.None;
         if ((face & 0x20) != 0) buttons |= HMButton.A;
         if ((face & 0x40) != 0) buttons |= HMButton.B;
@@ -101,7 +101,7 @@ internal static class Program
         if ((shoulder & 0x80) != 0) buttons |= HMButton.RightStick;
         if ((special & 0x01) != 0) buttons |= HMButton.Guide;
 
-        var hat = (report[8] & 0x0f) switch
+        var hat = (report[7] & 0x0f) switch
         {
             0 => HMHat.North, 1 => HMHat.NorthEast, 2 => HMHat.East,
             3 => HMHat.SouthEast, 4 => HMHat.South, 5 => HMHat.SouthWest,
@@ -148,9 +148,9 @@ internal static class Program
         report[4] = 128;
         report[5] = 255;
         report[6] = 0;
-        report[8] = 0x22;
+        report[7] = 0x22;
+        report[8] = 0x01;
         report[9] = 0x01;
-        report[10] = 0x01;
 
         var mapped = MapDualSenseReport(report, profile);
         if (!mapped.HasValue) return Fail("Gültiger USB-Report wurde verworfen.");
