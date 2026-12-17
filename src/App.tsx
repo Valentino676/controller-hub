@@ -237,7 +237,14 @@ export default function App() {
   return (
     <main className="app-shell">
       <div className="window-titlebar">
-        <div className="window-drag-region" data-tauri-drag-region />
+        <div
+          className="window-drag-region"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (event.button === 0) void appWindow.startDragging();
+          }}
+          onDoubleClick={() => void appWindow.toggleMaximize()}
+        />
         <div className="window-controls">
           <button type="button" aria-label="Minimieren" onClick={() => void appWindow.minimize()}><Minus size={17} strokeWidth={1.6} /></button>
           <button type="button" aria-label="Maximieren oder Wiederherstellen" onClick={() => void appWindow.toggleMaximize()}><Square size={16} strokeWidth={1.6} /></button>
