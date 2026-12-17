@@ -5,7 +5,7 @@
 ;
 ; Wait for both the app and helper. This avoids NSIS asking the user to retry
 ; or ignore a helper that is still shutting down during an in-app update.
-; Maximum wait: 120 x 500 ms = 60 seconds. Manual installs are unaffected.
+; Maximum wait: 180 x 500 ms = 90 seconds. Manual installs are unaffected.
 
 !macro NSIS_HOOK_PREINSTALL
   Push $R8
@@ -34,7 +34,7 @@
 
   ctrlhub_still_locked:
     IntOp $R9 $R9 + 1
-    IntCmp $R9 120 ctrlhub_wait_done
+    IntCmp $R9 180 ctrlhub_wait_done
     Sleep 500
     Goto ctrlhub_wait_for_process_images
 
