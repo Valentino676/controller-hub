@@ -35,7 +35,8 @@ enum WorkerCommand {
 impl ControllerService {
     pub fn new() -> Result<Self, String> {
         let (sender, receiver) = mpsc::channel();
-        let latest_report = Arc::new(Mutex::new(None));
+        let latest_report: Arc<Mutex<Option<([u8; 64], std::time::Instant)>>> =
+            Arc::new(Mutex::new(None));
         let worker_report = Arc::clone(&latest_report);
         let join = thread::Builder::new()
             .name("controller-hub-hid".into())
