@@ -79,7 +79,7 @@ jobs:
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml
 
       - name: Build Windows NSIS installer
-        run: npm run tauri build -- --bundles nsis
+        run: npm run tauri build -- --config src-tauri/tauri.fivem-test.conf.json --bundles nsis
 
       - name: Upload Windows installer for manual hardware validation
         uses: actions/upload-artifact@v4
