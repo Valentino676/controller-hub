@@ -458,13 +458,18 @@ export default function App() {
               {hardwareMessage && <p className="output-feedback">{hardwareMessage}</p>}
             </section>
 
-            <section className="tester-card tester-output-card">
+          </div>
+        ) : active === "profiles" ? (
+          <div className="console-page">
+            <div className="console-page-heading"><div className="console-eyebrow">CONTROLLER HUB / PROFILE</div><h1>Profile</h1><p>Deine gespeicherten Controller-Konfigurationen.</p></div>
+            {profileError && <p className="profile-error">{profileError}</p>}
+            <section className="tester-card tester-output-card profile-fivem-card">
               <div className="tester-card-heading">
-                <div><div className="console-eyebrow">FIVEM / XINPUT</div><h2>Virtueller Xbox-Controller</h2></div>
+                <div><div className="console-eyebrow">KOMPATIBILITÄTSPROFIL</div><h2>FiveM · XInput</h2></div>
                 <span className={"tester-output-tag " + (fivemRunning ? "channel-state" : "")}>{fivemRunning ? "AKTIV" : "GESTOPPT"}</span>
               </div>
               <p className="tester-footnote tester-output-warning">
-                USB-DualSense erforderlich. Beim ersten Start kann eine Administratorfreigabe zur Installation des virtuellen HIDMaestro-Treibers erscheinen. Der Treiber verändert die Windows-Zertifikat- und Treiberinstallation systemweit; Secure Boot und die Treibersignaturprüfung bleiben eingeschaltet.
+                Stellt deinen DualSense als virtuellen Xbox-Controller für FiveM bereit. Verbinde den Controller per USB. Beim ersten Start kann Windows eine Administratorfreigabe für den HIDMaestro-Treiber anfordern.
               </p>
               <div className="output-actions">
                 <button className="test-action" disabled={!connected || fivemRunning} onClick={() => void startFiveM()}>FiveM-Modus starten</button>
@@ -473,11 +478,6 @@ export default function App() {
               </div>
               {fivemMessage && <p className="output-feedback">{fivemMessage}</p>}
             </section>
-          </div>
-        ) : active === "profiles" ? (
-          <div className="console-page">
-            <div className="console-page-heading"><div className="console-eyebrow">CONTROLLER HUB / PROFILE</div><h1>Profile</h1><p>Deine gespeicherten Controller-Konfigurationen.</p></div>
-            {profileError && <p className="profile-error">{profileError}</p>}
             <div className="profile-list">
               {profiles.map((profile) => (
                 <article className="profile-row" key={profile.id}>
