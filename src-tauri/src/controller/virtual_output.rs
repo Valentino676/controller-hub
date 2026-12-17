@@ -6,9 +6,9 @@ use std::thread::JoinHandle;
 
 use super::service::ControllerService;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct VirtualOutputState {
-    session: Mutex<Option<Session>>,
+    session: Arc<Mutex<Option<Session>>>,
 }
 
 struct Session {
@@ -103,7 +103,7 @@ pub fn start(
     let pipe_name = format!("controllerhub-xinput-{}-{nonce}", std::process::id());
     let escaped_helper = helper.to_string_lossy().replace('\'', "''");
     let script = format!(
-        "Start-Process -FilePath '{escaped_helper}' -ArgumentList @('--pipe','{pipe_name}') -Verb RunAs"
+        "Start-Process -FilePath '{escaped_helper}' -ArgumentList @('--pipe','{pipe_name}') -WindowStyle Hidden -Verb RunAs"
     );
 
     let launch = Command::new("powershell.exe")
