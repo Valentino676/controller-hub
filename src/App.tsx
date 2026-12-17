@@ -105,70 +105,6 @@ function PlaystationMark({ className = "" }: { className?: string }) {
   );
 }
 
-function DualSenseHero() {
-  return (
-    <svg className="dualsense-hero" viewBox="0 0 820 520" role="img" aria-label="Weißer DualSense Wireless Controller">
-      <defs>
-        <linearGradient id="shell" x1="0" y1="0" x2="0.9" y2="1">
-          <stop offset="0" stopColor="#ffffff" /><stop offset=".34" stopColor="#e9edf5" /><stop offset=".68" stopColor="#cbd2df" /><stop offset="1" stopColor="#8e98aa" />
-        </linearGradient>
-        <linearGradient id="touchpad" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stopColor="#f7f9ff" /><stop offset="1" stopColor="#cfd6e2" />
-        </linearGradient>
-        <linearGradient id="blackCore" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stopColor="#222936" /><stop offset=".55" stopColor="#070b13" /><stop offset="1" stopColor="#151b27" />
-        </linearGradient>
-        <radialGradient id="stick" cx=".35" cy=".25" r=".8">
-          <stop offset="0" stopColor="#465061" /><stop offset=".42" stopColor="#111722" /><stop offset="1" stopColor="#02050a" />
-        </radialGradient>
-        <filter id="controllerShadow" x="-25%" y="-25%" width="150%" height="170%">
-          <feGaussianBlur in="SourceAlpha" stdDeviation="13" /><feOffset dy="18" />
-          <feComponentTransfer><feFuncA type="linear" slope=".54" /></feComponentTransfer>
-          <feMerge><feMergeNode /><feMergeNode in="SourceGraphic" /></feMerge>
-        </filter>
-        <filter id="blueGlow" x="-300%" y="-300%" width="700%" height="700%"><feGaussianBlur stdDeviation="7" /></filter>
-      </defs>
-      <g filter="url(#controllerShadow)">
-        <path d="M139 87 C157 48 203 33 264 42 L353 60 C390 68 430 68 467 60 L556 42 C617 33 663 48 681 87 L758 258 C776 298 767 354 741 402 C724 434 692 448 658 424 L576 363 C558 349 543 343 522 343 H298 C277 343 262 349 244 363 L162 424 C128 448 96 434 79 402 C53 354 44 298 62 258 Z" fill="url(#shell)" stroke="#eff3fb" strokeWidth="2.5" />
-        <path d="M280 166 C309 143 347 145 382 158 L410 169 L438 158 C473 145 511 143 540 166 C566 186 578 220 572 259 L554 349 C548 378 529 395 500 395 H320 C291 395 272 378 266 349 L248 259 C242 220 254 186 280 166Z" fill="url(#blackCore)" stroke="#252d3b" strokeWidth="2" />
-        <path d="M306 69 C329 59 353 57 381 60 H439 C467 57 491 59 514 69 L497 166 C494 183 482 194 465 194 H355 C338 194 326 183 323 166Z" fill="#172030" stroke="#424b5a" strokeWidth="3" />
-        <path d="M313 67 C337 58 358 58 382 61 H438 C462 58 483 58 507 67 L489 159 C486 172 477 180 462 180 H358 C343 180 334 172 331 159Z" fill="url(#touchpad)" stroke="#dce3ee" strokeWidth="1.5" />
-        <path d="M302 79 C307 103 313 133 321 166 M518 79 C513 103 507 133 499 166" stroke="#287cff" strokeWidth="7" strokeLinecap="round" />
-        <path d="M302 79 C307 103 313 133 321 166 M518 79 C513 103 507 133 499 166" stroke="#4b9bff" strokeWidth="13" strokeLinecap="round" opacity=".55" filter="url(#blueGlow)" />
-        <path d="M170 71 Q207 52 244 62 L274 72 Q283 76 280 89 L271 109 Q267 119 255 117 L198 104 Q176 99 170 85Z M650 71 Q613 52 576 62 L546 72 Q537 76 540 89 L549 109 Q553 119 565 117 L622 104 Q644 99 650 85Z" fill="#101722" stroke="#5b6677" strokeWidth="3" />
-        <path d="M234 80 Q242 78 248 84 L254 108 Q255 116 247 119 L238 121 Q230 120 229 112 L225 91 Q225 83 234 80Z M586 80 Q578 78 572 84 L566 108 Q565 116 573 119 L582 121 Q590 120 591 112 L595 91 Q595 83 586 80Z" fill="#e1e6ef" stroke="#7f899a" strokeWidth="2" />
-        <g fill="#cfd6e2" stroke="#596474" strokeWidth="3">
-          <rect x="163" y="160" width="47" height="67" rx="18" /><rect x="111" y="210" width="67" height="47" rx="17" />
-          <rect x="163" y="238" width="47" height="67" rx="18" /><rect x="194" y="210" width="67" height="47" rx="17" />
-        </g>
-        <g fill="#6a7484" opacity=".78">
-          <path d="M186 171 l-9 13 h18Z" /><path d="M124 233 l13 -9 v18Z" /><path d="M186 294 l-9 -13 h18Z" /><path d="M248 233 l-13 -9 v18Z" />
-        </g>
-        <g fill="#e0e5ee" stroke="#687384" strokeWidth="3">
-          <circle cx="605" cy="187" r="25" /><circle cx="552" cy="237" r="25" /><circle cx="657" cy="237" r="25" /><circle cx="605" cy="287" r="25" />
-        </g>
-        <g fill="none" stroke="#586374" strokeWidth="2.3" strokeLinecap="round">
-          <path d="M605 174 l-9 17 h18Z" /><circle cx="657" cy="237" r="11" /><rect x="544" y="229" width="16" height="16" rx="1" /><path d="M595 277 l20 20 m0 -20 l-20 20" />
-        </g>
-        <g>
-          <circle cx="320" cy="264" r="54" fill="#03070e" stroke="#313a49" strokeWidth="7" />
-          <circle cx="320" cy="264" r="41" fill="url(#stick)" stroke="#0a0f18" strokeWidth="5" />
-          <circle cx="500" cy="264" r="54" fill="#03070e" stroke="#313a49" strokeWidth="7" />
-          <circle cx="500" cy="264" r="41" fill="url(#stick)" stroke="#0a0f18" strokeWidth="5" />
-        </g>
-        <g fill="#596271">
-          <circle cx="382" cy="211" r="3.8"/><circle cx="398" cy="211" r="3.8"/><circle cx="414" cy="211" r="3.8"/><circle cx="430" cy="211" r="3.8"/>
-          <circle cx="390" cy="224" r="3.2"/><circle cx="406" cy="224" r="3.2"/><circle cx="422" cy="224" r="3.2"/>
-        </g>
-        <path d="M390 245 C398 239 411 239 418 245 L414 262 L406 267 L396 261Z" fill="#d9e0eb" opacity=".92" />
-        <path d="M396 248 L403 235 L410 248 L406 252 L406 264 L400 261 L400 252Z" fill="#111a28" />
-        <rect x="392" y="286" width="36" height="5" rx="2.5" fill="#2688ff" />
-        <rect x="387" y="284" width="46" height="9" rx="4.5" fill="#2485ff" opacity=".5" filter="url(#blueGlow)" />
-      </g>
-    </svg>
-  );
-}
-
 export default function App() {
   const [active, setActive] = useState("overview");
   const [status, setStatus] = useState<RuntimeStatus | null>(null);
@@ -327,7 +263,7 @@ export default function App() {
         {active === "overview" ? (
           <div className="overview-stage">
             <div className="hero-light-line" aria-hidden="true" />
-            <div className="hero-controller-wrap"><DualSenseHero /></div>
+            <div className="hero-controller-wrap"><img className="dualsense-hero" src="/dualsense-controller.webp" alt="DualSense Wireless Controller" /></div>
             <div className="hero-controller-title"><strong>{device?.model ?? "DualSense"}™</strong> Wireless Controller</div>
             <div className="hero-status-row">
               <div className="hero-status-item"><i className={"hero-status-dot " + (connected ? "online" : "")} /><span>{connected ? "Verbunden (" + (device?.transport ?? "USB") + ")" : "Nicht verbunden"}</span></div>
