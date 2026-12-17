@@ -26,8 +26,8 @@ internal static class Program
 
             // The client runs in the same interactive logon but at medium integrity while
             // this helper is elevated. CurrentUserOnly can reject that UAC-split token.
-            // The pipe name is per-launch and unguessable; the default Windows pipe ACL
-            // still limits access to the creating user, Administrators, and SYSTEM.
+            // Use the default Windows pipe ACL instead; the random per-launch pipe name
+            // limits discovery, while the OS ACL restricts access to authorized accounts.
             using var pipe = new NamedPipeServerStream(
                 args[1], PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
                 PipeOptions.None, 4096, 4096);
