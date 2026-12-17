@@ -6,6 +6,10 @@ Controller Hub reads the DualSense over USB from its existing HID worker and for
 
 The mapping covers Cross/Circle/Square/Triangle, L1/R1, Create/Options, stick clicks, PS/Guide, D-pad, both sticks, and analog L2/R2. Stick axes use an 8% deadzone and inverted vertical axes.
 
+## Startup behavior
+
+The elevated helper is launched without a visible console window. Starting the bridge runs on a blocking worker thread so driver initialization cannot freeze the Controller Hub interface while Windows processes the UAC request or HIDMaestro setup.
+
 ## First start and consent
 
 1. Connect the DualSense using a USB data cable.
