@@ -43,9 +43,55 @@ const UPDATER_ENABLED = import.meta.env.VITE_UPDATER_ENABLED === "true";
 
 const nav = [
   { id: "overview", label: "Übersicht", Icon: Gamepad2 },
+  { id: "tester", label: "Controller-Tester", Icon: Activity },
   { id: "profiles", label: "Spielprofile", Icon: Layers3 },
   { id: "mapping", label: "Tastenbelegung", Icon: Settings2 },
   { id: "performance", label: "Performance", Icon: Gauge },
+];
+
+const testerButtonGroups = [
+  {
+    title: "Aktionstasten",
+    buttons: [
+      { key: "triangle", label: "Dreieck", symbol: "△", tone: "green" },
+      { key: "circle", label: "Kreis", symbol: "○", tone: "red" },
+      { key: "cross", label: "Kreuz", symbol: "✕", tone: "blue" },
+      { key: "square", label: "Viereck", symbol: "□", tone: "pink" },
+    ],
+  },
+  {
+    title: "Schulter & Sticks",
+    buttons: [
+      { key: "l1", label: "L1", symbol: "L1" },
+      { key: "r1", label: "R1", symbol: "R1" },
+      { key: "l2Pressed", label: "L2", symbol: "L2" },
+      { key: "r2Pressed", label: "R2", symbol: "R2" },
+      { key: "l3", label: "L3", symbol: "L3" },
+      { key: "r3", label: "R3", symbol: "R3" },
+    ],
+  },
+  {
+    title: "Systemtasten",
+    buttons: [
+      { key: "create", label: "Create", symbol: "CREATE" },
+      { key: "options", label: "Options", symbol: "OPTIONS" },
+      { key: "ps", label: "PS", symbol: "PS" },
+      { key: "touchpadClick", label: "Touchpad", symbol: "TOUCH" },
+      { key: "mute", label: "Mute", symbol: "MUTE" },
+    ],
+  },
+] as const;
+
+const dpadCells = [
+  { value: 7, symbol: "↖", label: "Oben links" },
+  { value: 0, symbol: "↑", label: "Oben" },
+  { value: 1, symbol: "↗", label: "Oben rechts" },
+  { value: 6, symbol: "←", label: "Links" },
+  { value: 8, symbol: "·", label: "Neutral" },
+  { value: 2, symbol: "→", label: "Rechts" },
+  { value: 5, symbol: "↙", label: "Unten links" },
+  { value: 4, symbol: "↓", label: "Unten" },
+  { value: 3, symbol: "↘", label: "Unten rechts" },
 ];
 
 export default function App() {
@@ -316,6 +362,156 @@ export default function App() {
               {hardwareMessage && <p className="output-feedback">{hardwareMessage}</p>}
             </section>
             <section className="principle-strip"><div className="principle-icon"><ShieldCheck size={19} /></div><div><strong>PlayStation zuerst.</strong><span>Native DualSense-Unterstützung bleibt immer aktiv, wenn ein Spiel sie bietet.</span></div><ChevronRight className="principle-arrow" size={17} /></section>
+          </div>
+        ) : active === "tester" ? (
+          <div className="page-content subpage tester-page">
+            <div className="tester-page-heading">
+              <div>
+                <div className="overline">HARDWARE · LIVE DIAGNOSE</div>
+                <h1>Controller-Tester</h1>
+                <p className="subpage-description">Prüfe alle Eingaben deines DualSense direkt und in Echtzeit. Bewegungen und Tastendrücke werden hier sichtbar.</p>
+              </div>
+              <div className={`tester-connection ${connected ? "connected" : "disconnected"}`}>
+                <i className={connected ? "status-dot online" : "status-dot"} />
+                {connected ? "Controller verbunden" : "Controller nicht verbunden"}
+              </div>
+            </div>
+
+            <section className="tester-device-strip">
+              <div className="tester-device-icon"><Gamepad2 size={22} /></div>
+              <div className="tester-device-copy">
+                <strong>{device?.model ?? "DualSense"}</strong>
+                <span>{device?.name ?? "Warte auf USB-Verbindung"}</span>
+              </div>
+              <div className="tester-device-meta">
+                <span>VERBINDUNG</span>
+                <strong>{device?.transport ?? "USB"}</strong>
+              </div>
+              <div className="tester-device-meta">
+                <span>AKKU</span>
+                <strong>{input?.batteryPercent != null ? `${input.batteryPercent}%` : "—"}</strong>
+              </div>
+              <div className="tester-device-meta">
+                <span>INPUT</span>
+                <strong>{input ? "Live" : "Wartet"}</strong>
+              </div>
+            </section>
+
+            <div className="tester-main-grid">
+              <section className="tester-card tester-analog-card">
+                <div className="tester-card-heading">
+                  <div><div className="overline">ANALOGE EINGABEN</div><h2>Sticks</h2></div>
+                  <span className="tester-live-tag">{input ? "LIVE SIGNAL" : "KEIN SIGNAL"}</span>
+                </div>
+                <div className="tester-stick-grid">
+                  {[
+                    { id: "left", label: "LINKER STICK", x: input?.leftStickX ?? 128, y: input?.leftStickY ?? 128 },
+                    { id: "right", label: "RECHTER STICK", x: input?.rightStickX ?? 128, y: input?.rightStickY ?? 128 },
+                  ].map((stick) => (
+                    <div className="tester-stick-panel" key={stick.id}>
+                      <div className="tester-stick-label">{stick.label}</div>
+                      <div className="tester-stick-visual">
+                        <span className="tester-stick-axis tester-stick-axis-x" />
+                        <span className="tester-stick-axis tester-stick-axis-y" />
+                        <span className="tester-stick-ring tester-stick-ring-outer" />
+                        <span className="tester-stick-ring tester-stick-ring-inner" />
+                        <i
+                          className="tester-stick-dot"
+                          style={{
+                            transform: `translate(calc(-50% + ${(stick.x - 128) * 0.32}px), calc(-50% + ${(stick.y - 128) * 0.32}px))`,
+                          }}
+                        />
+                      </div>
+                      <div className="tester-axis-values">
+                        <span>X <strong>{stick.x}</strong></span>
+                        <span>Y <strong>{stick.y}</strong></span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                <p className="tester-footnote">Bewege beide Sticks langsam in alle Richtungen und prüfe, ob die Punkte gleichmäßig reagieren und in die Mitte zurückkehren.</p>
+              </section>
+
+              <section className="tester-card tester-dpad-card">
+                <div className="tester-card-heading">
+                  <div><div className="overline">RICHTUNGSEINGABE</div><h2>D-Pad</h2></div>
+                  <span className="tester-value-pill">{input ? input.dpad : "—"}</span>
+                </div>
+                <div className="tester-dpad-grid">
+                  {dpadCells.map((cell) => (
+                    <div
+                      key={cell.value}
+                      className={`tester-dpad-cell ${input && input.dpad === cell.value && cell.value !== 8 ? "active" : ""} ${cell.value === 8 ? "neutral" : ""}`}
+                      aria-label={cell.label}
+                      title={cell.label}
+                    >{cell.symbol}</div>
+                  ))}
+                </div>
+                <p className="tester-footnote">{input ? (input.dpad === 8 ? "Keine Richtung gedrückt." : "D-Pad-Eingabe erkannt.") : "Warte auf D-Pad-Eingabe."}</p>
+              </section>
+
+              <section className="tester-card tester-trigger-card">
+                <div className="tester-card-heading">
+                  <div><div className="overline">ANALOGE SCHULTERTASTEN</div><h2>Trigger</h2></div>
+                  <span className="tester-live-tag">{input ? "LIVE SIGNAL" : "KEIN SIGNAL"}</span>
+                </div>
+                {[
+                  { label: "L2", value: input?.leftTrigger ?? 0, pressed: Boolean(input?.l2Pressed) },
+                  { label: "R2", value: input?.rightTrigger ?? 0, pressed: Boolean(input?.r2Pressed) },
+                ].map((trigger) => (
+                  <div className="tester-trigger-row" key={trigger.label}>
+                    <div className="tester-trigger-copy"><strong>{trigger.label}</strong><span>{Math.round((trigger.value / 255) * 100)}%</span></div>
+                    <div className="tester-trigger-track"><span style={{ width: `${(trigger.value / 255) * 100}%` }} /></div>
+                    <small>{trigger.pressed ? "Gedrückt" : trigger.value > 0 ? "Teilweise betätigt" : "Nicht gedrückt"}</small>
+                  </div>
+                ))}
+                <p className="tester-footnote">Ziehe L2 und R2 langsam durch. Die Anzeige zeigt den analogen Weg von 0 bis 100 Prozent.</p>
+              </section>
+            </div>
+
+            <section className="tester-card tester-buttons-card">
+              <div className="tester-card-heading">
+                <div><div className="overline">TASTEN-ERKENNUNG</div><h2>Buttons</h2></div>
+                <span className="tester-live-tag">{input ? "LIVE SIGNAL" : "KEIN SIGNAL"}</span>
+              </div>
+              <div className="tester-button-groups">
+                {testerButtonGroups.map((group) => (
+                  <div className="tester-button-group" key={group.title}>
+                    <div className="tester-group-title">{group.title}</div>
+                    <div className="tester-button-grid">
+                      {group.buttons.map((button) => (
+                        <div
+                          key={button.key}
+                          className={`tester-button ${input?.[button.key] ? "pressed" : ""} {"tone" in button ? `tone-${button.tone}` : ""}`}
+                        >
+                          <strong>{button.symbol}</strong>
+                          <span>{button.label}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <p className="tester-footnote">Drücke jede Taste einzeln. Eine blau hervorgehobene Taste bedeutet, dass der aktuelle USB-Eingabebericht sie als gedrückt meldet.</p>
+            </section>
+
+            <section className="tester-card tester-output-card">
+              <div className="tester-card-heading">
+                <div><div className="overline">HAPTIK & AUSGABE</div><h2>Hardware-Tests</h2></div>
+                <span className="tester-output-tag">USB ONLY · EXPERIMENTELL</span>
+              </div>
+              <p className="tester-footnote tester-output-warning">Diese Tests senden echte Ausgabebefehle an den Controller. Rumble läuft nur kurz. Trigger-Effekte sind experimentell; teste sie nicht während ein Spiel oder Steam Input den Controller steuert.</p>
+              <div className="output-actions">
+                <button className="test-action" disabled={!connected} onClick={() => void runHardwareTest("test_controller_rumble")}>Kurzen Rumble-Test starten</button>
+                {["soft", "firm", "weapon", "off"].map((name) => (
+                  <button className="test-action" disabled={!connected} key={name} onClick={() => void runHardwareTest("apply_trigger_preset", { name })}>
+                    {name === "off" ? "Trigger zurücksetzen" : `Trigger: ${name === "weapon" ? "Weapon" : name === "soft" ? "Soft" : "Firm"}`}
+                  </button>
+                ))}
+              </div>
+              {hardwareMessage && <p className="output-feedback">{hardwareMessage}</p>}
+              {!connected && <p className="tester-footnote">Verbinde zuerst einen DualSense per USB, um die Hardware-Tests freizuschalten.</p>}
+            </section>
           </div>
         ) : active === "profiles" ? (
           <div className="page-content subpage">
