@@ -186,6 +186,7 @@ fn stream_dualsense(
     let mut ready_sender = Some(ready);
     let mut last_report: Option<[u8; 64]> = None;
     let mut neutral_sent = false;
+    let first_report_deadline = std::time::Instant::now() + Duration::from_secs(4);
 
     while !stop.load(Ordering::SeqCst) {
         match controller.latest_input_report() {
@@ -216,10 +217,10 @@ fn stream_dualsense(
                     neutral_sent = true;
                     last_report = None;
                 }
-                if ready_sender.is_some() {
+                if ready_sender.is_some() && std::time::Instant::now() >= first_report_deadline {
                     if let Some(sender) = ready_sender.take() {
                         let _ = sender.send(Err(
-                            "Der DualSense wurde während des Starts getrennt.".into()
+                            "Der DualSense hat innerhalb von vier Sekunden keine USB-Eingabedaten geliefert.".into()
                         ));
                     }
                     break;
