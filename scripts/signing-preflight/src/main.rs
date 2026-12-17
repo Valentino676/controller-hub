@@ -40,6 +40,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let private_key_text = decode_base64_key(&private_key_b64, "TAURI_SIGNING_PRIVATE_KEY")?;
 
     // Verify that the rotated GitHub private key matches the newly trusted app public key.
+    // This run intentionally verifies a key generated without a passphrase.
     let secret_box = SecretKeyBox::from_string(&private_key_text)?;
     let secret_key = secret_box.into_secret_key(password)?;
     let derived_public_key = PublicKey::from_secret_key(&secret_key)?;
