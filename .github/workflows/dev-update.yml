@@ -12,6 +12,7 @@ on:
       - "src-tauri/tauri.conf.json"
       - "src-tauri/tauri.dev.conf.json"
       - "src-tauri/tauri.release.conf.json"
+      - "src-tauri/windows/**"
       - "tools/fivem-xinput-helper/**"
       - ".github/workflows/dev-update.yml"
       - "scripts/signing-preflight/**"
