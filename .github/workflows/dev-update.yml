@@ -95,8 +95,8 @@ jobs:
           Remove-Item "$probe.sig" -ErrorAction SilentlyContinue
 
   publish-development-update:
-    # A push only publishes when the commit explicitly carries this marker.
-    # Manual workflow_dispatch runs remain available as before.
+    # Publishing is permitted only for an explicit [publish-dev] commit or manual dispatch.
+    # The dev channel remains a prerelease and uses the signed updater keypair.
     if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[publish-dev]')
     runs-on: windows-latest
     steps:
