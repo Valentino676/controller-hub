@@ -113,7 +113,7 @@ impl Drop for WorkerHandle {
 
 fn worker_loop(
     receiver: mpsc::Receiver<WorkerCommand>,
-    latest_report: Arc<Mutex<Option<[u8; 64]>>>,
+    latest_report: Arc<Mutex<Option<([u8; 64], std::time::Instant)>>>,
 ) {
     let mut runtime = HidRuntime::new(latest_report);
 
@@ -157,11 +157,11 @@ struct HidRuntime {
     next_scan: Instant,
     #[cfg(target_os = "windows")]
     rumble_stop_at: Option<Instant>,
-    latest_report: Arc<Mutex<Option<[u8; 64]>>>,
+    latest_report: Arc<Mutex<Option<([u8; 64], std::time::Instant)>>>,
 }
 
 impl HidRuntime {
-    fn new(latest_report: Arc<Mutex<Option<[u8; 64]>>>) -> Self {
+    fn new(latest_report: Arc<Mutex<Option<([u8; 64], std::time::Instant)>>>) -> Self {
         Self {
             devices: Vec::new(),
             input: None,
