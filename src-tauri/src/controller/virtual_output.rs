@@ -61,7 +61,7 @@ pub fn start(
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(session) = current.as_ref() {
             if !session.worker.is_finished() {
-                return Ok(());
+                return Ok("FiveM-XInput läuft bereits.".into());
             }
         }
         *current = None;
