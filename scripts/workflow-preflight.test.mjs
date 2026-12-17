@@ -23,15 +23,20 @@ function spawn(script, args, cwd, env = {}) {
 
 function createConfigFixture() {
   const directory = mkdtempSync(join(tmpdir(), 'controller-hub-config-test-'));
-  mkdirSync(join(directory, 'src-tauri'));
+  mkdirSync(join(directory, 'src-tauri/windows'), { recursive: true });
+  writeFileSync(join(directory, 'src-tauri/windows/installer-hooks.nsh'), '!macro NSIS_HOOK_PREINSTALL\\n!macroend\\n');
   const updater = { pubkey: publicKey, requireSignedVersion: true };
+  const installer = { windows: { nsis: { installerHooks: './windows/installer-hooks.nsh' } } };
   writeJson(join(directory, 'src-tauri/tauri.conf.json'), {
+    bundle: installer,
     plugins: { updater: { ...updater, endpoints: ['https://github.com/example/controller-hub/releases/latest/download/latest.json'] } },
   });
   writeJson(join(directory, 'src-tauri/tauri.dev.conf.json'), {
+    bundle: installer,
     plugins: { updater: { ...updater, endpoints: ['https://github.com/example/controller-hub/releases/download/dev/latest.json'] } },
   });
   writeJson(join(directory, 'src-tauri/tauri.release.conf.json'), {
+    bundle: installer,
     plugins: { updater: { ...updater } },
   });
   return directory;

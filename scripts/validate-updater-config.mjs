@@ -35,6 +35,25 @@ if (publicKeys.some((key) => typeof key !== 'string' || key.length === 0) || new
   fail('base, development and release configurations must use the same non-empty updater public key.');
 }
 
+const installerHookPaths = configs.map((config) => config.bundle?.windows?.nsis?.installerHooks);
+if (
+  installerHookPaths.some((hook) => hook !== "./windows/installer-hooks.nsh") ||
+  new Set(installerHookPaths).size !== 1
+) {
+  fail("base, development and release installers must use the shared NSIS updater-exit hook.");
+}
+
+let installerHook;
+try {
+  installerHook = readFileSync(resolve("src-tauri", installerHookPaths[0]), "utf8");
+} catch (error) {
+  fail("cannot read the configured NSIS installer hook: " + error.message);
+}
+
+if (!installerHook.includes("!macro NSIS_HOOK_PREINSTALL") || !installerHook.includes("!macroend")) {
+  fail("configured NSIS installer hook must define NSIS_HOOK_PREINSTALL.");
+}
+
 const encodedKey = publicKeys[0];
 const decodedKey = Buffer.from(encodedKey, 'base64');
 if (decodedKey.toString('base64') !== encodedKey) {

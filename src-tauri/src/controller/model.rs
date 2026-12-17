@@ -1,6 +1,6 @@
 use serde::Serialize;
 
-#[derive(Debug, Clone, Copy, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ConnectionType {
     Usb,
@@ -64,6 +64,13 @@ impl ControllerSnapshot {
     }
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ControllerState {
+    pub devices: Vec<DetectedController>,
+    pub input: Option<ControllerInput>,
+    pub last_error: Option<String>,
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -98,14 +105,31 @@ pub struct ControllerInput {
 impl ControllerInput {
     pub fn neutral() -> Self {
         Self {
-            left_stick_x: 128, left_stick_y: 128,
-            right_stick_x: 128, right_stick_y: 128,
-            left_trigger: 0, right_trigger: 0, dpad: 8,
-            cross: false, circle: false, square: false, triangle: false,
-            l1: false, r1: false, l2_pressed: false, r2_pressed: false,
-            create: false, options: false, l3: false, r3: false,
-            ps: false, touchpad_click: false, mute: false,
-            battery_percent: None, charging: None, report_age_ms: None,
+            left_stick_x: 128,
+            left_stick_y: 128,
+            right_stick_x: 128,
+            right_stick_y: 128,
+            left_trigger: 0,
+            right_trigger: 0,
+            dpad: 8,
+            cross: false,
+            circle: false,
+            square: false,
+            triangle: false,
+            l1: false,
+            r1: false,
+            l2_pressed: false,
+            r2_pressed: false,
+            create: false,
+            options: false,
+            l3: false,
+            r3: false,
+            ps: false,
+            touchpad_click: false,
+            mute: false,
+            battery_percent: None,
+            charging: None,
+            report_age_ms: None,
         }
     }
 }
