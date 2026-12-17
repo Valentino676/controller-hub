@@ -32,8 +32,22 @@
 
 Die Tester-Anzeige macht den aktuellen HID-Eingabebericht sichtbar. Sie bestätigt nicht automatisch, dass jeder Protokollwert oder jedes Hardware-Ausgabeverhalten auf allen Controller-Revisionen korrekt ist.
 
+## FiveM-XInput-Test
+
+1. DualSense per USB-Datenkabel verbinden und sicherstellen, dass Controller Hub ihn erkennt.
+2. In **Controller** den Abschnitt **Virtueller Xbox-Controller** öffnen.
+3. Vor dem Start den Sicherheitshinweis lesen. Nur fortfahren, wenn die systemweite HIDMaestro-Zertifikats- und Treiberinstallation bewusst erlaubt wird.
+4. Die Windows-UAC-Abfrage prüfen. Der Entwicklungshelfer ist nicht Authenticode-signiert und kann als unbekannter Herausgeber angezeigt werden. Nur den Helfer aus dem Controller-Hub-Installationsverzeichnis freigeben.
+5. Prüfen, ob ein virtueller Xbox-Controller in `joy.cpl` erscheint.
+6. Sticks, Trigger, Gesichtstasten, Schultertasten, D-Pad, Create/Options und Stick-Klicks in `joy.cpl` prüfen.
+7. FiveM starten und Eingaben im Spiel testen. Das ist der entscheidende manuelle Nachweis; CI-Selbsttests reichen nicht.
+8. Steam Input, DS4Windows und andere Mapper auf doppelte Eingaben prüfen. Keine Anti-Cheat- oder Windows-Sicherheitsfunktionen deaktivieren.
+9. FiveM-Modus stoppen und prüfen, ob der virtuelle Controller verschwindet bzw. neutral wird.
+10. USB trennen und erneut verbinden; App schließen und neu starten. Fehler und Verhalten protokollieren.
+11. Den HIDMaestro-Uninstaller nur bei Bedarf öffnen. Seine Vorschau prüfen; das Entfernen kann andere HIDMaestro-Anwendungen beeinträchtigen.
+
 ## Fehlerbericht
 Bei Problemen bitte Windows-11-Build, DualSense-Modell, USB-Verbindung, App-Fehlermeldung und laufende Controller-Tools (z. B. Steam Input oder DS4Windows) notieren. Keine Seriennummern oder persönlichen Gerätekennungen veröffentlichen.
 
 ## Sicherheit
-Dieser Entwicklungsstand installiert keinen Treiber, erstellt keinen virtuellen Controller und manipuliert keine Spiele oder Anti-Cheat-Komponenten.
+Die FiveM-Integration installiert einen virtuellen HIDMaestro-Treiber nur nach ausdrücklicher Bestätigung und Windows-UAC. Sie manipuliert keine Spiele oder Anti-Cheat-Komponenten. Secure Boot und Windows-Treibersignaturprüfung bleiben aktiviert.
