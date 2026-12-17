@@ -76,7 +76,7 @@ pub fn start(
 
     let resource_dir = app.path().resource_dir().map_err(|error| error.to_string())?;
     // Tauri bundles resources with their relative directory structure on Windows.
-    // Keep the root-level fallback for older development/package layouts.
+    // Keep the root-level fallback for older development/package layouts; publish this fix.
     let helper_candidates = [
         resource_dir.join("controller-hub-xinput-helper.exe"),
         resource_dir.join("resources").join("controller-hub-xinput-helper.exe"),
