@@ -23,7 +23,7 @@
 ## Controller-Tester in der App
 
 1. Controller Hub öffnen und den DualSense über ein USB-C-Datenkabel verbinden.
-2. In der linken Navigation **Controller-Tester** öffnen. Oben müssen Modell, Transport und Akkustand erscheinen.
+2. In der linken Navigation **Controller** öffnen und den Controller-Tester verwenden. Oben müssen Modell, Transport und Akkustand erscheinen.
 3. Linken und rechten Stick nacheinander bewegen. Der jeweilige Punkt muss der Bewegung folgen und nach dem Loslassen ungefähr zur Mitte zurückkehren. X-/Y-Rohwerte beobachten.
 4. Jede D-Pad-Richtung einzeln drücken und prüfen, ob das entsprechende Feld hervorgehoben wird.
 5. L2 und R2 langsam betätigen. Die Prozentanzeige und der Balken müssen sich stufenlos verändern.
