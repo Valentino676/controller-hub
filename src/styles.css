@@ -183,7 +183,7 @@ button { font:inherit; }
 }
 
 
-/* Dedicated live controller tester */
+/* Dedicated live controller tester — first end-to-end update test build */
 .tester-page { padding-top:46px; }
 .tester-page-heading { display:flex; align-items:flex-start; justify-content:space-between; gap:24px; }
 .tester-page-heading .subpage-description { margin-bottom:18px; }
