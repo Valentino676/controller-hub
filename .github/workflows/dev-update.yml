@@ -71,6 +71,8 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         run: |
+          # Match the local PowerShell signing setup, which uses the trimmed key-file contents.
+          $env:TAURI_SIGNING_PRIVATE_KEY = $env:TAURI_SIGNING_PRIVATE_KEY.Trim()
           $probe = Join-Path $env:RUNNER_TEMP "controller-hub-signing-probe.txt"
           [System.IO.File]::WriteAllText($probe, "Controller Hub updater key-pair preflight")
           npm.cmd run tauri -- signer sign "$probe" --app-version 0.2.0
@@ -146,6 +148,8 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         run: |
+          # Match the local PowerShell signing setup, which uses the trimmed key-file contents.
+          $env:TAURI_SIGNING_PRIVATE_KEY = $env:TAURI_SIGNING_PRIVATE_KEY.Trim()
           $probe = Join-Path $env:RUNNER_TEMP "controller-hub-signing-probe.txt"
           [System.IO.File]::WriteAllText($probe, "Controller Hub updater key-pair preflight")
           npm.cmd run tauri -- signer sign "$probe"
