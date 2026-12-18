@@ -11,8 +11,6 @@
     <SelfContained>true</SelfContained>
   </PropertyGroup>
   <ItemGroup>
-    <!-- ACL APIs are provided by the supported compatibility package; 5.0.0 is its latest stable NuGet release. -->
-    <PackageReference Include="System.IO.Pipes.AccessControl" Version="5.0.0" />
     <Reference Include="HIDMaestro.Core">
       <HintPath>lib/HIDMaestro.Core.dll</HintPath>
       <Private>true</Private>
