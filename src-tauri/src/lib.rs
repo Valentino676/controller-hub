@@ -306,6 +306,7 @@ pub fn run() {
         get_runtime_status,
         get_controller_state,
         get_hid_latency_metrics,
+        reset_hid_latency_metrics,
         get_controller_snapshot,
         get_detected_controllers,
         get_controller_input,
