@@ -1,6 +1,7 @@
 // Keep updater shutdown and helper lifecycle changes in the signed development release path.
 // Installer hook updates are included in the development release workflow path filter.
 mod controller;
+mod diagnostics;
 mod games;
 
 use serde::Serialize;
@@ -16,6 +17,11 @@ struct RuntimeStatus {
     controller_backend: String,
     controller_connected: bool,
     implementation_stage: &'static str,
+}
+
+#[tauri::command]
+fn write_startup_diagnostic(component: String, message: String) {
+    diagnostics::record(&component, &message);
 }
 
 #[tauri::command]
@@ -223,9 +229,11 @@ async fn save_game_profile(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    diagnostics::record("native", "run_entered");
     let controller_service = controller::ControllerService::new()
         .expect("HID-Controller-Dienst konnte nicht initialisiert werden");
 
+    diagnostics::record("native", "controller_service_created");
     let builder = tauri::Builder::default()
         .manage(controller_service)
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -260,6 +268,7 @@ pub fn run() {
 
     #[cfg(feature = "fivem-xinput")]
     let builder = builder.invoke_handler(tauri::generate_handler![
+        write_startup_diagnostic,
         get_runtime_status,
         get_controller_state,
         get_controller_snapshot,
@@ -291,6 +300,7 @@ pub fn run() {
         save_game_profile
     ]);
 
+    diagnostics::record("native", "builder_configured_before_run");
     builder.run(tauri::generate_context!())
         .expect("error while running Controller Hub");
 }
