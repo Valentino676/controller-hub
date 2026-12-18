@@ -115,7 +115,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          persist-credentials: false
+          fetch-depth: 0
 
       - uses: actions/setup-node@v4
         with:
@@ -138,14 +138,27 @@ jobs:
           $prefix = "dev-version/$($env:BASE_VERSION)-dev."
           $numbers = @()
           git tag --list "$prefix*" | ForEach-Object {
-            if ($_ -match [regex]::Escape($prefix) + '([1-9][0-9]*)
+            if ($_ -match ([regex]::Escape($prefix) + '([1-9][0-9]*)$')) {
+              $numbers += [int]$Matches[1]
+            }
+          }
+          $next = if ($numbers.Count -eq 0) { 1 } else { (($numbers | Measure-Object -Maximum).Maximum + 1) }
+          "DEV_VERSION_SEQUENCE=$next" >> $env:GITHUB_ENV
+          Write-Host "Next development sequence: $next"
+
+      - name: Prepare and validate increasing development version
+        id: version
+        shell: pwsh
+        env:
+          BASE_VERSION: ${{ inputs.base_version || '0.2.1' }}
+        run: |
+          $version = node scripts/prepare-dev-version.mjs $env:BASE_VERSION
           if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($version)) {
             throw "Development version preparation failed."
           }
           $version = $version.Trim()
           "version=$version" >> $env:GITHUB_OUTPUT
           Write-Host "Prepared signed development version $version"
-
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x
