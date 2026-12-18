@@ -167,7 +167,7 @@ export default function App() {
     void refresh();
     // The HID worker samples the physical device continuously; this only
     // refreshes the UI from its in-memory state cache.
-    const timer = window.setInterval(() => { void refresh(); }, 100);
+    const timer = window.setInterval(() => { void refresh(); }, 250);
 
     void invoke<GameProfile[]>("get_game_profiles")
       .then((saved) => {
@@ -194,7 +194,7 @@ export default function App() {
       }
     };
     void refreshActiveGame();
-    const gameDetectionTimer = window.setInterval(() => { void refreshActiveGame(); }, 2000);
+    const gameDetectionTimer = window.setInterval(() => { void refreshActiveGame(); }, 10000);
 
     let fiveMTimer: number | undefined;
     if (FIVEM_ENABLED) {
@@ -383,6 +383,9 @@ export default function App() {
           className="window-drag-region"
           data-tauri-drag-region="true"
           role="presentation"
+          onMouseDown={(event) => {
+            if (event.button === 0) runWindowAction(() => appWindow.startDragging());
+          }}
           onDoubleClick={() => runWindowAction(() => appWindow.toggleMaximize())}
         />
         <div className="window-controls">

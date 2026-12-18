@@ -119,7 +119,7 @@ test('development update path filter covers all Tauri, frontend, helper and gene
     '"scripts/**"',
     '"tools/**"',
     '".github/actions/**"',
-    '".github/workflows/dev-update.yml"',
+    '".github/workflows/**"',
   ]) {
     assert.ok(workflow.includes(required), 'missing dev-update path filter: ' + required);
   }
@@ -135,4 +135,12 @@ test('stable updater build cannot invoke the FiveM-only shutdown command', () =>
   const release = readFileSync(resolve('.github/workflows/release.yml'), 'utf8');
   assert.match(release, /VITE_FIVEM_ENABLED:\s*"false"/);
   assert.doesNotMatch(release, /--features fivem-xinput/);
+});
+
+test('game process detection does not flash a console window and titlebar supports explicit dragging', () => {
+  const detection = readFileSync(resolve('src-tauri/src/games/detection.rs'), 'utf8');
+  assert.match(detection, /CREATE_NO_WINDOW/);
+  assert.match(detection, /creation_flags\(CREATE_NO_WINDOW\)/);
+  const app = readFileSync(resolve('src/App.tsx'), 'utf8');
+  assert.match(app, /appWindow\.startDragging\(\)/);
 });

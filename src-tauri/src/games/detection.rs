@@ -2,8 +2,17 @@ use super::profile::GameProfile;
 
 #[cfg(target_os = "windows")]
 pub fn detect_running_profile(profiles: &[GameProfile]) -> Result<Option<GameProfile>, String> {
-    let output = std::process::Command::new("tasklist")
-        .args(["/FO", "CSV", "/NH"])
+    let mut command = std::process::Command::new("tasklist");
+    command.args(["/FO", "CSV", "/NH"]);
+    // A GUI application must not flash a console window every time process
+    // detection runs. CREATE_NO_WINDOW keeps this helper process invisible.
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let output = command
         .output()
         .map_err(|error| format!("Windows-Prozessliste konnte nicht gelesen werden: {error}"))?;
     if !output.status.success() {
