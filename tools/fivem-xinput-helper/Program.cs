@@ -57,7 +57,10 @@ internal static class Program
                     ?? throw new InvalidOperationException("Das HIDMaestro-Xbox-360-Profil fehlt.");
                 using var controller = context.CreateController(profile);
                 controller.SubmitState(NeutralState(profile));
-                WritePipeLine(pipe, "READY:" + installOutcome);
+                var driverVersion = controller.DriverVersion?.ToString();
+                if (string.IsNullOrWhiteSpace(driverVersion))
+                    throw new InvalidOperationException("Die gestartete HIDMaestro-Instanz hat keine aktive Treiberversion gemeldet.");
+                WritePipeLine(pipe, "READY:Treiber vorhanden · Version " + driverVersion);
 
                 var report = new byte[ReportLength];
                 while (true)
