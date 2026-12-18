@@ -151,5 +151,10 @@ pub struct HidLatencyMetrics {
     pub jitter_us: Option<f64>,
     pub last_interval_us: Option<u64>,
     pub last_report_age_us: Option<u64>,
-    pub report_gaps_over_10ms: u64,
+    pub delayed_report_intervals: u64,
+    pub forward_count: u64,
+    pub average_forward_age_us: Option<f64>,
+    pub maximum_forward_age_us: Option<u64>,
+    pub average_pipe_write_us: Option<f64>,
+    pub maximum_pipe_write_us: Option<u64>,
 }
