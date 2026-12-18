@@ -125,6 +125,21 @@ export default function App() {
 
   useEffect(() => {
     let mounted = true;
+    const diagnostic = (component: string, message: string) => {
+      void invoke("write_startup_diagnostic", { component, message }).catch(() => {
+        // Diagnostics must never interfere with normal application startup.
+      });
+    };
+    const onWindowError = (event: ErrorEvent) => {
+      diagnostic("webview", `window_error message=${event.message} source=${event.filename} line=${event.lineno} column=${event.colno}`);
+    };
+    const onUnhandledRejection = (event: PromiseRejectionEvent) => {
+      diagnostic("webview", `unhandled_rejection reason=${String(event.reason)}`);
+    };
+    window.addEventListener("error", onWindowError);
+    window.addEventListener("unhandledrejection", onUnhandledRejection);
+    diagnostic("frontend", "app_effect_mounted");
+    diagnostic("frontend", "initial_ipc_requests_starting");
     let refreshing = false;
     let unlistenShutdownBlocked: (() => void) | undefined;
 
@@ -142,8 +157,14 @@ export default function App() {
 
     // Runtime metadata does not change while the app is running.
     void invoke<RuntimeStatus>("get_runtime_status")
-      .then((runtime) => { if (mounted) setStatus(runtime); })
-      .catch((e) => { if (mounted) setRuntimeError(String(e)); });
+      .then((runtime) => {
+        diagnostic("frontend", "get_runtime_status_resolved");
+        if (mounted) setStatus(runtime);
+      })
+      .catch((e) => {
+        diagnostic("frontend", `get_runtime_status_rejected error=${String(e)}`);
+        if (mounted) setRuntimeError(String(e));
+      });
 
     const refresh = async () => {
       // State reads are served from the central HID worker's cache. The guard
@@ -153,11 +174,13 @@ export default function App() {
 
       try {
         const state = await invoke<ControllerState>("get_controller_state");
+        diagnostic("frontend", "get_controller_state_resolved");
         if (!mounted) return;
         setDevices(state.devices);
         setInput(state.input);
         setRuntimeError(state.lastError ?? "");
       } catch (e) {
+        diagnostic("frontend", `get_controller_state_rejected error=${String(e)}`);
         if (mounted) setRuntimeError(String(e));
       } finally {
         refreshing = false;
@@ -172,11 +195,13 @@ export default function App() {
     void invoke<GameProfile[]>("get_game_profiles")
       .then((saved) => {
         if (mounted) {
+          diagnostic("frontend", "get_game_profiles_resolved");
           setProfiles(saved);
           setProfileError("");
         }
       })
       .catch((e) => {
+        diagnostic("frontend", `get_game_profiles_rejected error=${String(e)}`);
         if (mounted) setProfileError(String(e));
       });
 
@@ -212,7 +237,10 @@ export default function App() {
     }
 
     return () => {
+      diagnostic("frontend", "app_effect_cleanup");
       mounted = false;
+      window.removeEventListener("error", onWindowError);
+      window.removeEventListener("unhandledrejection", onUnhandledRejection);
       unlistenShutdownBlocked?.();
       window.clearInterval(timer);
       window.clearTimeout(gameDetectionStartup);
