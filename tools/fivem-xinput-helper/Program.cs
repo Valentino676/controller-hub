@@ -24,13 +24,20 @@ internal static class Program
                     .IsInRole(WindowsBuiltInRole.Administrator))
                 throw new UnauthorizedAccessException("Der XInput-Helfer benötigt Administratorrechte.");
 
-            // The client runs in the same interactive logon but at medium integrity while
-            // this helper is elevated. CurrentUserOnly can reject that UAC-split token.
-            // Use the default Windows pipe ACL instead; the random per-launch pipe name
-            // limits discovery, while the OS ACL restricts access to authorized accounts.
-            using var pipe = new NamedPipeServerStream(
+            // Explicitly grant only the interactive account that launched the app.
+            // The medium-integrity label permits that same account's unelevated UI
+            // process to connect to this elevated server; no broad Users/Everyone ACE
+            // is added. The per-launch pipe name is independently randomized.
+            var userSid = WindowsIdentity.GetCurrent().User
+                ?? throw new UnauthorizedAccessException("Die Benutzer-SID konnte nicht ermittelt werden.");
+            var pipeSecurity = new PipeSecurity();
+            pipeSecurity.SetAccessRule(new PipeAccessRule(
+                userSid, PipeAccessRights.ReadWrite, AccessControlType.Allow));
+            pipeSecurity.SetSecurityDescriptorSddlForm(
+                "S:(ML;;NW;;;ME)", AccessControlSections.SystemAcl);
+            using var pipe = NamedPipeServerStreamAcl.Create(
                 args[1], PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
-                PipeOptions.None, 4096, 4096);
+                PipeOptions.None, 4096, 4096, pipeSecurity);
             // Do not leave an elevated orphan process behind if the parent app
             // fails before connecting. The parent uses the same startup window.
             using (var connectTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(30)))
