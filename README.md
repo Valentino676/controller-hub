@@ -21,7 +21,8 @@ Controller Hub is a Windows desktop application focused on USB-first DualSense s
 | Rumble and adaptive-trigger commands | Experimental; physical behavior not yet fully verified |
 | FiveM XInput compatibility | Experimental; requires real FiveM testing |
 | Bluetooth FiveM support | Not implemented |
-| Automatic game detection and profile switching | Not implemented |
+| Profile editing and persistence | Implemented; end-to-end profile application still under validation |
+| Automatic game detection and active profile selection | Implemented for configured Windows process names; hardware/input effects require validation |
 
 > **Important:** A successful automated build confirms that the code compiles and the configured tests pass. It does not prove that every controller, driver, or FiveM setup works correctly on a physical Windows PC.
 
@@ -30,6 +31,8 @@ Controller Hub is a Windows desktop application focused on USB-first DualSense s
 - **DualSense-focused design** — built around the PlayStation controller experience.
 - **USB-first device support** — detection and input handling for DualSense and DualSense Edge.
 - **Controller state** — input and battery information exposed by the connected device.
+- **Editable game profiles** — process names, input strategy, deadzones and axis inversion can be saved.
+- **Automatic process detection** — the matching saved profile is selected and highlighted while a configured game process is running.
 - **Experimental output support** — rumble and adaptive-trigger commands remain under hardware validation.
 - **Optional FiveM compatibility path** — a separate development-only XInput bridge for testing with FiveM.
 - **Separate update channels** — development builds and public builds use different application identities and update feeds.
@@ -92,7 +95,7 @@ The standard development command does not by itself enable the separately gated 
 
 Controller Hub does not disable Secure Boot or Windows driver-signature enforcement.
 
-The experimental FiveM integration may require an elevated, system-wide driver installation. It must only proceed after the user has been informed and has explicitly approved the operation. Do not interrupt or forcibly terminate the helper while a FiveM session may be active. If the helper's state is uncertain, updates and shutdown actions must be blocked rather than forced.
+The experimental FiveM integration may require an elevated, system-wide driver installation. Driver checking and installation are an explicit action in Controller Hub > Updates; starting the FiveM bridge checks the installed driver and reports its active version without initiating a separate driver deployment. It must only proceed after the user has been informed and has explicitly approved the operation. Do not interrupt or forcibly terminate the helper while a FiveM session may be active. If the helper's state is uncertain, updates and shutdown actions must be blocked rather than forced.
 
 The bundled development helper is not Authenticode-signed and is not a production-ready driver distribution mechanism.
 
