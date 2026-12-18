@@ -27,6 +27,8 @@ runs:
         New-Item -ItemType Directory -Force -Path 'tools/fivem-xinput-helper/lib' | Out-Null
         Copy-Item $sdk.FullName 'tools/fivem-xinput-helper/lib/HIDMaestro.Core.dll' -Force
 
+        New-Item -ItemType Directory -Force -Path 'src-tauri/resources' | Out-Null
+
         $license = Get-ChildItem -Path $extract -Filter 'LICENSE' -Recurse | Select-Object -First 1
         $notices = Get-ChildItem -Path $extract -Filter 'THIRD-PARTY-NOTICES.txt' -Recurse | Select-Object -First 1
         if (-not $license -or -not $notices) {
