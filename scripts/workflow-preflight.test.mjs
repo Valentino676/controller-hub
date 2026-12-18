@@ -108,3 +108,19 @@ test('accepts stable tag only when every manifest and lockfile agrees', () => {
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test('development update path filter covers all Tauri, frontend, helper and generator inputs', () => {
+  const workflow = readFileSync(resolve('.github/workflows/dev-update.yml'), 'utf8');
+  for (const required of [
+    '"src/**"',
+    '"src-tauri/**"',
+    '"package.json"',
+    '"package-lock.json"',
+    '"scripts/**"',
+    '"tools/**"',
+    '".github/actions/**"',
+    '".github/workflows/dev-update.yml"',
+  ]) {
+    assert.ok(workflow.includes(required), 'missing dev-update path filter: ' + required);
+  }
+});
