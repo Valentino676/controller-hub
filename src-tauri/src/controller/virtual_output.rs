@@ -14,6 +14,7 @@ pub struct VirtualOutputState {
 struct Session {
     stop: Arc<AtomicBool>,
     worker: JoinHandle<()>,
+    helper_pid: u32,
 }
 
 impl VirtualOutputState {
@@ -25,7 +26,7 @@ impl VirtualOutputState {
             .is_some_and(|session| !session.worker.is_finished())
     }
 
-    pub fn stop(&self) {
+    pub fn stop(&self) -> Result<(), String> {
         let session = self
             .session
             .lock()
@@ -34,8 +35,26 @@ impl VirtualOutputState {
 
         if let Some(session) = session {
             session.stop.store(true, Ordering::SeqCst);
-            let _ = session.worker.join();
+            session.worker.join()
+                .map_err(|_| "Der XInput-Datenstream konnte nicht sauber beendet werden.".to_string())?;
+
+            #[cfg(target_os = "windows")]
+            {
+                use std::process::Command;
+                let script = format!(
+                    "Wait-Process -Id {} -Timeout 12 -ErrorAction SilentlyContinue; if (Get-Process -Id {} -ErrorAction SilentlyContinue) {{ exit 1 }} else {{ exit 0 }}",
+                    session.helper_pid, session.helper_pid
+                );
+                let result = Command::new("powershell.exe")
+                    .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+                    .output()
+                    .map_err(|error| format!("Helper-Prozessstatus konnte nicht geprüft werden: {error}"))?;
+                if !result.status.success() {
+                    return Err("Der XInput-Helfer hat sein Prozessende nicht bestätigt. Das Update bleibt vorsichtshalber gesperrt.".into());
+                }
+            }
         }
+        Ok(())
     }
 }
 
@@ -122,7 +141,7 @@ pub fn start(
     let pipe_name = format!("controllerhub-xinput-{}-{nonce}", std::process::id());
     let escaped_helper = helper.to_string_lossy().replace('\'', "''");
     let script = format!(
-        "Start-Process -FilePath '{escaped_helper}' -ArgumentList @('--pipe','{pipe_name}') -WindowStyle Hidden -Verb RunAs"
+        "$process = Start-Process -FilePath '{escaped_helper}' -ArgumentList @('--pipe','{pipe_name}') -WindowStyle Hidden -Verb RunAs -PassThru; $process.Id"
     );
 
     let launch = Command::new("powershell.exe")
@@ -137,6 +156,8 @@ pub fn start(
             format!("Der Helfer konnte nicht gestartet werden: {detail}")
         });
     }
+    let helper_pid: u32 = String::from_utf8_lossy(&launch.stdout).trim().parse()
+        .map_err(|_| "Die Prozess-ID des erhöhten XInput-Helfers konnte nicht ermittelt werden.".to_string())?;
 
     let pipe_path = format!(r"\\.\pipe\{pipe_name}");
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -193,7 +214,7 @@ pub fn start(
                 .session
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            *current = Some(Session { stop, worker });
+            *current = Some(Session { stop, worker, helper_pid });
             Ok(format!("XInput-Bridge gestartet. HIDMaestro-Treiberstatus: {driver_outcome}. Bitte den virtuellen Controller in Windows und anschließend in FiveM prüfen."))
         }
         Ok(Err(error)) => {
@@ -280,7 +301,7 @@ pub fn uninstall(
     use std::process::Command;
     use tauri::Manager;
 
-    state.stop();
+    state.stop()?;
 
     let resource_dir = app.path().resource_dir().map_err(|error| error.to_string())?;
     let uninstaller_candidates = [
