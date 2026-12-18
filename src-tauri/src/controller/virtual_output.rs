@@ -145,7 +145,7 @@ pub fn start(
     let pipe_name = format!("controllerhub-xinput-{}-{nonce}", std::process::id());
     let escaped_helper = helper.to_string_lossy().replace('\'', "''");
     let script = format!(
-        "Start-Process -FilePath '{escaped_helper}' -ArgumentList @('--pipe','{pipe_name}') -WindowStyle Hidden -Verb RunAs"
+        "$p = Start-Process -FilePath '{escaped_helper}' -ArgumentList @('--pipe','{pipe_name}') -WindowStyle Hidden -Verb RunAs -PassThru; $p.Id"
     );
 
     let launch = Command::new("powershell.exe")
@@ -160,6 +160,8 @@ pub fn start(
             format!("Der Helfer konnte nicht gestartet werden: {detail}")
         });
     }
+    let launched_pid: u32 = String::from_utf8_lossy(&launch.stdout).trim().parse()
+        .map_err(|_| "Windows hat keine verlässliche Prozess-ID für den erhöhten Helper zurückgegeben. Start wird aus Sicherheitsgründen abgebrochen.".to_string())?;
     let pipe_path = format!(r"\\.\pipe\{pipe_name}");
     let deadline = Instant::now() + Duration::from_secs(30);
     let mut pipe: Option<File> = None;
@@ -176,17 +178,33 @@ pub fn start(
             }
         }
     }
-    let mut pipe = pipe.ok_or_else(|| {
-        format!("Keine Verbindung zum erhöhten XInput-Helfer. {last_error}")
-    })?;
+    let mut pipe = match pipe {
+        Some(pipe) => pipe,
+        None => {
+            let _ = wait_for_helper_exit(launched_pid, 12);
+            return Err(format!("Keine Verbindung zum erhöhten XInput-Helfer. {last_error}"));
+        }
+    };
 
-    let hello = read_pipe_line(&mut pipe)
-        .map_err(|error| format!("Keine Prozessbestätigung vom XInput-Helfer: {error}"))?;
+    let hello = match read_pipe_line(&mut pipe) {
+        Ok(hello) => hello,
+        Err(error) => {
+            drop(pipe);
+            let _ = wait_for_helper_exit(launched_pid, 12);
+            return Err(format!("Keine Prozessbestätigung vom XInput-Helfer: {error}"));
+        }
+    };
     let helper_pid: u32 = hello
         .strip_prefix("HELLO:")
         .and_then(|value| value.parse().ok())
         .filter(|pid| *pid > 0)
         .ok_or_else(|| format!("Ungültige Prozessbestätigung vom XInput-Helfer: {hello}"))?;
+
+    if helper_pid != launched_pid {
+        drop(pipe);
+        let _ = wait_for_helper_exit(launched_pid, 12);
+        return Err("Die Prozess-ID des Helper-Pipes stimmt nicht mit dem gestarteten Prozess überein. Verbindung wurde verworfen.".into());
+    }
 
     let response = match read_pipe_line(&mut pipe) {
         Ok(response) => response,
@@ -231,7 +249,9 @@ pub fn start(
         Err(error) => {
             stop.store(true, Ordering::SeqCst);
             let _ = worker.join();
-            Err(format!("DualSense-Eingabedaten konnten nicht an XInput übertragen werden: {error}"))
+            let shutdown = wait_for_helper_exit(helper_pid, 12);
+            let detail = shutdown.err().map(|e| format!(" Helper-Ende nicht bestätigt: {e}")).unwrap_or_default();
+            Err(format!("DualSense-Eingabedaten konnten nicht an XInput übertragen werden: {error}.{detail}"))
         }
     }
 }
