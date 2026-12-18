@@ -299,6 +299,7 @@ pub fn run() {
         write_startup_diagnostic,
         get_runtime_status,
         get_controller_state,
+        get_hid_latency_metrics,
         get_controller_snapshot,
         get_detected_controllers,
         get_controller_input,
