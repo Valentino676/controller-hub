@@ -62,7 +62,7 @@ jobs:
 
       - name: Build development FiveM test installer
         if: github.ref_name == 'dev' || github.base_ref == 'dev'
-        run: npm run tauri build -- --config src-tauri/tauri.fivem-test.conf.json --bundles nsis
+        run: npm run tauri build -- --config src-tauri/tauri.fivem-test.conf.json --features fivem-xinput --bundles nsis
 
       - name: Upload stable Windows installer
         if: github.ref_name == 'main' || github.base_ref == 'main'
