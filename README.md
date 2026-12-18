@@ -1,6 +1,6 @@
 # Controller Hub
 
-Windows 11 DualSense Controller Hub — USB-first development build (v0.1.2).
+Windows 11 DualSense Controller Hub — experimental USB-first development channel.
 
 **Status:** Experimental. The USB DualSense path and FiveM XInput bridge require physical Windows hardware and in-game validation; automated CI alone does not establish compatibility.
 
@@ -24,6 +24,7 @@ Windows 11 DualSense Controller Hub — USB-first development build (v0.1.2).
 Controller Hub has separate signed development and stable update feeds. The signed development updater uses a key-pair preflight before publishing to the `dev` prerelease. The FiveM build workflow verifies the pinned HIDMaestro archive, builds and self-tests the helper, then packages it with the app. A successful CI build still requires physical USB and in-game FiveM testing. Stable releases remain separate. See `docs/SECURE-UPDATES.md`.
 
 ## Development
+
 Requires Node.js, Rust stable with the MSVC toolchain, .NET 10 SDK for the FiveM helper, and the Tauri 2 Windows prerequisites.
 
 ```powershell
@@ -34,4 +35,5 @@ npm run tauri dev
 Builds are intended for Windows x64. See `docs/` for milestone, driver safety, and test plans.
 
 ## Safety
+
 Controller Hub will not disable Secure Boot or Windows driver-signature enforcement. FiveM mode asks for explicit consent and Windows UAC before its development helper installs the HIDMaestro driver. This is a machine-wide trust change; read `docs/DRIVER-STRATEGY.md` before enabling it. Secure Boot and Windows driver-signature enforcement remain enabled.
