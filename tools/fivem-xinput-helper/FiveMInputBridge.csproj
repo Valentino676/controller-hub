@@ -11,6 +11,7 @@
     <SelfContained>true</SelfContained>
   </PropertyGroup>
   <ItemGroup>
+    <!-- ACL APIs are consumed by the .NET 10 Windows target; 6.0.0 is the latest stable NuGet package available. -->
     <PackageReference Include="System.IO.Pipes.AccessControl" Version="6.0.0" />
     <Reference Include="HIDMaestro.Core">
       <HintPath>lib/HIDMaestro.Core.dll</HintPath>
