@@ -42,6 +42,7 @@ type GameProfile = {
 };
 
 const UPDATER_ENABLED = import.meta.env.VITE_UPDATER_ENABLED === "true";
+const FIVEM_ENABLED = import.meta.env.VITE_FIVEM_ENABLED === "true";
 
 const nav = [
   { id: "overview", label: "Übersicht", Icon: Home },
@@ -175,6 +176,7 @@ export default function App() {
         if (mounted) setProfileError(String(e));
       });
 
+    if (FIVEM_ENABLED) {
     const refreshFiveMStatus = async () => {
       try {
         const running = await invoke<boolean>("get_fivem_xinput_status");
@@ -183,12 +185,13 @@ export default function App() {
     };
     void refreshFiveMStatus();
     const fiveMTimer = window.setInterval(() => { void refreshFiveMStatus(); }, 750);
+    }
 
     return () => {
       mounted = false;
       unlistenShutdownBlocked?.();
       window.clearInterval(timer);
-      window.clearInterval(fiveMTimer);
+      if (FIVEM_ENABLED) window.clearInterval(fiveMTimer);
     };
   }, []);
 
@@ -220,7 +223,7 @@ export default function App() {
 
   const stopFiveM = async () => {
     try {
-      await invoke("stop_fivem_xinput");
+      if (FIVEM_ENABLED) await invoke("stop_fivem_xinput");
       setFivemRunning(false);
       setFivemMessage("FiveM-XInput wurde gestoppt.");
     } catch (e) {
@@ -271,7 +274,7 @@ export default function App() {
     // Never interrupt a running FiveM session just because an update is available.
     // The user must explicitly stop the bridge first; NSIS independently blocks
     // installation if the elevated helper process is still present.
-    if (fivemRunning) {
+    if (FIVEM_ENABLED && fivemRunning) {
       setUpdateState("error");
       setUpdateMessage("Update blockiert: Beende zuerst FiveM und stoppe den FiveM-Modus. Eine aktive Sitzung wird nicht unterbrochen.");
       return;
@@ -357,7 +360,7 @@ export default function App() {
             className="window-close"
             onClick={async (event) => {
               event.stopPropagation();
-              if (fivemRunning) {
+              if (FIVEM_ENABLED && fivemRunning) {
                 const accepted = window.confirm("Der FiveM-XInput-Modus ist noch aktiv. Vor dem Schließen wird versucht, ihn sauber zu stoppen. Fortfahren?");
                 if (!accepted) return;
                 try {
@@ -504,7 +507,7 @@ export default function App() {
           <div className="console-page">
             <div className="console-page-heading"><div className="console-eyebrow">CONTROLLER HUB / PROFILE</div><h1>Profile</h1><p>Deine gespeicherten Controller-Konfigurationen.</p></div>
             {profileError && <p className="profile-error">{profileError}</p>}
-            <section className="tester-card tester-output-card profile-fivem-card">
+            {FIVEM_ENABLED && <section className="tester-card tester-output-card profile-fivem-card">
               <div className="tester-card-heading">
                 <div><div className="console-eyebrow">KOMPATIBILITÄTSPROFIL</div><h2>FiveM · XInput</h2></div>
                 <span className={"tester-output-tag " + (fivemRunning ? "channel-state" : "")}>{fivemRunning ? "AKTIV" : "GESTOPPT"}</span>
@@ -518,7 +521,7 @@ export default function App() {
                 <button className="test-action" onClick={() => void removeFiveMDriver()}>Treiber entfernen …</button>
               </div>
               {fivemMessage && <p className="output-feedback">{fivemMessage}</p>}
-            </section>
+            </section>}
             <div className="profile-list">
               {profiles.map((profile) => (
                 <article className="profile-row" key={profile.id}>
