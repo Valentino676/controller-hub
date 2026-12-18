@@ -129,6 +129,14 @@ async fn start_fivem_xinput(
 
 #[cfg(feature = "fivem-xinput")]
 #[tauri::command]
+async fn install_fivem_driver(app: tauri::AppHandle) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || controller::virtual_output::install_driver(app))
+        .await
+        .map_err(|error| format!("Treiberinstallation konnte nicht ausgeführt werden: {error}"))?
+}
+
+#[cfg(feature = "fivem-xinput")]
+#[tauri::command]
 fn stop_fivem_xinput(output: State<'_, VirtualOutputState>) -> Result<(), String> {
     output.stop()
 }
@@ -248,6 +256,7 @@ pub fn run() {
         apply_trigger_preset,
         test_controller_rumble,
         start_fivem_xinput,
+        install_fivem_driver,
         stop_fivem_xinput,
         remove_fivem_driver,
         get_fivem_xinput_status,
