@@ -109,6 +109,7 @@ export default function App() {
   const [devices, setDevices] = useState<Device[]>([]);
   const [input, setInput] = useState<ControllerInput | null>(null);
   const [profiles, setProfiles] = useState<GameProfile[]>([]);
+  const [editingProfile, setEditingProfile] = useState<GameProfile | null>(null);
   const [runtimeError, setRuntimeError] = useState("");
   const [hardwareMessage, setHardwareMessage] = useState("");
   const [fivemRunning, setFivemRunning] = useState(false);
@@ -204,6 +205,20 @@ export default function App() {
       setHardwareMessage("Befehl gesendet. Hardware-Verhalten muss noch am Controller geprüft werden.");
     } catch (e) {
       setHardwareMessage(String(e));
+    }
+  };
+
+  const saveProfile = async () => {
+    if (!editingProfile) return;
+    try {
+      await invoke("save_game_profile", { profile: editingProfile });
+      setProfiles((current) => current.map((profile) =>
+        profile.id === editingProfile.id ? editingProfile : profile
+      ));
+      setEditingProfile(null);
+      setProfileError("");
+    } catch (error) {
+      setProfileError("Profil konnte nicht gespeichert werden: " + String(error));
     }
   };
 
@@ -540,13 +555,47 @@ export default function App() {
               </div>
               {fivemMessage && <p className="output-feedback">{fivemMessage}</p>}
             </section>}
+            {editingProfile && (
+              <section className="profile-editor">
+                <div className="tester-card-heading">
+                  <div><div className="console-eyebrow">PROFILEINSTELLUNGEN</div><h2>{editingProfile.displayName}</h2></div>
+                  <button className="profile-cancel-button" onClick={() => setEditingProfile(null)}>Abbrechen</button>
+                </div>
+                <label className="profile-field">Profilname
+                  <input value={editingProfile.displayName} onChange={(event) => setEditingProfile({ ...editingProfile, displayName: event.target.value })} />
+                </label>
+                <label className="profile-field">Spielprozesse (.exe, durch Komma getrennt)
+                  <input value={editingProfile.executableNames.join(", ")} onChange={(event) => setEditingProfile({ ...editingProfile, executableNames: event.target.value.split(",").map((name) => name.trim()).filter(Boolean) })} />
+                </label>
+                <label className="profile-field">Bevorzugte Eingabestrategie
+                  <select value={editingProfile.preferredStrategy} onChange={(event) => setEditingProfile({ ...editingProfile, preferredStrategy: event.target.value })}>
+                    <option value="native_first">Native Unterstützung bevorzugen</option>
+                    <option value="compatibility">Kompatibilitätsmodus bevorzugen</option>
+                  </select>
+                </label>
+                <div className="profile-editor-grid">
+                  <label className="profile-field">Linke Deadzone
+                    <input type="number" min="0" max="0.95" step="0.01" value={editingProfile.deadzoneLeft} onChange={(event) => setEditingProfile({ ...editingProfile, deadzoneLeft: Number(event.target.value) })} />
+                  </label>
+                  <label className="profile-field">Rechte Deadzone
+                    <input type="number" min="0" max="0.95" step="0.01" value={editingProfile.deadzoneRight} onChange={(event) => setEditingProfile({ ...editingProfile, deadzoneRight: Number(event.target.value) })} />
+                  </label>
+                </div>
+                <div className="profile-toggle-row">
+                  <label><input type="checkbox" checked={editingProfile.invertX} onChange={(event) => setEditingProfile({ ...editingProfile, invertX: event.target.checked })} /> X-Achse invertieren</label>
+                  <label><input type="checkbox" checked={editingProfile.invertY} onChange={(event) => setEditingProfile({ ...editingProfile, invertY: event.target.checked })} /> Y-Achse invertieren</label>
+                </div>
+                <button className="console-primary-button" onClick={() => void saveProfile()}>Profil speichern</button>
+              </section>
+            )}
             <div className="profile-list">
               {profiles.map((profile) => (
                 <article className="profile-row" key={profile.id}>
                   <div className="profile-avatar"><Gamepad2 size={22} /></div>
                   <div className="profile-main"><strong>{profile.displayName}</strong><span>{profile.executableNames.join(" · ")}</span></div>
                   <div className="profile-meta"><span>DEADZONE</span><strong>{Math.round(profile.deadzoneLeft * 100)}%</strong></div>
-                  <span className="profile-native">NATIVE FIRST</span>
+                  <span className="profile-native">{profile.preferredStrategy === "native_first" ? "NATIVE FIRST" : "KOMPATIBILITÄT"}</span>
+                  <button className="profile-edit-button" onClick={() => setEditingProfile({ ...profile, executableNames: [...profile.executableNames] })}>Bearbeiten</button>
                 </article>
               ))}
             </div>
