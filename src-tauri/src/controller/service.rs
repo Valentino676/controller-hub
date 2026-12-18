@@ -15,6 +15,7 @@ use std::time::Instant;
 pub struct ControllerService {
     worker: Arc<WorkerHandle>,
     latest_report: Arc<Mutex<Option<([u8; 64], std::time::Instant)>>>,
+    state_cache: Arc<Mutex<ControllerState>>,
 }
 
 struct WorkerHandle {
@@ -23,7 +24,6 @@ struct WorkerHandle {
 }
 
 enum WorkerCommand {
-    GetState(mpsc::SyncSender<ControllerState>),
     ApplyTriggerPreset {
         name: String,
         reply: mpsc::SyncSender<Result<(), String>>,
@@ -38,13 +38,16 @@ impl ControllerService {
         let latest_report: Arc<Mutex<Option<([u8; 64], std::time::Instant)>>> =
             Arc::new(Mutex::new(None));
         let worker_report = Arc::clone(&latest_report);
+        let state_cache = Arc::new(Mutex::new(ControllerState { devices: Vec::new(), input: None, last_error: None }));
+        let worker_state_cache = Arc::clone(&state_cache);
         let join = thread::Builder::new()
             .name("controller-hub-hid".into())
-            .spawn(move || worker_loop(receiver, worker_report))
+            .spawn(move || worker_loop(receiver, worker_report, worker_state_cache))
             .map_err(|error| format!("HID-Controller-Dienst konnte nicht gestartet werden: {error}"))?;
 
         Ok(Self {
             latest_report,
+            state_cache,
             worker: Arc::new(WorkerHandle {
                 sender,
                 join: Mutex::new(Some(join)),
@@ -63,14 +66,9 @@ impl ControllerService {
     }
 
     pub fn state(&self) -> Result<ControllerState, String> {
-        let (reply, response) = mpsc::sync_channel(1);
-        self.worker
-            .sender
-            .send(WorkerCommand::GetState(reply))
-            .map_err(|error| format!("HID-Controller-Dienst ist nicht erreichbar: {error}"))?;
-        response
-            .recv_timeout(Duration::from_secs(2))
-            .map_err(|error| format!("Zeitüberschreitung beim Abrufen des Controller-Status: {error}"))
+        // UI polling reads an immutable snapshot. It never waits behind HID discovery,
+        // device I/O or output-report operations on the worker thread.
+        Ok(self.state_cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone())
     }
 
     pub fn snapshot(&self) -> Result<ControllerSnapshot, String> {
@@ -115,14 +113,12 @@ impl Drop for WorkerHandle {
 fn worker_loop(
     receiver: mpsc::Receiver<WorkerCommand>,
     latest_report: Arc<Mutex<Option<([u8; 64], std::time::Instant)>>>,
+    state_cache: Arc<Mutex<ControllerState>>,
 ) {
     let mut runtime = HidRuntime::new(latest_report);
 
     loop {
         match receiver.recv_timeout(Duration::from_millis(3)) {
-            Ok(WorkerCommand::GetState(reply)) => {
-                let _ = reply.send(runtime.state());
-            }
             Ok(WorkerCommand::ApplyTriggerPreset { name, reply }) => {
                 let result = runtime.apply_trigger_preset(&name);
                 let _ = reply.send(result);
@@ -138,6 +134,7 @@ fn worker_loop(
 
         // All discovery, input reads and output writes happen on this one thread.
         runtime.tick();
+        *state_cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = runtime.state();
     }
 }
 
