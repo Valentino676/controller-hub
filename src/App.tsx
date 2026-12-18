@@ -191,7 +191,18 @@ export default function App() {
             if (tracker.intervals.length > 6000) tracker.intervals.shift();
           }
           tracker.lastAt = now;
-          const fingerprint = state.input ? JSON.stringify(state.input) : "disconnected";
+          // Count only actual controls. reportAgeMs and battery metadata can change
+          // between polls without the user touching the controller.
+          const currentInput = state.input;
+          const fingerprint = currentInput ? JSON.stringify([
+            currentInput.leftStickX, currentInput.leftStickY,
+            currentInput.rightStickX, currentInput.rightStickY,
+            currentInput.leftTrigger, currentInput.rightTrigger, currentInput.dpad,
+            currentInput.cross, currentInput.circle, currentInput.square, currentInput.triangle,
+            currentInput.l1, currentInput.r1, currentInput.l2Pressed, currentInput.r2Pressed,
+            currentInput.create, currentInput.options, currentInput.l3, currentInput.r3,
+            currentInput.ps, currentInput.touchpadClick, currentInput.mute,
+          ]) : "disconnected";
           if (tracker.lastInput && fingerprint !== tracker.lastInput) tracker.changes += 1;
           tracker.lastInput = fingerprint;
           const sorted = [...tracker.intervals].sort((a, b) => a - b);
