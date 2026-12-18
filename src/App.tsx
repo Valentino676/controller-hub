@@ -174,7 +174,6 @@ export default function App() {
 
       try {
         const state = await invoke<ControllerState>("get_controller_state");
-        diagnostic("frontend", "get_controller_state_resolved");
         if (!mounted) return;
         setDevices(state.devices);
         setInput(state.input);
@@ -188,9 +187,10 @@ export default function App() {
     };
 
     void refresh();
-    // The HID worker samples the physical device continuously; this only
-    // refreshes the UI from its in-memory state cache.
-    const timer = window.setInterval(() => { void refresh(); }, 1000);
+    // The HID worker samples continuously; refresh the cached state at 60 Hz so
+    // button, trigger and stick feedback feels immediate in the controller tester.
+    // The in-flight guard prevents overlapping Tauri IPC requests under load.
+    const timer = window.setInterval(() => { void refresh(); }, 16);
 
     void invoke<GameProfile[]>("get_game_profiles")
       .then((saved) => {
