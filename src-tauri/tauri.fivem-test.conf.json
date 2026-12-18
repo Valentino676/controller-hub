@@ -7,7 +7,12 @@
       "resources/HIDMAESTRO-LICENSE.txt",
       "resources/HIDMAESTRO-THIRD-PARTY-NOTICES.txt",
       "resources/HIDMaestroUninstall.exe"
-    ]
+    ],
+    "windows": {
+      "nsis": {
+        "installerHooks": "./windows/installer-hooks.nsh"
+      }
+    }
   },
   "plugins": {
     "updater": {
