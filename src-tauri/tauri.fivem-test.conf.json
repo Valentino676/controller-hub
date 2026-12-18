@@ -8,5 +8,7 @@
       "resources/HIDMAESTRO-THIRD-PARTY-NOTICES.txt",
       "resources/HIDMaestroUninstall.exe"
     ]
-  }
+  },
+  "productName": "Controller Hub Dev",
+  "identifier": "com.controllerhub.desktop.dev"
 }
