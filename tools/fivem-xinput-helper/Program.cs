@@ -1,4 +1,5 @@
 using System.IO.Pipes;
+using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
 using HIDMaestro;
@@ -24,10 +25,6 @@ internal static class Program
                     .IsInRole(WindowsBuiltInRole.Administrator))
                 throw new UnauthorizedAccessException("Der XInput-Helfer benötigt Administratorrechte.");
 
-            // Explicitly grant only the interactive account that launched the app.
-            // The medium-integrity label permits that same account's unelevated UI
-            // process to connect to this elevated server; no broad Users/Everyone ACE
-            // is added. The per-launch pipe name is independently randomized.
             var userSid = WindowsIdentity.GetCurrent().User
                 ?? throw new UnauthorizedAccessException("Die Benutzer-SID konnte nicht ermittelt werden.");
             var pipeSecurity = new PipeSecurity();
@@ -38,13 +35,9 @@ internal static class Program
             using var pipe = NamedPipeServerStreamAcl.Create(
                 args[1], PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
                 PipeOptions.None, 4096, 4096, pipeSecurity);
-            // Do not leave an elevated orphan process behind if the parent app
-            // fails before connecting. The parent uses the same startup window.
             using (var connectTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(30)))
                 pipe.WaitForConnectionAsync(connectTimeout.Token).GetAwaiter().GetResult();
 
-            // Send our real PID over the authenticated per-launch pipe. The unelevated
-            // parent must not depend on PowerShell returning an elevated Process object.
             WritePipeLine(pipe, "HELLO:" + Environment.ProcessId);
 
             try
@@ -74,7 +67,7 @@ internal static class Program
             catch (Exception ex)
             {
                 try { WritePipeLine(pipe, "ERROR:" + ex.GetType().Name + ": " + ex.Message); }
-                catch { /* Parent may have closed the pipe. */ }
+                catch { }
                 return 1;
             }
             return 0;
@@ -103,8 +96,6 @@ internal static class Program
     internal static HMGamepadState? MapDualSenseReport(byte[] report, HMProfile profile)
     {
         if (report.Length != ReportLength || report[0] != 0x01) return null;
-        // USB report byte 0 is the report ID. Button data begins at byte 8
-        // in the complete 64-byte report (payload offset 7).
         var face = report[8];
         var shoulder = report[9];
         var special = report[10];
