@@ -118,6 +118,8 @@ export default function App() {
   const [updateState, setUpdateState] = useState<"idle" | "disabled" | "checking" | "current" | "available" | "installing" | "restarting" | "error">("idle");
   const [updateMessage, setUpdateMessage] = useState("");
   const [updateProgress, setUpdateProgress] = useState(0);
+  const [driverBusy, setDriverBusy] = useState(false);
+  const [driverMessage, setDriverMessage] = useState("");
 
   useEffect(() => {
     let mounted = true;
@@ -244,6 +246,19 @@ export default function App() {
     } catch (e) {
       setFivemMessage(String(e));
     }
+  };
+
+  const installDriver = async () => {
+    const accepted = window.confirm("HIDMaestro-Treiber jetzt installieren? Dafür wird Windows-Administratorzugriff benötigt. Der Treiber wird systemweit installiert. Secure Boot und die Windows-Treibersignaturprüfung bleiben aktiviert. Fortfahren?");
+    if (!accepted) return;
+    setDriverBusy(true);
+    setDriverMessage("Treiberinstallation wird gestartet. Bitte die Windows-UAC-Abfrage bestätigen …");
+    try {
+      const result = await invoke<string>("install_fivem_driver");
+      setDriverMessage(result);
+    } catch (e) {
+      setDriverMessage("Treiberinstallation fehlgeschlagen: " + String(e));
+    } finally { setDriverBusy(false); }
   };
 
   const checkForUpdates = async () => {
@@ -561,6 +576,17 @@ export default function App() {
               </button>
               {updateState === "available" && <button className="console-install-button" onClick={() => void installAvailableUpdate()}>Jetzt installieren</button>}
             </section>
+            {FIVEM_ENABLED && <section className="update-console-card driver-console-card">
+              <div className="update-console-icon"><ShieldCheck size={30}/></div>
+              <div className="update-console-copy">
+                <div className="console-eyebrow">VIRTUAL-CONTROLLER-TREIBER</div>
+                <h2>HIDMaestro</h2>
+                <p>{driverMessage || "Installiert den benötigten Treiber unabhängig vom Start des FiveM-Modus. Bei späteren App-Updates wird die gebündelte Treiberversion geprüft."}</p>
+              </div>
+              <button className="console-primary-button" onClick={() => void installDriver()} disabled={driverBusy || fivemRunning}>
+                <ShieldCheck size={17}/>{driverBusy ? "Installiere …" : "Treiber installieren"}
+              </button>
+            </section>}
             <section className="update-channel-card"><div><strong>Development Channel</strong><span>Signierte Entwicklungsversionen und neue Funktionen vor dem öffentlichen Release.</span></div><span className="channel-state">AKTIV</span></section>
           </div>
         ) : (
