@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { check } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { listen } from "@tauri-apps/api/event";
 import {
   Activity, Battery, ChevronRight, Download, Gamepad2, Home, Layers3,
   RefreshCw, Settings, ShieldCheck, SlidersHorizontal, Usb, Zap, Minus, Square, X
@@ -120,6 +121,19 @@ export default function App() {
   useEffect(() => {
     let mounted = true;
     let refreshing = false;
+    let unlistenShutdownBlocked: (() => void) | undefined;
+
+    void listen<string>("helper-shutdown-blocked", (event) => {
+      if (mounted) {
+        setFivemMessage(event.payload);
+        setRuntimeError(event.payload);
+      }
+    }).then((unlisten) => {
+      unlistenShutdownBlocked = unlisten;
+      if (!mounted) unlisten();
+    }).catch((error) => {
+      if (mounted) setRuntimeError("Fenster-Schließschutz konnte nicht initialisiert werden: " + String(error));
+    });
 
     // Runtime metadata does not change while the app is running.
     void invoke<RuntimeStatus>("get_runtime_status")
@@ -170,7 +184,12 @@ export default function App() {
     void refreshFiveMStatus();
     const fiveMTimer = window.setInterval(() => { void refreshFiveMStatus(); }, 750);
 
-    return () => { mounted = false; window.clearInterval(timer); window.clearInterval(fiveMTimer); };
+    return () => {
+      mounted = false;
+      unlistenShutdownBlocked?.();
+      window.clearInterval(timer);
+      window.clearInterval(fiveMTimer);
+    };
   }, []);
 
   const runHardwareTest = async (command: string, args?: Record<string, unknown>) => {
