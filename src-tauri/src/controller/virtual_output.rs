@@ -24,8 +24,9 @@ impl VirtualOutputState {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .as_ref()
             .is_some_and(|session| session.worker.as_ref().is_some_and(|worker| !worker.is_finished()));
-        // Unknown process status is treated as running: callers must fail closed.
-        owned_session_running || helper_process_exists().unwrap_or(true)
+        // UI status reads must remain in-memory and non-blocking. Process safety
+        // checks are performed only by explicit start/stop/update operations.
+        owned_session_running
     }
 
     pub fn stop(&self) -> Result<(), String> {
