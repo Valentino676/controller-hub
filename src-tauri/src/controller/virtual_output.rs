@@ -39,6 +39,10 @@ impl VirtualOutputState {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .take();
 
+        if session.is_none() && helper_process_exists() {
+            return Err("Ein verwaister oder fremder XInput-Helfer ist aktiv. Ohne bestätigte Besitz-/Sitzungszuordnung wird er nicht beendet; das Schließen und Update bleiben gesperrt.".into());
+        }
+
         if let Some(session) = session {
             session.stop.store(true, Ordering::SeqCst);
             session.worker.join()
@@ -247,7 +251,7 @@ pub fn start(
 fn fivem_process_running() -> bool {
     use std::process::Command;
     Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", "if (Get-Process -Name FiveM -ErrorAction SilentlyContinue) { exit 0 } else { exit 1 }"])
+        .args(["-NoProfile", "-NonInteractive", "-Command", "if (Get-Process -Name FiveM,FiveM_GTAProcess -ErrorAction SilentlyContinue) { exit 0 } else { exit 1 }"])
         .status()
         .is_ok_and(|status| status.success())
 }
