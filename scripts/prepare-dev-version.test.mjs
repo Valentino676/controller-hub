@@ -48,8 +48,8 @@ test('updates every manifest and lockfile to the same increasing development ver
     assert.equal(packageLock.version, '0.2.1-dev.1');
     assert.equal(packageLock.packages[''].version, '0.2.1-dev.1');
     assert.equal(tauri.version, '0.2.1-dev.1');
-    assert.match(cargoToml, /^version = "0\.2\.0-dev\.37\.1"$/m);
-    assert.match(cargoLock, /^version = "0\.2\.0-dev\.37\.1"$/m);
+    assert.match(cargoToml, /^version = "0\.2\.1-dev\.1"$/m);
+    assert.match(cargoLock, /^version = "0\.2\.1-dev\.1"$/m);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
