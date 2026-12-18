@@ -12,8 +12,37 @@ pub fn detect_running_profile(profiles: &[GameProfile]) -> Result<Option<GamePro
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
-    let output = command
-        .output()
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    // tasklist is an external Windows process. Never let a stalled process
+    // accumulate indefinitely in Tauri's blocking thread pool.
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("Windows-Prozessliste konnte nicht gestartet werden: {error}"))?;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("Zeitüberschreitung beim Lesen der Windows-Prozessliste (2 Sekunden).".into());
+            }
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("Windows-Prozessliste konnte nicht überwacht werden: {error}"));
+            }
+        }
+    }
+    let output = child
+        .wait_with_output()
         .map_err(|error| format!("Windows-Prozessliste konnte nicht gelesen werden: {error}"))?;
     if !output.status.success() {
         return Err(format!(
