@@ -1,6 +1,7 @@
 name: Publish signed Controller Hub development update
 # Installer lifecycle fixes are validated and published through this signed dev channel.
 # Includes force-stop fallback for a stale elevated XInput helper during in-app updates.
+# taskkill uses the Windows system directory directly (no duplicated System32 segment).
 # FiveM mapping and helper-shutdown hardening: see the current dev source.
 
 on:
