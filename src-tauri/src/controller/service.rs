@@ -4,14 +4,13 @@ use super::model::{
 };
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use std::collections::VecDeque;
 use super::model::HidLatencyMetrics;
 
 #[cfg(target_os = "windows")]
 use std::ffi::CString;
-#[cfg(target_os = "windows")]
-use std::time::Instant;
+
 
 #[derive(Clone)]
 pub struct ControllerService {
