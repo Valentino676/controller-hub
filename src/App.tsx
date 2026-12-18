@@ -8,3 +8,693 @@ import {
   Activity, Battery, ChevronRight, Download, Gamepad2, Home, Layers3,
   RefreshCw, Settings, ShieldCheck, SlidersHorizontal, Usb, Zap, Minus, Square, X
 } from "lucide-react";
+
+type Device = {
+  name: string;
+  model: string;
+  transport: string;
+  vendorId: number;
+  productId: number;
+  interfaceNumber: number;
+};
+type ControllerInput = {
+  leftStickX: number; leftStickY: number; rightStickX: number; rightStickY: number;
+  leftTrigger: number; rightTrigger: number; dpad: number;
+  cross: boolean; circle: boolean; square: boolean; triangle: boolean;
+  l1: boolean; r1: boolean; l2Pressed: boolean; r2Pressed: boolean;
+  create: boolean; options: boolean; l3: boolean; r3: boolean; ps: boolean;
+  touchpadClick: boolean; mute: boolean; batteryPercent: number | null;
+  charging: boolean | null; reportAgeMs: number | null;
+};
+type RuntimeStatus = {
+  appVersion: string; platform: string; controllerBackend: string;
+  controllerConnected: boolean; implementationStage: string;
+};
+type ControllerState = {
+  devices: Device[];
+  input: ControllerInput | null;
+  lastError: string | null;
+};
+type GameProfile = {
+  id: string; displayName: string; executableNames: string[];
+  preferredStrategy: string; deadzoneLeft: number; deadzoneRight: number;
+  invertX: boolean; invertY: boolean;
+};
+
+const UPDATER_ENABLED = import.meta.env.VITE_UPDATER_ENABLED === "true";
+const FIVEM_ENABLED = import.meta.env.VITE_FIVEM_ENABLED === "true";
+
+const nav = [
+  { id: "overview", label: "Übersicht", Icon: Home },
+  { id: "controller", label: "Controller", Icon: Gamepad2 },
+  { id: "games", label: "Spiele", Icon: Gamepad2 },
+  { id: "profiles", label: "Profile", Icon: SlidersHorizontal },
+  { id: "updates", label: "Updates", Icon: Download },
+  { id: "settings", label: "Einstellungen", Icon: Settings },
+];
+
+const testerButtonGroups = [
+  {
+    title: "Aktionstasten",
+    buttons: [
+      { key: "triangle", label: "Dreieck", symbol: "△", tone: "green" },
+      { key: "circle", label: "Kreis", symbol: "○", tone: "red" },
+      { key: "cross", label: "Kreuz", symbol: "✕", tone: "blue" },
+      { key: "square", label: "Viereck", symbol: "□", tone: "pink" },
+    ],
+  },
+  {
+    title: "Schulter & Sticks",
+    buttons: [
+      { key: "l1", label: "L1", symbol: "L1" },
+      { key: "r1", label: "R1", symbol: "R1" },
+      { key: "l2Pressed", label: "L2", symbol: "L2" },
+      { key: "r2Pressed", label: "R2", symbol: "R2" },
+      { key: "l3", label: "L3", symbol: "L3" },
+      { key: "r3", label: "R3", symbol: "R3" },
+    ],
+  },
+  {
+    title: "Systemtasten",
+    buttons: [
+      { key: "create", label: "Create", symbol: "CREATE" },
+      { key: "options", label: "Options", symbol: "OPTIONS" },
+      { key: "ps", label: "PS", symbol: "PS" },
+      { key: "touchpadClick", label: "Touchpad", symbol: "TOUCH" },
+      { key: "mute", label: "Mute", symbol: "MUTE" },
+    ],
+  },
+] as const;
+
+const dpadCells = [
+  { value: 7, symbol: "↖", label: "Oben links" },
+  { value: 0, symbol: "↑", label: "Oben" },
+  { value: 1, symbol: "↗", label: "Oben rechts" },
+  { value: 6, symbol: "←", label: "Links" },
+  { value: 8, symbol: "·", label: "Neutral" },
+  { value: 2, symbol: "→", label: "Rechts" },
+  { value: 5, symbol: "↙", label: "Unten links" },
+  { value: 4, symbol: "↓", label: "Unten" },
+  { value: 3, symbol: "↘", label: "Unten rechts" },
+];
+
+function PlaystationMark({ className = "" }: { className?: string }) {
+  return <img className={className} src="/playstation-mark.png" alt="" aria-hidden="true" />;
+}
+
+export default function App() {
+  const appWindow = getCurrentWindow();
+  const [active, setActive] = useState("overview");
+  const [status, setStatus] = useState<RuntimeStatus | null>(null);
+  const [devices, setDevices] = useState<Device[]>([]);
+  const [input, setInput] = useState<ControllerInput | null>(null);
+  const [profiles, setProfiles] = useState<GameProfile[]>([]);
+  const [activeGameProfile, setActiveGameProfile] = useState<GameProfile | null>(null);
+  const [editingProfile, setEditingProfile] = useState<GameProfile | null>(null);
+  const [runtimeError, setRuntimeError] = useState("");
+  const [hardwareMessage, setHardwareMessage] = useState("");
+  const [fivemRunning, setFivemRunning] = useState(false);
+  const [fivemMessage, setFivemMessage] = useState("");
+  const [profileError, setProfileError] = useState("");
+  const [availableUpdate, setAvailableUpdate] = useState<Awaited<ReturnType<typeof check>>>(null);
+  const [updateState, setUpdateState] = useState<"idle" | "disabled" | "checking" | "current" | "available" | "installing" | "restarting" | "error">("idle");
+  const [updateMessage, setUpdateMessage] = useState("");
+  const [updateProgress, setUpdateProgress] = useState(0);
+  const [driverBusy, setDriverBusy] = useState(false);
+  const [driverMessage, setDriverMessage] = useState("");
+
+  useEffect(() => {
+    let mounted = true;
+    const diagnostic = (component: string, message: string) => {
+      void invoke("write_startup_diagnostic", { component, message }).catch(() => {
+        // Diagnostics must never interfere with normal application startup.
+      });
+    };
+    const onWindowError = (event: ErrorEvent) => {
+      diagnostic("webview", `window_error message=${event.message} source=${event.filename} line=${event.lineno} column=${event.colno}`);
+    };
+    const onUnhandledRejection = (event: PromiseRejectionEvent) => {
+      diagnostic("webview", `unhandled_rejection reason=${String(event.reason)}`);
+    };
+    window.addEventListener("error", onWindowError);
+    window.addEventListener("unhandledrejection", onUnhandledRejection);
+    diagnostic("frontend", "app_effect_mounted");
+    diagnostic("frontend", "initial_ipc_requests_starting");
+    let refreshing = false;
+    let unlistenShutdownBlocked: (() => void) | undefined;
+
+    void listen<string>("helper-shutdown-blocked", (event) => {
+      if (mounted) {
+        setFivemMessage(event.payload);
+        setRuntimeError(event.payload);
+      }
+    }).then((unlisten) => {
+      unlistenShutdownBlocked = unlisten;
+      if (!mounted) unlisten();
+    }).catch((error) => {
+      if (mounted) setRuntimeError("Fenster-Schließschutz konnte nicht initialisiert werden: " + String(error));
+    });
+
+    // Runtime metadata does not change while the app is running.
+    void invoke<RuntimeStatus>("get_runtime_status")
+      .then((runtime) => {
+        diagnostic("frontend", "get_runtime_status_resolved");
+        if (mounted) setStatus(runtime);
+      })
+      .catch((e) => {
+        diagnostic("frontend", `get_runtime_status_rejected error=${String(e)}`);
+        if (mounted) setRuntimeError(String(e));
+      });
+
+    const refresh = async () => {
+      // State reads are served from the central HID worker's cache. The guard
+      // still prevents IPC requests from stacking if the app is under load.
+      if (refreshing) return;
+      refreshing = true;
+
+      try {
+        const state = await invoke<ControllerState>("get_controller_state");
+        if (!mounted) return;
+        setDevices(state.devices);
+        setInput(state.input);
+        setRuntimeError(state.lastError ?? "");
+      } catch (e) {
+        diagnostic("frontend", `get_controller_state_rejected error=${String(e)}`);
+        if (mounted) setRuntimeError(String(e));
+      } finally {
+        refreshing = false;
+      }
+    };
+
+    void refresh();
+    // The HID worker samples continuously; refresh the cached state at 60 Hz so
+    // button, trigger and stick feedback feels immediate in the controller tester.
+    // The in-flight guard prevents overlapping Tauri IPC requests under load.
+    const timer = window.setInterval(() => { void refresh(); }, 16);
+
+    void invoke<GameProfile[]>("get_game_profiles")
+      .then((saved) => {
+        if (mounted) {
+          diagnostic("frontend", "get_game_profiles_resolved");
+          setProfiles(saved);
+          setProfileError("");
+        }
+      })
+      .catch((e) => {
+        diagnostic("frontend", `get_game_profiles_rejected error=${String(e)}`);
+        if (mounted) setProfileError(String(e));
+      });
+
+    let gameDetectionBusy = false;
+    const refreshActiveGame = async () => {
+      if (gameDetectionBusy) return;
+      gameDetectionBusy = true;
+      try {
+        const profile = await invoke<GameProfile | null>("get_running_game_profile");
+        if (mounted) setActiveGameProfile(profile);
+      } catch {
+        if (mounted) setActiveGameProfile(null);
+      } finally {
+        gameDetectionBusy = false;
+      }
+    };
+    // Do not launch tasklist while the WebView and native window are starting.
+    const gameDetectionStartup = window.setTimeout(() => {
+      void refreshActiveGame();
+    }, 3000);
+    const gameDetectionTimer = window.setInterval(() => { void refreshActiveGame(); }, 15000);
+
+
+    return () => {
+      diagnostic("frontend", "app_effect_cleanup");
+      mounted = false;
+      window.removeEventListener("error", onWindowError);
+      window.removeEventListener("unhandledrejection", onUnhandledRejection);
+      unlistenShutdownBlocked?.();
+      window.clearInterval(timer);
+      window.clearTimeout(gameDetectionStartup);
+      window.clearInterval(gameDetectionTimer);
+    };
+  }, []);
+
+  const runHardwareTest = async (command: string, args?: Record<string, unknown>) => {
+    try {
+      await invoke(command, args);
+      setHardwareMessage("Befehl gesendet. Hardware-Verhalten muss noch am Controller geprüft werden.");
+    } catch (e) {
+      setHardwareMessage(String(e));
+    }
+  };
+
+  const saveProfile = async () => {
+    if (!editingProfile) return;
+    try {
+      await invoke("save_game_profile", { profile: editingProfile });
+      setProfiles((current) => current.map((profile) =>
+        profile.id === editingProfile.id ? editingProfile : profile
+      ));
+      setEditingProfile(null);
+      setProfileError("");
+    } catch (error) {
+      setProfileError("Profil konnte nicht gespeichert werden: " + String(error));
+    }
+  };
+
+
+  const startFiveM = async () => {
+    const accepted = window.confirm(
+      "FiveM-XInput-Modus starten?\n\nDafür muss der HIDMaestro-Treiber bereits über Updates geprüft und bei Bedarf installiert worden sein. Windows zeigt für den erhöhten XInput-Helfer eine UAC-Abfrage an. Der Helfer ist in dieser Entwicklungsversion nicht Authenticode-signiert und kann als unbekannter Herausgeber angezeigt werden. Secure Boot und die Windows-Treibersignaturprüfung bleiben aktiviert.\n\nNur fortfahren, wenn du den Start des Helfers ausdrücklich erlaubst."
+    );
+    if (!accepted) return;
+    setFivemMessage("FiveM-XInput wird gestartet. Bitte eine mögliche Windows-UAC-Abfrage prüfen …");
+    try {
+      const result = await invoke<string>("start_fivem_xinput");
+      setFivemRunning(true);
+      setFivemMessage(result);
+    } catch (e) {
+      setFivemRunning(false);
+      setFivemMessage(String(e));
+    }
+  };
+
+  const stopFiveM = async () => {
+    try {
+      if (FIVEM_ENABLED) await invoke("stop_fivem_xinput");
+      setFivemRunning(false);
+      setFivemMessage("FiveM-XInput wurde gestoppt.");
+    } catch (e) {
+      setFivemMessage(String(e));
+    }
+  };
+
+  const removeFiveMDriver = async () => {
+    const accepted = window.confirm(
+      "HIDMaestro-Treiber entfernen? Das kann auch andere Programme beeinträchtigen, die HIDMaestro verwenden. Der offizielle Uninstaller zeigt vor dem Entfernen eine Vorschau. Fortfahren?"
+    );
+    if (!accepted) return;
+    try {
+      await invoke("remove_fivem_driver");
+      setFivemRunning(false);
+      setFivemMessage("Der HIDMaestro-Uninstaller wurde mit Windows-UAC geöffnet. Bitte seine Vorschau prüfen.");
+    } catch (e) {
+      setFivemMessage(String(e));
+    }
+  };
+
+  const installDriver = async () => {
+    const accepted = window.confirm("HIDMaestro-Treiber jetzt installieren? Dafür wird Windows-Administratorzugriff benötigt. Der Treiber wird systemweit installiert. Secure Boot und die Windows-Treibersignaturprüfung bleiben aktiviert. Fortfahren?");
+    if (!accepted) return;
+    setDriverBusy(true);
+    setDriverMessage("Treiberinstallation wird gestartet. Bitte die Windows-UAC-Abfrage bestätigen …");
+    try {
+      const result = await invoke<string>("install_fivem_driver");
+      setDriverMessage(result);
+    } catch (e) {
+      setDriverMessage("Treiberinstallation fehlgeschlagen: " + String(e));
+    } finally { setDriverBusy(false); }
+  };
+
+  const checkForUpdates = async () => {
+    if (!UPDATER_ENABLED) {
+      setUpdateState("disabled");
+      setUpdateMessage("Der signierte Update-Dienst wird vor der ersten Release-Version aktiviert.");
+      return;
+    }
+    setUpdateState("checking");
+    setUpdateMessage("Suche nach einer neuen Version …");
+    try {
+      const result = await check();
+      setAvailableUpdate(result);
+      if (result) {
+        setUpdateState("available");
+        setUpdateMessage(`Version ${result.version} ist verfügbar.`);
+      } else {
+        setUpdateState("current");
+        setUpdateMessage("Controller Hub ist auf dem neuesten Stand.");
+      }
+    } catch (e) {
+      setUpdateState("error");
+      setUpdateMessage(`Update-Prüfung fehlgeschlagen: ${String(e)}`);
+    }
+  };
+
+  const installAvailableUpdate = async () => {
+    if (!availableUpdate) return;
+    // Never interrupt a running FiveM session just because an update is available.
+    // The user must explicitly stop the bridge first; NSIS independently blocks
+    // installation if the elevated helper process is still present.
+    if (FIVEM_ENABLED && fivemRunning) {
+      setUpdateState("error");
+      setUpdateMessage("Update blockiert: Beende zuerst FiveM und stoppe den FiveM-Modus. Eine aktive Sitzung wird nicht unterbrochen.");
+      return;
+    }
+    setUpdateState("installing");
+    setUpdateProgress(0);
+    setUpdateMessage("Update wird sicher heruntergeladen …");
+    let downloaded = 0;
+    let total = 0;
+    try {
+      // Close the XInput pipe and wait for the elevated helper to release
+      // HIDMaestro and its executable before NSIS replaces bundled files.
+      if (FIVEM_ENABLED) {
+        await invoke("stop_fivem_xinput");
+      }
+      await availableUpdate.downloadAndInstall((event) => {
+        if (event.event === "Started") {
+          total = event.data.contentLength ?? 0;
+          setUpdateMessage("Download gestartet …");
+        } else if (event.event === "Progress") {
+          downloaded += event.data.chunkLength;
+          if (total > 0) {
+            const percent = Math.min(100, Math.round((downloaded / total) * 100));
+            setUpdateProgress(percent);
+            setUpdateMessage(`Update wird geladen: ${percent}%`);
+          } else {
+            setUpdateMessage("Update wird heruntergeladen …");
+          }
+        } else if (event.event === "Finished") {
+          setUpdateProgress(100);
+          setUpdateState("restarting");
+          setUpdateMessage("Download abgeschlossen. Controller Hub wird neu gestartet …");
+        }
+      });
+      await relaunch();
+    } catch (e) {
+      setUpdateState("error");
+      setUpdateMessage(`Update konnte nicht installiert werden: ${String(e)}`);
+    }
+  };
+
+  const connected = devices.length > 0 || Boolean(status?.controllerConnected);
+  const title = nav.find((item) => item.id === active)?.label ?? "Übersicht";
+  const device = devices[0];
+
+  const runWindowAction = (action: () => Promise<void>) => {
+    void action().catch((error) => {
+      setRuntimeError(`Fenstersteuerung fehlgeschlagen: ${String(error)}`);
+    });
+  };
+
+
+  return (
+    <main className="app-shell">
+      <div className="window-titlebar">
+        <div
+          className="window-drag-region"
+          data-tauri-drag-region="true"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (event.button === 0) runWindowAction(() => appWindow.startDragging());
+          }}
+          onDoubleClick={() => runWindowAction(() => appWindow.toggleMaximize())}
+        />
+        <div className="window-controls">
+          <button
+            type="button"
+            aria-label="Minimieren"
+            title="Minimieren"
+            onClick={(event) => {
+              event.stopPropagation();
+              runWindowAction(() => appWindow.minimize());
+            }}
+          ><Minus size={14} strokeWidth={1.7} /></button>
+          <button
+            type="button"
+            aria-label="Maximieren oder Wiederherstellen"
+            title="Maximieren / Wiederherstellen"
+            onClick={(event) => {
+              event.stopPropagation();
+              runWindowAction(() => appWindow.toggleMaximize());
+            }}
+          ><Square size={14} strokeWidth={1.7} /></button>
+          <button
+            type="button"
+            aria-label="Schließen"
+            title="Schließen"
+            className="window-close"
+            onClick={async (event) => {
+              event.stopPropagation();
+              if (FIVEM_ENABLED && fivemRunning) {
+                const accepted = window.confirm("Der FiveM-XInput-Modus ist noch aktiv. Vor dem Schließen wird versucht, ihn sauber zu stoppen. Fortfahren?");
+                if (!accepted) return;
+                try {
+                  await invoke("stop_fivem_xinput");
+                  setFivemRunning(false);
+                } catch (error) {
+                  setFivemMessage("Controller Hub bleibt geöffnet, weil der XInput-Helfer nicht sauber gestoppt werden konnte: " + String(error));
+                  return;
+                }
+              }
+              runWindowAction(() => appWindow.close());
+            }}
+          ><X size={16} strokeWidth={1.8} /></button>
+        </div>
+      </div>
+      <aside className="sidebar">
+        <div className="brand">
+          <div className="brand-mark"><PlaystationMark /></div>
+          <div className="brand-name">Controller Hub</div>
+        </div>
+        <nav className="navigation" aria-label="Hauptnavigation">
+          {nav.map(({ id, label, Icon }) => (
+            <button key={id} className={"nav-link " + (active === id ? "active" : "")} onClick={() => setActive(id)} aria-current={active === id ? "page" : undefined}>
+              <Icon size={34} strokeWidth={1.7} /><span>{label}</span>
+            </button>
+          ))}
+        </nav>
+        <div className="sidebar-footer">
+          <span className={"sidebar-connection-dot " + (connected ? "online" : "")} />
+          <span>{connected ? "Controller verbunden" : "Controller getrennt"}</span>
+          <small>VERSION {status?.appVersion ?? "0.1.2"}</small>
+        </div>
+      </aside>
+
+      <section className="main-area">
+        {active === "overview" ? (
+          <div className="overview-stage">
+            <div className="hero-light-line" aria-hidden="true" />
+            <div className="hero-controller-wrap"><img className="dualsense-hero" src="/dualsense-controller.webp" alt="DualSense Wireless Controller" /></div>
+            <div className="hero-controller-title"><strong>{device?.model ?? "DualSense"}™</strong> Wireless Controller</div>
+            <div className="hero-status-row">
+              <div className="hero-status-item"><i className={"hero-status-dot " + (connected ? "online" : "")} /><span>{connected ? "Verbunden (" + (device?.transport ?? "USB") + ")" : "Nicht verbunden"}</span></div>
+              <span className="hero-status-divider" />
+              <div className="hero-status-item"><Battery size={35} strokeWidth={1.8} /><span>{input?.batteryPercent != null ? input.batteryPercent + " %" : "— %"}</span></div>
+            </div>
+            <button className="native-mode-card" onClick={() => setActive("controller")}>
+              <div className="native-mode-mark"><PlaystationMark /></div>
+              <div className="native-mode-copy"><strong>PlayStation-Modus (Nativ)</strong><span>Volle Unterstützung – keine Emulation aktiv</span></div>
+              <ChevronRight className="native-mode-arrow" size={32} strokeWidth={1.5} />
+            </button>
+            <div className="page-indicators" aria-label="Seite 1 von 3"><span className="current" /><span /><span /></div>
+          </div>
+        ) : active === "controller" ? (
+          <div className="console-page controller-page">
+            <div className="console-page-heading">
+              <div className="console-eyebrow">CONTROLLER HUB / CONTROLLER</div>
+              <h1>Controller</h1>
+              <p>Dein DualSense – Verbindung, Eingaben und Hardwaretests an einem Ort.</p>
+            </div>
+            <section className="device-summary-card">
+              <div className="summary-controller-mark"><Gamepad2 size={34} /></div>
+              <div className="summary-copy"><strong>{device?.model ?? "DualSense Wireless Controller"}</strong><span>{device?.name ?? "Warte auf USB-Verbindung"}</span></div>
+              <div className="summary-meta"><span>VERBINDUNG</span><strong>{connected ? "Verbunden · " + (device?.transport ?? "USB") : "Nicht verbunden"}</strong></div>
+              <div className="summary-meta"><span>AKKUSTAND</span><strong>{input?.batteryPercent != null ? input.batteryPercent + "%" : "—"}</strong></div>
+              <div className={"summary-state " + (connected ? "online" : "")}><i />{connected ? "Aktiv" : "Wartet"}</div>
+            </section>
+            <div className="controller-tester-intro">
+              <div><div className="console-eyebrow">LIVE-DIAGNOSE</div><h2>Controller-Tester</h2></div>
+              <span className={"live-state " + (input ? "online" : "")}><i />{input ? "Signal empfangen" : "Warte auf Eingaben"}</span>
+            </div>
+
+            <div className="tester-main-grid">
+              <section className="tester-card tester-analog-card">
+                <div className="tester-card-heading"><div><div className="console-eyebrow">ANALOGE EINGABEN</div><h2>Analogsticks</h2></div><span className="tester-live-tag">{input ? "LIVE" : "KEIN SIGNAL"}</span></div>
+                <div className="tester-stick-grid">
+                  {[
+                    { id: "left", label: "LINKER STICK", x: input?.leftStickX ?? 128, y: input?.leftStickY ?? 128 },
+                    { id: "right", label: "RECHTER STICK", x: input?.rightStickX ?? 128, y: input?.rightStickY ?? 128 },
+                  ].map((stick) => (
+                    <div className="tester-stick-panel" key={stick.id}>
+                      <div className="tester-stick-label">{stick.label}</div>
+                      <div className="tester-stick-visual"><span className="tester-stick-axis tester-stick-axis-x" /><span className="tester-stick-axis tester-stick-axis-y" /><span className="tester-stick-ring tester-stick-ring-outer" /><span className="tester-stick-ring tester-stick-ring-inner" /><i className="tester-stick-dot" style={{ transform: "translate(calc(-50% + " + ((stick.x - 128) * 0.32) + "px), calc(-50% + " + ((stick.y - 128) * 0.32) + "px))" }} /></div>
+                      <div className="tester-axis-values"><span>X <strong>{stick.x}</strong></span><span>Y <strong>{stick.y}</strong></span></div>
+                    </div>
+                  ))}
+                </div>
+                <p className="tester-footnote">Bewege beide Sticks in alle Richtungen und prüfe, ob sie sauber in die Mitte zurückkehren.</p>
+              </section>
+
+              <section className="tester-card tester-dpad-card">
+                <div className="tester-card-heading"><div><div className="console-eyebrow">RICHTUNGSEINGABE</div><h2>D-Pad</h2></div><span className="tester-value-pill">{input ? input.dpad : "—"}</span></div>
+                <div className="tester-dpad-grid">
+                  {dpadCells.map((cell) => <div key={cell.value} className={"tester-dpad-cell " + (input && input.dpad === cell.value && cell.value !== 8 ? "active" : "") + (cell.value === 8 ? " neutral" : "")} title={cell.label}>{cell.symbol}</div>)}
+                </div>
+                <p className="tester-footnote">{input ? (input.dpad === 8 ? "Keine Richtung gedrückt." : "D-Pad-Eingabe erkannt.") : "Warte auf D-Pad-Eingabe."}</p>
+              </section>
+
+              <section className="tester-card tester-trigger-card">
+                <div className="tester-card-heading"><div><div className="console-eyebrow">ANALOGE SCHULTERTASTEN</div><h2>Trigger</h2></div><span className="tester-live-tag">{input ? "LIVE" : "KEIN SIGNAL"}</span></div>
+                {[
+                  { label: "L2", value: input?.leftTrigger ?? 0, pressed: Boolean(input?.l2Pressed) },
+                  { label: "R2", value: input?.rightTrigger ?? 0, pressed: Boolean(input?.r2Pressed) },
+                ].map((trigger) => (
+                  <div className="tester-trigger-row" key={trigger.label}>
+                    <div className="tester-trigger-copy"><strong>{trigger.label}</strong><span>{Math.round((trigger.value / 255) * 100)}%</span></div>
+                    <div className="tester-trigger-track"><span style={{ width: ((trigger.value / 255) * 100) + "%" }} /></div>
+                    <small>{trigger.pressed ? "Gedrückt" : trigger.value > 0 ? "Teilweise betätigt" : "Nicht gedrückt"}</small>
+                  </div>
+                ))}
+              </section>
+            </div>
+
+            <section className="tester-card tester-buttons-card">
+              <div className="tester-card-heading"><div><div className="console-eyebrow">TASTEN-ERKENNUNG</div><h2>Buttons</h2></div><span className="tester-live-tag">{input ? "LIVE" : "KEIN SIGNAL"}</span></div>
+              <div className="tester-button-groups">
+                {testerButtonGroups.map((group) => (
+                  <div className="tester-button-group" key={group.title}>
+                    <div className="tester-group-title">{group.title}</div>
+                    <div className="tester-button-grid">
+                      {group.buttons.map((button) => (
+                        <div key={button.key} className={["tester-button", input?.[button.key] ? "pressed" : "", "tone" in button ? "tone-" + button.tone : ""].filter(Boolean).join(" ")}>
+                          <strong>{button.symbol}</strong><span>{button.label}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <p className="tester-footnote">Drücke jede Taste einzeln. Aktive Tasten werden blau hervorgehoben.</p>
+            </section>
+
+            <section className="tester-card tester-output-card">
+              <div className="tester-card-heading"><div><div className="console-eyebrow">HAPTIK & AUSGABE</div><h2>Hardware-Tests</h2></div><span className="tester-output-tag">USB · EXPERIMENTELL</span></div>
+              <p className="tester-footnote tester-output-warning">Rumble und Trigger-Effekte senden echte Ausgabebefehle. Bitte nicht während eines laufenden Spiels testen.</p>
+              <div className="output-actions">
+                <button className="test-action" disabled={!connected} onClick={() => void runHardwareTest("test_controller_rumble")}>Rumble testen</button>
+                {["soft", "firm", "weapon", "off"].map((name) => <button className="test-action" disabled={!connected} key={name} onClick={() => void runHardwareTest("apply_trigger_preset", { name })}>{name === "off" ? "Trigger zurücksetzen" : "Trigger: " + (name === "weapon" ? "Weapon" : name === "soft" ? "Soft" : "Firm")}</button>)}
+              </div>
+              {hardwareMessage && <p className="output-feedback">{hardwareMessage}</p>}
+            </section>
+
+          </div>
+        ) : active === "profiles" ? (
+          <div className="console-page">
+            <div className="console-page-heading"><div className="console-eyebrow">CONTROLLER HUB / PROFILE</div><h1>Profile</h1><p>Deine gespeicherten Controller-Konfigurationen.</p></div>
+            {profileError && <p className="profile-error">{profileError}</p>}
+            {FIVEM_ENABLED && <section className="tester-card tester-output-card profile-fivem-card">
+              <div className="tester-card-heading">
+                <div><div className="console-eyebrow">KOMPATIBILITÄTSPROFIL</div><h2>FiveM · XInput</h2></div>
+                <span className={"tester-output-tag " + (fivemRunning ? "channel-state" : "")}>{fivemRunning ? "AKTIV" : "GESTOPPT"}</span>
+              </div>
+              <p className="tester-footnote tester-output-warning">
+                Stellt deinen DualSense als virtuellen Xbox-Controller für FiveM bereit. Verbinde den Controller per USB und prüfe den HIDMaestro-Treiber zuvor unter Updates. Beim Start wird der erhöhte XInput-Helfer per Windows-UAC freigegeben.
+              </p>
+              <div className="output-actions">
+                <button className="test-action" disabled={!connected || fivemRunning} onClick={() => void startFiveM()}>FiveM-Modus starten</button>
+                <button className="test-action" disabled={!fivemRunning} onClick={() => void stopFiveM()}>FiveM-Modus stoppen</button>
+                <button className="test-action" onClick={() => void removeFiveMDriver()}>Treiber entfernen …</button>
+              </div>
+              {fivemMessage && <p className="output-feedback">{fivemMessage}</p>}
+            </section>}
+            {editingProfile && (
+              <section className="profile-editor">
+                <div className="tester-card-heading">
+                  <div><div className="console-eyebrow">PROFILEINSTELLUNGEN</div><h2>{editingProfile.displayName}</h2></div>
+                  <button className="profile-cancel-button" onClick={() => setEditingProfile(null)}>Abbrechen</button>
+                </div>
+                <label className="profile-field">Profilname
+                  <input value={editingProfile.displayName} onChange={(event) => setEditingProfile({ ...editingProfile, displayName: event.target.value })} />
+                </label>
+                <label className="profile-field">Spielprozesse (.exe, durch Komma getrennt)
+                  <input value={editingProfile.executableNames.join(", ")} onChange={(event) => setEditingProfile({ ...editingProfile, executableNames: event.target.value.split(",").map((name) => name.trim()).filter(Boolean) })} />
+                </label>
+                <label className="profile-field">Bevorzugte Eingabestrategie
+                  <select value={editingProfile.preferredStrategy} onChange={(event) => setEditingProfile({ ...editingProfile, preferredStrategy: event.target.value })}>
+                    <option value="native_first">Native Unterstützung bevorzugen</option>
+                    <option value="compatibility">Kompatibilitätsmodus bevorzugen</option>
+                  </select>
+                </label>
+                <div className="profile-editor-grid">
+                  <label className="profile-field">Linke Deadzone
+                    <input type="number" min="0" max="0.95" step="0.01" value={editingProfile.deadzoneLeft} onChange={(event) => setEditingProfile({ ...editingProfile, deadzoneLeft: Number(event.target.value) })} />
+                  </label>
+                  <label className="profile-field">Rechte Deadzone
+                    <input type="number" min="0" max="0.95" step="0.01" value={editingProfile.deadzoneRight} onChange={(event) => setEditingProfile({ ...editingProfile, deadzoneRight: Number(event.target.value) })} />
+                  </label>
+                </div>
+                <div className="profile-toggle-row">
+                  <label><input type="checkbox" checked={editingProfile.invertX} onChange={(event) => setEditingProfile({ ...editingProfile, invertX: event.target.checked })} /> X-Achse invertieren</label>
+                  <label><input type="checkbox" checked={editingProfile.invertY} onChange={(event) => setEditingProfile({ ...editingProfile, invertY: event.target.checked })} /> Y-Achse invertieren</label>
+                </div>
+                <button className="console-primary-button" onClick={() => void saveProfile()}>Profil speichern</button>
+              </section>
+            )}
+            <div className="profile-list">
+              {profiles.map((profile) => (
+                <article className={"profile-row " + (activeGameProfile?.id === profile.id ? "active-profile" : "")} key={profile.id}>
+                  <div className="profile-avatar"><Gamepad2 size={22} /></div>
+                  <div className="profile-main"><strong>{profile.displayName}</strong><span>{profile.executableNames.join(" · ")}</span></div>
+                  <div className="profile-meta"><span>DEADZONE</span><strong>{Math.round(profile.deadzoneLeft * 100)}%</strong></div>
+                  <span className="profile-native">{activeGameProfile?.id === profile.id ? "AKTIV" : profile.preferredStrategy === "native_first" ? "NATIVE FIRST" : "KOMPATIBILITÄT"}</span>
+                  <button className="profile-edit-button" onClick={() => setEditingProfile({ ...profile, executableNames: [...profile.executableNames] })}>Bearbeiten</button>
+                </article>
+              ))}
+            </div>
+            {profiles.length === 0 && <div className="console-empty-card"><Layers3 size={28}/><strong>Noch keine Profile</strong><span>Gespeicherte Spielprofile werden hier angezeigt.</span></div>}
+          </div>
+        ) : active === "games" ? (
+          <div className="console-page">
+            <div className="console-page-heading"><div className="console-eyebrow">CONTROLLER HUB / SPIELE</div><h1>Spiele</h1><p>Controller Hub überwacht laufende Prozesse und wählt das passende gespeicherte Profil.</p></div>
+            <div className="games-feature-card">
+              <div className="games-feature-icon"><Gamepad2 size={42}/></div>
+              <div><div className="console-eyebrow">AUTOMATISCHE SPIELERKENNUNG</div><h2>{activeGameProfile ? activeGameProfile.displayName : "Kein unterstütztes Spiel erkannt"}</h2><p>{activeGameProfile ? "Aktives Profil · " + activeGameProfile.executableNames.join(", ") : "Sobald ein Spiel aus deinen Profilen gestartet wird, erscheint es hier automatisch."}</p></div>
+              <span className={activeGameProfile ? "channel-state" : "coming-label"}>{activeGameProfile ? "AKTIV" : "BEREIT"}</span>
+            </div>
+          </div>
+        ) : active === "updates" ? (
+          <div className="console-page">
+            <div className="console-page-heading"><div className="console-eyebrow">CONTROLLER HUB / SYSTEM</div><h1>Updates</h1><p>Controller Hub bleibt mit signierten Updates auf dem neuesten Stand.</p></div>
+            <section className="update-console-card">
+              <div className="update-console-icon"><Download size={30}/></div>
+              <div className="update-console-copy">
+                <div className="console-eyebrow">SOFTWARE-UPDATER</div>
+                <h2>Controller Hub {status?.appVersion ?? "0.1.2"}</h2>
+                <p>{updateMessage || "Prüfe, ob eine neue Development-Version verfügbar ist."}</p>
+                {updateState === "installing" && <div className="update-progress"><span style={{ width: updateProgress + "%" }}/></div>}
+              </div>
+              <button className="console-primary-button" onClick={() => void checkForUpdates()} disabled={updateState === "checking" || updateState === "installing" || updateState === "restarting"}>
+                <RefreshCw size={17} className={updateState === "checking" ? "spinning" : ""}/>
+                {updateState === "checking" ? "Prüfe …" : "Updates prüfen"}
+              </button>
+              {updateState === "available" && <button className="console-install-button" onClick={() => void installAvailableUpdate()}>Jetzt installieren</button>}
+            </section>
+            {FIVEM_ENABLED && <section className="update-console-card driver-console-card">
+              <div className="update-console-icon"><ShieldCheck size={30}/></div>
+              <div className="update-console-copy">
+                <div className="console-eyebrow">VIRTUAL-CONTROLLER-TREIBER</div>
+                <h2>HIDMaestro</h2>
+                <p>{driverMessage || "Prüft den installierten HIDMaestro-Treiber und vergleicht seine Version mit dem mitgelieferten SDK. Installiert, aktualisiert oder behält eine neuere Version; Windows-Administratorrechte sind erforderlich."}</p>
+              </div>
+              <button className="console-primary-button" onClick={() => void installDriver()} disabled={driverBusy || fivemRunning}>
+                <ShieldCheck size={17}/>{driverBusy ? "Prüfe / aktualisiere …" : "Treiber prüfen / aktualisieren"}
+              </button>
+            </section>}
+            <section className="update-channel-card"><div><strong>Development Channel</strong><span>Signierte Entwicklungsversionen und neue Funktionen vor dem öffentlichen Release.</span></div><span className="channel-state">AKTIV</span></section>
+          </div>
+        ) : (
+          <div className="console-page">
+            <div className="console-page-heading"><div className="console-eyebrow">CONTROLLER HUB / SYSTEM</div><h1>Einstellungen</h1><p>Systeminformationen und Controller-Hub-Konfiguration.</p></div>
+            <div className="settings-list">
+              <div className="settings-row"><div><strong>Controller-Verbindung</strong><span>Native DualSense-Erkennung über USB</span></div><b>{connected ? "Verbunden" : "Nicht verbunden"}</b></div>
+              <div className="settings-row"><div><strong>Controller-Backend</strong><span>Windows HID Input Engine</span></div><b>{status?.controllerBackend ?? "HID"}</b></div>
+              <div className="settings-row"><div><strong>Automatische Updates</strong><span>Signierte Development-Updates</span></div><b>Aktiviert</b></div>
+              <div className="settings-row"><div><strong>Version</strong><span>Installierter Entwicklungsstand</span></div><b>{status?.appVersion ?? "0.1.2"}</b></div>
+            </div>
+          </div>
+        )}
+        {runtimeError && <div className="runtime-error-banner">{runtimeError}</div>}
+      </section>
+    </main>
+  );
+
+}
