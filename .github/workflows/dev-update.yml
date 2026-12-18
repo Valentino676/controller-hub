@@ -1,5 +1,5 @@
 name: Publish signed Controller Hub development update
-# Installer lifecycle fixes are validated and published through this signed dev channel.
+# Installer lifecycle fixes and approved development changes are published through this signed dev channel.
 # Updates are blocked unless the app has confirmed graceful helper shutdown.
 # NSIS never force-terminates an active or unknown helper process.
 # FiveM mapping and helper-shutdown hardening: see the current dev source.
