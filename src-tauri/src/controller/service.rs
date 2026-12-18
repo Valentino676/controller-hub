@@ -334,6 +334,7 @@ impl HidRuntime {
 
         self.clear_active_device();
 
+        crate::diagnostics::record("hid", "open_device_started");
         let open_result = self
             .api
             .as_ref()
@@ -346,6 +347,7 @@ impl HidRuntime {
                 self.active_product_id = Some(product_id);
                 self.active_device = Some(device);
                 self.input = None;
+                crate::diagnostics::record("hid", "open_device_succeeded");
 
                 // The DualSense USB lightbar is off by default. Reset its LED
                 // ownership first, then apply our blue lightbar/player LED state.
