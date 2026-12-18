@@ -243,7 +243,7 @@ export default function App() {
 
   const startFiveM = async () => {
     const accepted = window.confirm(
-      "FiveM-XInput-Modus starten?\n\nDafür wird der HIDMaestro-Virtual-Controller-Treiber benötigt. Beim ersten Start kann Windows eine UAC-Abfrage anzeigen und HIDMaestro ein Zertifikat sowie Treiber systemweit installieren. Der Helfer ist in dieser Entwicklungsversion nicht Authenticode-signiert. Secure Boot und die Windows-Treibersignaturprüfung bleiben aktiviert.\n\nNur fortfahren, wenn du diese Änderungen ausdrücklich erlaubst."
+      "FiveM-XInput-Modus starten?\n\nDafür muss der HIDMaestro-Treiber bereits über Updates geprüft und bei Bedarf installiert worden sein. Windows zeigt für den erhöhten XInput-Helfer eine UAC-Abfrage an. Der Helfer ist in dieser Entwicklungsversion nicht Authenticode-signiert und kann als unbekannter Herausgeber angezeigt werden. Secure Boot und die Windows-Treibersignaturprüfung bleiben aktiviert.\n\nNur fortfahren, wenn du den Start des Helfers ausdrücklich erlaubst."
     );
     if (!accepted) return;
     setFivemMessage("FiveM-XInput wird gestartet. Bitte eine mögliche Windows-UAC-Abfrage prüfen …");
@@ -564,7 +564,7 @@ export default function App() {
                 <span className={"tester-output-tag " + (fivemRunning ? "channel-state" : "")}>{fivemRunning ? "AKTIV" : "GESTOPPT"}</span>
               </div>
               <p className="tester-footnote tester-output-warning">
-                Stellt deinen DualSense als virtuellen Xbox-Controller für FiveM bereit. Verbinde den Controller per USB. Beim ersten Start kann Windows eine Administratorfreigabe für den HIDMaestro-Treiber anfordern.
+                Stellt deinen DualSense als virtuellen Xbox-Controller für FiveM bereit. Verbinde den Controller per USB und prüfe den HIDMaestro-Treiber zuvor unter Updates. Beim Start wird der erhöhte XInput-Helfer per Windows-UAC freigegeben.
               </p>
               <div className="output-actions">
                 <button className="test-action" disabled={!connected || fivemRunning} onClick={() => void startFiveM()}>FiveM-Modus starten</button>
