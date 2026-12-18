@@ -152,11 +152,15 @@ jobs:
       - name: Install locked frontend dependencies
         run: npm ci
 
-      - name: Build frontend
+      - name: Build frontend with FiveM development controls
         run: npm run build
+        env:
+          VITE_FIVEM_ENABLED: "true"
 
-      - name: Run locked Rust tests
-        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+      - name: Run locked Rust tests (base and FiveM feature)
+        run: |
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --features fivem-xinput
 
       - name: Validate updater configuration and channel
         run: node scripts/validate-updater-config.mjs dev
@@ -202,4 +206,4 @@ jobs:
           prerelease: true
           uploadUpdaterJson: true
           updaterJsonPreferNsis: true
-          args: "--config src-tauri/tauri.dev.conf.json --bundles nsis"
+          args: "--config src-tauri/tauri.dev.conf.json --features fivem-xinput --bundles nsis"
