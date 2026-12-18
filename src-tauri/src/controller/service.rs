@@ -4,18 +4,83 @@ use super::model::{
 };
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use std::collections::VecDeque;
+use super::model::HidLatencyMetrics;
 
 #[cfg(target_os = "windows")]
 use std::ffi::CString;
-#[cfg(target_os = "windows")]
-use std::time::Instant;
+
 
 #[derive(Clone)]
 pub struct ControllerService {
     worker: Arc<WorkerHandle>,
     latest_report: Arc<Mutex<Option<([u8; 64], std::time::Instant)>>>,
     state_cache: Arc<Mutex<ControllerState>>,
+    latency_metrics: Arc<Mutex<LatencyAccumulator>>,
+}
+
+#[derive(Default)]
+struct LatencyAccumulator {
+    last_report_at: Option<Instant>,
+    intervals_us: VecDeque<u64>,
+    report_count: u64,
+    report_gaps_over_10ms: u64,
+}
+
+impl LatencyAccumulator {
+    const MAX_INTERVALS: usize = 4096;
+
+    fn record_report(&mut self, received_at: Instant) {
+        self.report_count = self.report_count.saturating_add(1);
+        if let Some(previous) = self.last_report_at {
+            let interval = received_at.duration_since(previous).as_micros().min(u64::MAX as u128) as u64;
+            if interval > 10_000 {
+                self.report_gaps_over_10ms = self.report_gaps_over_10ms.saturating_add(1);
+            }
+            self.intervals_us.push_back(interval);
+            if self.intervals_us.len() > Self::MAX_INTERVALS {
+                self.intervals_us.pop_front();
+            }
+        }
+        self.last_report_at = Some(received_at);
+    }
+
+    fn snapshot(&self) -> HidLatencyMetrics {
+        let mut sorted: Vec<u64> = self.intervals_us.iter().copied().collect();
+        sorted.sort_unstable();
+        let count = sorted.len();
+        let average = if count == 0 { None } else {
+            Some(sorted.iter().map(|v| *v as f64).sum::<f64>() / count as f64)
+        };
+        let percentile = |p: f64| -> Option<u64> {
+            if count == 0 { None } else {
+                Some(sorted[((count as f64 * p).ceil() as usize).saturating_sub(1).min(count - 1)])
+            }
+        };
+        let jitter = average.map(|mean| {
+            let variance = sorted.iter().map(|v| (*v as f64 - mean).powi(2)).sum::<f64>() / count as f64;
+            variance.sqrt()
+        });
+        HidLatencyMetrics {
+            connected: self.last_report_at.is_some(),
+            report_count: self.report_count,
+            interval_samples: count,
+            average_interval_us: average,
+            median_interval_us: percentile(0.50).map(|v| v as f64),
+            p95_interval_us: percentile(0.95).map(|v| v as f64),
+            p99_interval_us: percentile(0.99).map(|v| v as f64),
+            maximum_interval_us: sorted.last().copied(),
+            jitter_us: jitter,
+            last_interval_us: self.intervals_us.back().copied(),
+            last_report_age_us: self.last_report_at.map(|t| t.elapsed().as_micros().min(u64::MAX as u128) as u64),
+            report_gaps_over_10ms: self.report_gaps_over_10ms,
+        }
+    }
+
+    fn reset_connection(&mut self) {
+        *self = Self::default();
+    }
 }
 
 struct WorkerHandle {
@@ -40,14 +105,17 @@ impl ControllerService {
         let worker_report = Arc::clone(&latest_report);
         let state_cache = Arc::new(Mutex::new(ControllerState { devices: Vec::new(), input: None, last_error: None }));
         let worker_state_cache = Arc::clone(&state_cache);
+        let latency_metrics = Arc::new(Mutex::new(LatencyAccumulator::default()));
+        let worker_latency_metrics = Arc::clone(&latency_metrics);
         let join = thread::Builder::new()
             .name("controller-hub-hid".into())
-            .spawn(move || worker_loop(receiver, worker_report, worker_state_cache))
+            .spawn(move || worker_loop(receiver, worker_report, worker_state_cache, worker_latency_metrics))
             .map_err(|error| format!("HID-Controller-Dienst konnte nicht gestartet werden: {error}"))?;
 
         Ok(Self {
             latest_report,
             state_cache,
+            latency_metrics,
             worker: Arc::new(WorkerHandle {
                 sender,
                 join: Mutex::new(Some(join)),
@@ -69,6 +137,17 @@ impl ControllerService {
         // UI polling reads an immutable snapshot. It never waits behind HID discovery,
         // device I/O or output-report operations on the worker thread.
         Ok(self.state_cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone())
+    }
+
+    pub fn latency_metrics(&self) -> HidLatencyMetrics {
+        let connected = !self.state_cache.lock().unwrap_or_else(|p| p.into_inner()).devices.is_empty();
+        let mut snapshot = self.latency_metrics.lock().unwrap_or_else(|p| p.into_inner()).snapshot();
+        snapshot.connected = connected && snapshot.last_report_age_us.is_some_and(|age| age <= 250_000);
+        snapshot
+    }
+
+    pub fn reset_latency_metrics(&self) {
+        *self.latency_metrics.lock().unwrap_or_else(|p| p.into_inner()) = LatencyAccumulator::default();
     }
 
     pub fn snapshot(&self) -> Result<ControllerSnapshot, String> {
@@ -114,9 +193,10 @@ fn worker_loop(
     receiver: mpsc::Receiver<WorkerCommand>,
     latest_report: Arc<Mutex<Option<([u8; 64], std::time::Instant)>>>,
     state_cache: Arc<Mutex<ControllerState>>,
+    latency_metrics: Arc<Mutex<LatencyAccumulator>>,
 ) {
     crate::diagnostics::record("hid", "worker_started");
-    let mut runtime = HidRuntime::new(latest_report);
+    let mut runtime = HidRuntime::new(latest_report, Arc::clone(&latency_metrics));
 
     loop {
         match receiver.recv_timeout(Duration::from_millis(3)) {
@@ -157,10 +237,14 @@ struct HidRuntime {
     #[cfg(target_os = "windows")]
     rumble_stop_at: Option<Instant>,
     latest_report: Arc<Mutex<Option<([u8; 64], std::time::Instant)>>>,
+    latency_metrics: Arc<Mutex<LatencyAccumulator>>,
 }
 
 impl HidRuntime {
-    fn new(latest_report: Arc<Mutex<Option<([u8; 64], std::time::Instant)>>>) -> Self {
+    fn new(
+        latest_report: Arc<Mutex<Option<([u8; 64], std::time::Instant)>>>,
+        latency_metrics: Arc<Mutex<LatencyAccumulator>>,
+    ) -> Self {
         Self {
             devices: Vec::new(),
             input: None,
@@ -180,6 +264,7 @@ impl HidRuntime {
             #[cfg(target_os = "windows")]
             rumble_stop_at: None,
             latest_report,
+            latency_metrics,
         }
     }
 
@@ -398,7 +483,9 @@ impl HidRuntime {
                 if count >= 64 && buffer[0] == 0x01 {
                     let mut report = [0u8; 64];
                     report.copy_from_slice(&buffer[..64]);
-                    *self.latest_report.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((report, std::time::Instant::now()));
+                    let received_at = std::time::Instant::now();
+                    *self.latest_report.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((report, received_at));
+                    self.latency_metrics.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).record_report(received_at);
                 }
                 if let Some(parsed) = parse_input_report(&buffer[..count], hidapi::BusType::Usb) {
                     self.input = Some(parsed);
@@ -471,6 +558,7 @@ impl HidRuntime {
         self.input = None;
         self.rumble_stop_at = None;
         *self.latest_report.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        self.latency_metrics.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).reset_connection();
     }
 }
 

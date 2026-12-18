@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { check } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
@@ -6,7 +6,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
 import {
   Activity, Battery, ChevronRight, Download, Gamepad2, Home, Layers3,
-  RefreshCw, Settings, ShieldCheck, SlidersHorizontal, Usb, Zap, Minus, Square, X
+  RefreshCw, Settings, ShieldCheck, SlidersHorizontal, Usb, Zap, Minus, Square, X, Gauge
 } from "lucide-react";
 
 type Device = {
@@ -35,6 +35,14 @@ type ControllerState = {
   input: ControllerInput | null;
   lastError: string | null;
 };
+type HidLatencyMetrics = {
+  connected: boolean; reportCount: number; intervalSamples: number;
+  averageIntervalUs: number | null; medianIntervalUs: number | null;
+  p95IntervalUs: number | null; p99IntervalUs: number | null;
+  maximumIntervalUs: number | null; jitterUs: number | null;
+  lastIntervalUs: number | null; lastReportAgeUs: number | null;
+  reportGapsOver10ms: number;
+};
 type GameProfile = {
   id: string; displayName: string; executableNames: string[];
   preferredStrategy: string; deadzoneLeft: number; deadzoneRight: number;
@@ -47,6 +55,7 @@ const FIVEM_ENABLED = import.meta.env.VITE_FIVEM_ENABLED === "true";
 const nav = [
   { id: "overview", label: "Übersicht", Icon: Home },
   { id: "controller", label: "Controller", Icon: Gamepad2 },
+  { id: "latency", label: "Latency Lab", Icon: Gauge },
   { id: "games", label: "Spiele", Icon: Gamepad2 },
   { id: "profiles", label: "Profile", Icon: SlidersHorizontal },
   { id: "updates", label: "Updates", Icon: Download },
@@ -122,6 +131,14 @@ export default function App() {
   const [updateProgress, setUpdateProgress] = useState(0);
   const [driverBusy, setDriverBusy] = useState(false);
   const [driverMessage, setDriverMessage] = useState("");
+  const [latencyRunning, setLatencyRunning] = useState(false);
+  const latencyRunningRef = useRef(false);
+  const [hidLatency, setHidLatency] = useState<HidLatencyMetrics | null>(null);
+  const [latencyStats, setLatencyStats] = useState({ samples: 0, average: 0, p95: 0, maximum: 0, jitter: 0, changes: 0, lastInterval: 0 });
+  const [latencySessions, setLatencySessions] = useState<Array<{ date: string; samples: number; average: number; p95: number; maximum: number; jitter: number; changes: number; usbAverage?: number | null; usbP95?: number | null; usbP99?: number | null; usbJitter?: number | null; usbGaps?: number }>>(() => {
+    try { return JSON.parse(localStorage.getItem("controllerHubLatencySessions") ?? "[]"); } catch { return []; }
+  });
+  const latencyRef = useRef({ lastAt: 0, intervals: [] as number[], lastInput: "", changes: 0 });
 
   useEffect(() => {
     let mounted = true;
@@ -141,6 +158,7 @@ export default function App() {
     diagnostic("frontend", "app_effect_mounted");
     diagnostic("frontend", "initial_ipc_requests_starting");
     let refreshing = false;
+    let lastLatencyMetricsAt = 0;
     let unlistenShutdownBlocked: (() => void) | undefined;
 
     void listen<string>("helper-shutdown-blocked", (event) => {
@@ -174,8 +192,42 @@ export default function App() {
 
       try {
         const state = await invoke<ControllerState>("get_controller_state");
-        diagnostic("frontend", "get_controller_state_resolved");
         if (!mounted) return;
+        if (performance.now() - lastLatencyMetricsAt >= 250) {
+          lastLatencyMetricsAt = performance.now();
+          void invoke<HidLatencyMetrics>("get_hid_latency_metrics")
+            .then((metrics) => { if (mounted) setHidLatency(metrics); })
+            .catch(() => { if (mounted) setHidLatency(null); });
+        }
+        if (latencyRunningRef.current) {
+          const now = performance.now();
+          const tracker = latencyRef.current;
+          if (tracker.lastAt > 0) {
+            tracker.intervals.push(now - tracker.lastAt);
+            if (tracker.intervals.length > 6000) tracker.intervals.shift();
+          }
+          tracker.lastAt = now;
+          // Count only actual controls. reportAgeMs and battery metadata can change
+          // between polls without the user touching the controller.
+          const currentInput = state.input;
+          const fingerprint = currentInput ? JSON.stringify([
+            currentInput.leftStickX, currentInput.leftStickY,
+            currentInput.rightStickX, currentInput.rightStickY,
+            currentInput.leftTrigger, currentInput.rightTrigger, currentInput.dpad,
+            currentInput.cross, currentInput.circle, currentInput.square, currentInput.triangle,
+            currentInput.l1, currentInput.r1, currentInput.l2Pressed, currentInput.r2Pressed,
+            currentInput.create, currentInput.options, currentInput.l3, currentInput.r3,
+            currentInput.ps, currentInput.touchpadClick, currentInput.mute,
+          ]) : "disconnected";
+          if (tracker.lastInput && fingerprint !== tracker.lastInput) tracker.changes += 1;
+          tracker.lastInput = fingerprint;
+          const sorted = [...tracker.intervals].sort((a, b) => a - b);
+          const average = sorted.length ? sorted.reduce((sum, value) => sum + value, 0) / sorted.length : 0;
+          const p95 = sorted.length ? sorted[Math.min(sorted.length - 1, Math.ceil(sorted.length * 0.95) - 1)] : 0;
+          const maximum = sorted.length ? sorted[sorted.length - 1] : 0;
+          const variance = sorted.length ? sorted.reduce((sum, value) => sum + (value - average) ** 2, 0) / sorted.length : 0;
+          setLatencyStats({ samples: sorted.length, average, p95, maximum, jitter: Math.sqrt(variance), changes: tracker.changes, lastInterval: tracker.intervals[tracker.intervals.length - 1] ?? 0 });
+        }
         setDevices(state.devices);
         setInput(state.input);
         setRuntimeError(state.lastError ?? "");
@@ -188,9 +240,10 @@ export default function App() {
     };
 
     void refresh();
-    // The HID worker samples the physical device continuously; this only
-    // refreshes the UI from its in-memory state cache.
-    const timer = window.setInterval(() => { void refresh(); }, 1000);
+    // The HID worker samples continuously; refresh the cached state at 60 Hz so
+    // button, trigger and stick feedback feels immediate in the controller tester.
+    // The in-flight guard prevents overlapping Tauri IPC requests under load.
+    const timer = window.setInterval(() => { void refresh(); }, 16);
 
     void invoke<GameProfile[]>("get_game_profiles")
       .then((saved) => {
@@ -576,6 +629,65 @@ export default function App() {
               {hardwareMessage && <p className="output-feedback">{hardwareMessage}</p>}
             </section>
 
+          </div>
+        ) : active === "latency" ? (
+          <div className="console-page latency-page">
+            <div className="console-page-heading"><div className="console-eyebrow">CONTROLLER HUB / PERFORMANCE</div><h1>Latency Lab</h1><p>Echtzeitmessung, Auswertung und Vergleich deiner DualSense-Eingaben.</p></div>
+            <section className="latency-status-card">
+              <div className="latency-status-copy"><span className={"latency-live-dot " + (latencyRunning ? "active" : "")} /><div><strong>{latencyRunning ? "Messung läuft" : "Messung pausiert"}</strong><small>{connected ? "DualSense über USB erkannt" : "Controller verbinden, um Eingaben zu messen"}</small></div></div>
+              <button className="console-primary-button" disabled={!connected && !latencyRunning} onClick={() => {
+                if (latencyRunning) {
+                  latencyRunningRef.current = false;
+                  setLatencyRunning(false);
+                  const session = {
+                    date: new Date().toLocaleString("de-DE"),
+                    samples: latencyStats.samples,
+                    average: latencyStats.average,
+                    p95: latencyStats.p95,
+                    maximum: latencyStats.maximum,
+                    jitter: latencyStats.jitter,
+                    changes: latencyStats.changes,
+                    usbAverage: hidLatency?.averageIntervalUs != null ? hidLatency.averageIntervalUs / 1000 : null,
+                    usbP95: hidLatency?.p95IntervalUs != null ? hidLatency.p95IntervalUs / 1000 : null,
+                    usbP99: hidLatency?.p99IntervalUs != null ? hidLatency.p99IntervalUs / 1000 : null,
+                    usbJitter: hidLatency?.jitterUs != null ? hidLatency.jitterUs / 1000 : null,
+                    usbGaps: hidLatency?.reportGapsOver10ms ?? 0,
+                  };
+                  setLatencySessions((current) => {
+                    const next = [session, ...current].slice(0, 20);
+                    try { localStorage.setItem("controllerHubLatencySessions", JSON.stringify(next)); } catch { /* Storage is optional. */ }
+                    return next;
+                  });
+                } else {
+                  void invoke("reset_hid_latency_metrics").catch((error) => setRuntimeError("USB-Messung konnte nicht zurückgesetzt werden: " + String(error)));
+                  latencyRef.current = { lastAt: 0, intervals: [], lastInput: "", changes: 0 };
+                  latencyRunningRef.current = true;
+                  setLatencyStats({ samples: 0, average: 0, p95: 0, maximum: 0, jitter: 0, changes: 0, lastInterval: 0 });
+                  setLatencyRunning(true);
+                }
+              }}>{latencyRunning ? "Messung beenden & speichern" : "Messung starten"}</button>
+            </section>
+            <section className="tester-card latency-explainer">
+              <div className="tester-card-heading"><div><div className="console-eyebrow">NATIVE USB-HID-TELEMETRIE</div><h2>Empfang der Controller-Reports</h2></div><span className="tester-output-tag">{hidLatency?.connected ? "LIVE" : "WARTET"}</span></div>
+              <div className="latency-metric-grid">
+                <article className="latency-metric-card"><span>Ø REPORT-ABSTAND</span><strong>{hidLatency?.averageIntervalUs != null ? (hidLatency.averageIntervalUs / 1000).toFixed(2) : "—"} <small>ms</small></strong><em>Monotone Zeitstempel direkt nach HID-Report-Empfang</em></article>
+                <article className="latency-metric-card"><span>MEDIAN</span><strong>{hidLatency?.medianIntervalUs != null ? (hidLatency.medianIntervalUs / 1000).toFixed(2) : "—"} <small>ms</small></strong><em>50. Perzentil der Report-Abstände</em></article>
+                <article className="latency-metric-card"><span>P95 / P99</span><strong>{hidLatency?.p95IntervalUs != null ? (hidLatency.p95IntervalUs / 1000).toFixed(2) : "—"} <small>/ {hidLatency?.p99IntervalUs != null ? (hidLatency.p99IntervalUs / 1000).toFixed(2) : "—"} ms</small></strong><em>Hohe Perzentile der Empfangsabstände</em></article>
+                <article className="latency-metric-card"><span>MAXIMALER ABSTAND</span><strong>{hidLatency?.maximumIntervalUs != null ? (hidLatency.maximumIntervalUs / 1000).toFixed(2) : "—"} <small>ms</small></strong><em>Größter Abstand im rollierenden Fenster</em></article>
+                <article className="latency-metric-card"><span>JITTER</span><strong>{hidLatency?.jitterUs != null ? (hidLatency.jitterUs / 1000).toFixed(2) : "—"} <small>ms</small></strong><em>Standardabweichung der Report-Abstände</em></article>
+                <article className="latency-metric-card"><span>LETZTER REPORT</span><strong>{hidLatency?.lastReportAgeUs != null ? (hidLatency.lastReportAgeUs / 1000).toFixed(2) : "—"} <small>ms alt</small></strong><em>{hidLatency?.reportCount.toLocaleString("de-DE") ?? "0"} Reports empfangen</em></article>
+                <article className="latency-metric-card"><span>REPORT-LÜCKEN ÜBER 10 MS</span><strong>{hidLatency?.reportGapsOver10ms.toLocaleString("de-DE") ?? "—"}</strong><em>Empfangsabstände über 10 ms, kumulativ seit Verbindung</em></article>
+                <article className="latency-metric-card"><span>USB-REPORT-INTERVALLE</span><strong>{hidLatency?.intervalSamples.toLocaleString("de-DE") ?? "—"}</strong><em>Bis zu 4.096 letzte Intervalle in der Statistik</em></article>
+                <article className="latency-metric-card"><span>LETZTES INTERVALL</span><strong>{hidLatency?.lastIntervalUs != null ? (hidLatency.lastIntervalUs / 1000).toFixed(2) : "—"} <small>ms</small></strong><em>Abstand zwischen den zwei letzten Reports</em></article>
+              </div>
+            </section>
+            <div className="latency-metric-grid">
+              <article className="latency-metric-card"><span>Ø APP-ABFRAGE</span><strong>{latencyStats.average.toFixed(2)} <small>ms</small></strong><em>Separater Abstand erfolgreicher UI-Abfragen</em></article>
+              <article className="latency-metric-card"><span>P95 APP-ABFRAGE</span><strong>{latencyStats.p95.toFixed(2)} <small>ms</small></strong><em>95 % der UI-Abfrageabstände liegen darunter</em></article>
+              <article className="latency-metric-card"><span>ERKANNTE ZUSTANDSÄNDERUNGEN</span><strong>{latencyStats.changes.toLocaleString("de-DE")}</strong><em>In der Oberfläche beobachtete Eingabeänderungen</em></article>
+            </div>
+            <section className="tester-card latency-explainer"><div className="tester-card-heading"><div><div className="console-eyebrow">MESSGRENZEN</div><h2>Was diese Messung aussagt</h2></div><span className="tester-output-tag">SOFTWAREMESSUNG</span></div><p>Die nativen Werte werden direkt nach dem erfolgreichen USB-HID-Report-Empfang mit einer monotonen Hochleistungsuhr erfasst. Angezeigt werden die Abstände zwischen empfangenen Reports – nicht die elektrische Bus-Pollingrate und nicht die physische Taste-zu-Report-Latenz. Die App-Abfragewerte sind davon getrennt.</p><p>Die Report-Statistik wertet ein rollierendes Fenster der letzten 4.096 Intervalle aus. Report-Lücken über 10 ms werden separat gezählt. So können wir USB-Empfang und App-Aktualisierung getrennt untersuchen und nach Optimierungen vergleichen.</p></section>
+            <section className="tester-card latency-history-card"><div className="tester-card-heading"><div><div className="console-eyebrow">VERLAUF</div><h2>Gespeicherte Messsitzungen</h2></div><button className="profile-cancel-button" onClick={() => { setLatencySessions([]); try { localStorage.removeItem("controllerHubLatencySessions"); } catch { /* Storage is optional. */ } }}>Verlauf löschen</button></div>{latencySessions.length ? <div className="latency-history-list">{latencySessions.map((session, index) => <div className="latency-history-row" key={session.date + index}><div><strong>{session.date}</strong><small>{session.samples.toLocaleString("de-DE")} Intervalle · {session.changes.toLocaleString("de-DE")} Änderungen</small></div><span>Ø {session.average.toFixed(2)} ms</span><span>P95 {session.p95.toFixed(2)} ms</span><span>Jitter {session.jitter.toFixed(2)} ms</span>{session.usbAverage != null && <span>USB Ø {session.usbAverage.toFixed(2)} ms</span>}{session.usbP95 != null && <span>USB P95 {session.usbP95.toFixed(2)} ms</span>}{session.usbP99 != null && <span>USB P99 {session.usbP99.toFixed(2)} ms</span>}{session.usbGaps != null && <span>USB-Lücken {session.usbGaps}</span>}</div>)}</div> : <p className="tester-footnote">Noch keine gespeicherten Messungen. Starte eine Messung und beende sie, um eine Sitzung abzulegen.</p>}</section>
           </div>
         ) : active === "profiles" ? (
           <div className="console-page">

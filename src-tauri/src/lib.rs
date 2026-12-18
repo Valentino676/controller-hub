@@ -58,6 +58,18 @@ async fn get_controller_state(
 }
 
 #[tauri::command]
+fn get_hid_latency_metrics(
+    service: State<'_, controller::ControllerService>,
+) -> controller::HidLatencyMetrics {
+    service.latency_metrics()
+}
+
+#[tauri::command]
+fn reset_hid_latency_metrics(service: State<'_, controller::ControllerService>) {
+    service.reset_latency_metrics();
+}
+
+#[tauri::command]
 async fn get_controller_snapshot(
     service: State<'_, controller::ControllerService>,
 ) -> Result<controller::ControllerSnapshot, String> {
@@ -271,6 +283,8 @@ pub fn run() {
         write_startup_diagnostic,
         get_runtime_status,
         get_controller_state,
+        get_hid_latency_metrics,
+        reset_hid_latency_metrics,
         get_controller_snapshot,
         get_detected_controllers,
         get_controller_input,
@@ -291,6 +305,8 @@ pub fn run() {
         write_startup_diagnostic,
         get_runtime_status,
         get_controller_state,
+        get_hid_latency_metrics,
+        reset_hid_latency_metrics,
         get_controller_snapshot,
         get_detected_controllers,
         get_controller_input,
