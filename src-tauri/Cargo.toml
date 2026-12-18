@@ -5,6 +5,10 @@ description = "PlayStation-first controller companion for Windows"
 authors = ["Controller Hub"]
 edition = "2021"
 
+[features]
+default = []
+fivem-xinput = []
+
 [lib]
 name = "controller_hub_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
