@@ -7,12 +7,12 @@ function fail(message) {
 }
 
 const base = process.argv[2]?.trim();
-const run = process.env.GITHUB_RUN_NUMBER;
-const attempt = process.env.GITHUB_RUN_ATTEMPT;
-if (!/^\d+\.\d+\.\d+$/.test(base || '')) fail('base version must be stable SemVer, e.g. 0.2.0.');
-if (!/^\d+$/.test(run || '') || Number(run) < 1) fail('GITHUB_RUN_NUMBER must be positive.');
-if (!/^\d+$/.test(attempt || '') || Number(attempt) < 1) fail('GITHUB_RUN_ATTEMPT must be positive.');
-const version = base + '-dev.' + run + '.' + attempt;
+const sequence = process.env.DEV_VERSION_SEQUENCE;
+if (!/^\d+\.\d+\.\d+$/.test(base || '')) fail('base version must be stable SemVer, e.g. 0.2.1.');
+if (!/^\d+$/.test(sequence || '') || Number(sequence) < 1) {
+  fail('DEV_VERSION_SEQUENCE must be the next positive, monotonically increasing development sequence.');
+}
+const version = base + '-dev.' + Number(sequence);
 
 function json(path) {
   try { return JSON.parse(readFileSync(resolve(path), 'utf8')); }
