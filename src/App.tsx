@@ -650,10 +650,10 @@ export default function App() {
               <div className="update-console-copy">
                 <div className="console-eyebrow">VIRTUAL-CONTROLLER-TREIBER</div>
                 <h2>HIDMaestro</h2>
-                <p>{driverMessage || "Installiert den benötigten Treiber unabhängig vom Start des FiveM-Modus. Dafür sind Windows-Administratorrechte erforderlich."}</p>
+                <p>{driverMessage || "Prüft den installierten HIDMaestro-Treiber und vergleicht seine Version mit dem mitgelieferten SDK. Installiert, aktualisiert oder behält eine neuere Version; Windows-Administratorrechte sind erforderlich."}</p>
               </div>
               <button className="console-primary-button" onClick={() => void installDriver()} disabled={driverBusy || fivemRunning}>
-                <ShieldCheck size={17}/>{driverBusy ? "Installiere …" : "Treiber installieren"}
+                <ShieldCheck size={17}/>{driverBusy ? "Prüfe / aktualisiere …" : "Treiber prüfen / aktualisieren"}
               </button>
             </section>}
             <section className="update-channel-card"><div><strong>Development Channel</strong><span>Signierte Entwicklungsversionen und neue Funktionen vor dem öffentlichen Release.</span></div><span className="channel-state">AKTIV</span></section>
