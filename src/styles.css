@@ -17,47 +17,7 @@ html, body, #root { width: 100%; min-width: 900px; min-height: 100%; margin: 0; 
 body { min-height: 100vh; background: #030711; }
 button { font: inherit; }
 button:focus-visible { outline: 2px solid #60a5ff; outline-offset: 3px; }
-.window-titlebar {
-  position: fixed;
-  z-index: 100;
-  top: 0;
-  right: 0;
-  left: 0;
-  height: 36px;
-  user-select: none;
-  pointer-events: auto;
-}
-.window-drag-region {
-  position: absolute;
-  inset: 0 138px 0 0;
-  z-index: 1;
-  cursor: grab;
-}
-.window-drag-region:active { cursor: grabbing; }
-.window-controls {
-  position: absolute;
-  z-index: 2;
-  top: 0;
-  right: 0;
-  display: flex;
-  height: 36px;
-}
-.window-controls button {
-  display: grid;
-  width: 46px;
-  height: 36px;
-  padding: 0;
-  place-items: center;
-  border: 0;
-  border-radius: 0;
-  color: #e8edf6;
-  background: transparent;
-  cursor: pointer;
-  transition: background .12s ease, color .12s ease;
-}
-.window-controls button:hover { background: rgba(136, 158, 194, .18); }
-.window-controls button:active { background: rgba(136, 158, 194, .28); }
-.window-controls button.window-close:hover { color: #fff; background: #c42b36; }
+.window-titlebar { display: none; }
 
 .app-shell {
   display: grid;
