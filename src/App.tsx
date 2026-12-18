@@ -125,7 +125,9 @@ export default function App() {
   const [driverMessage, setDriverMessage] = useState("");
   const [latencyRunning, setLatencyRunning] = useState(false);
   const [latencyStats, setLatencyStats] = useState({ samples: 0, average: 0, p95: 0, maximum: 0, jitter: 0, changes: 0, lastInterval: 0 });
-  const [latencySessions, setLatencySessions] = useState<Array<{ date: string; samples: number; average: number; p95: number; maximum: number; jitter: number; changes: number }>>([]);
+  const [latencySessions, setLatencySessions] = useState<Array<{ date: string; samples: number; average: number; p95: number; maximum: number; jitter: number; changes: number }>>(() => {
+    try { return JSON.parse(localStorage.getItem("controllerHubLatencySessions") ?? "[]"); } catch { return []; }
+  });
   const latencyRef = useRef({ lastAt: 0, intervals: [] as number[], lastInput: "", changes: 0 });
 
   useEffect(() => {
