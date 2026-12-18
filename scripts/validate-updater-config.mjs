@@ -24,6 +24,13 @@ const dev = loadConfig('src-tauri/tauri.dev.conf.json');
 const release = loadConfig('src-tauri/tauri.release.conf.json');
 const configs = [base, dev, release];
 
+if (base.identifier !== 'com.controllerhub.desktop' || dev.identifier !== 'com.controllerhub.desktop.dev') {
+  fail('stable and development builds must use distinct, explicitly assigned application identifiers.');
+}
+if (base.productName !== 'Controller Hub' || dev.productName !== 'Controller Hub Dev') {
+  fail('stable and development builds must have distinct product names.');
+}
+
 for (const [index, config] of configs.entries()) {
   if (config.plugins?.updater?.requireSignedVersion !== true) {
     fail('requireSignedVersion must be true in updater config ' + (index + 1) + '.');
