@@ -287,6 +287,7 @@ pub fn run() {
         apply_trigger_preset,
         test_controller_rumble,
         get_game_profiles,
+        get_running_game_profile,
         save_game_profile
     ]);
 
