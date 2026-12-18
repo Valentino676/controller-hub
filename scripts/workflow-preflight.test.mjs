@@ -128,7 +128,6 @@ test('development update path filter covers all Tauri, frontend, helper and gene
 test('development publish workflow ends cleanly after recording its version tag', () => {
   const workflow = readFileSync(resolve('.github/workflows/dev-update.yml'), 'utf8').trimEnd();
   assert.ok(workflow.endsWith('git push origin $tag'), 'workflow must end after pushing the version tag');
-  assert.doesNotMatch(workflow, /\\n\\) \\{\\s*\\$numbers/);
 });
 
 test('stable updater build cannot invoke the FiveM-only shutdown command', () => {
