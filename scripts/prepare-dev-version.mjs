@@ -9,8 +9,8 @@ function fail(message) {
 const base = process.argv[2]?.trim();
 const sequence = process.env.DEV_VERSION_SEQUENCE;
 if (!/^\d+\.\d+\.\d+$/.test(base || '')) fail('base version must be stable SemVer, e.g. 0.2.1.');
-if (!/^\d+$/.test(sequence || '') || Number(sequence) < 1) {
-  fail('DEV_VERSION_SEQUENCE must be the next positive, monotonically increasing development sequence.');
+if (!/^\d+$/.test(sequence || '') || Number(sequence) < 0) {
+  fail('DEV_VERSION_SEQUENCE must be the non-negative, monotonically increasing development sequence.');
 }
 const version = base + '-dev.1.0.' + Number(sequence);
 
