@@ -79,7 +79,7 @@ impl LatencyAccumulator {
     }
 
     fn reset_connection(&mut self) {
-        self.last_report_at = None;
+        *self = Self::default();
     }
 }
 
@@ -144,6 +144,10 @@ impl ControllerService {
         let mut snapshot = self.latency_metrics.lock().unwrap_or_else(|p| p.into_inner()).snapshot();
         snapshot.connected = connected && snapshot.last_report_age_us.is_some_and(|age| age <= 250_000);
         snapshot
+    }
+
+    pub fn reset_latency_metrics(&self) {
+        *self.latency_metrics.lock().unwrap_or_else(|p| p.into_inner()) = LatencyAccumulator::default();
     }
 
     pub fn snapshot(&self) -> Result<ControllerSnapshot, String> {
