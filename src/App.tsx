@@ -176,6 +176,7 @@ export default function App() {
         if (mounted) setProfileError(String(e));
       });
 
+    let fiveMTimer: number | undefined;
     if (FIVEM_ENABLED) {
     const refreshFiveMStatus = async () => {
       try {
@@ -184,14 +185,14 @@ export default function App() {
       } catch { /* FiveM commands are available in the integrated build. */ }
     };
     void refreshFiveMStatus();
-    const fiveMTimer = window.setInterval(() => { void refreshFiveMStatus(); }, 750);
+    fiveMTimer = window.setInterval(() => { void refreshFiveMStatus(); }, 750);
     }
 
     return () => {
       mounted = false;
       unlistenShutdownBlocked?.();
       window.clearInterval(timer);
-      if (FIVEM_ENABLED) window.clearInterval(fiveMTimer);
+      if (fiveMTimer !== undefined) window.clearInterval(fiveMTimer);
     };
   }, []);
 
