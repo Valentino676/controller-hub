@@ -22,7 +22,7 @@ impl GameProfile {
             || self.executable_names.iter().any(|name| {
                 name.trim().is_empty()
                     || name.contains('/')
-                    || name.contains('\\\\')
+                    || name.contains('\\')
                     || !name.to_ascii_lowercase().ends_with(".exe")
             })
         {
