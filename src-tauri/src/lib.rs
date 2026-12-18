@@ -4,7 +4,9 @@ mod controller;
 mod games;
 
 use serde::Serialize;
-use tauri::{Emitter, Manager, State};
+use tauri::{Manager, State};
+#[cfg(feature = "fivem-xinput")]
+use tauri::Emitter;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
