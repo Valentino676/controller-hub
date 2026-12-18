@@ -608,11 +608,11 @@ export default function App() {
             )}
             <div className="profile-list">
               {profiles.map((profile) => (
-                <article className="profile-row" key={profile.id}>
+                <article className={"profile-row " + (activeGameProfile?.id === profile.id ? "active-profile" : "")} key={profile.id}>
                   <div className="profile-avatar"><Gamepad2 size={22} /></div>
                   <div className="profile-main"><strong>{profile.displayName}</strong><span>{profile.executableNames.join(" · ")}</span></div>
                   <div className="profile-meta"><span>DEADZONE</span><strong>{Math.round(profile.deadzoneLeft * 100)}%</strong></div>
-                  <span className="profile-native">{profile.preferredStrategy === "native_first" ? "NATIVE FIRST" : "KOMPATIBILITÄT"}</span>
+                  <span className="profile-native">{activeGameProfile?.id === profile.id ? "AKTIV" : profile.preferredStrategy === "native_first" ? "NATIVE FIRST" : "KOMPATIBILITÄT"}</span>
                   <button className="profile-edit-button" onClick={() => setEditingProfile({ ...profile, executableNames: [...profile.executableNames] })}>Bearbeiten</button>
                 </article>
               ))}
