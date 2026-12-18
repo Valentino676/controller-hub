@@ -41,7 +41,12 @@ type HidLatencyMetrics = {
   p95IntervalUs: number | null; p99IntervalUs: number | null;
   maximumIntervalUs: number | null; jitterUs: number | null;
   lastIntervalUs: number | null; lastReportAgeUs: number | null;
-  reportGapsOver10ms: number;
+  delayedReportIntervals: number;
+  forwardCount: number;
+  averageForwardAgeUs: number | null;
+  maximumForwardAgeUs: number | null;
+  averagePipeWriteUs: number | null;
+  maximumPipeWriteUs: number | null;
 };
 type GameProfile = {
   id: string; displayName: string; executableNames: string[];
@@ -135,7 +140,7 @@ export default function App() {
   const latencyRunningRef = useRef(false);
   const [hidLatency, setHidLatency] = useState<HidLatencyMetrics | null>(null);
   const [latencyStats, setLatencyStats] = useState({ samples: 0, average: 0, p95: 0, maximum: 0, jitter: 0, changes: 0, lastInterval: 0 });
-  const [latencySessions, setLatencySessions] = useState<Array<{ date: string; samples: number; average: number; p95: number; maximum: number; jitter: number; changes: number; usbAverage?: number | null; usbP95?: number | null; usbP99?: number | null; usbJitter?: number | null; usbGaps?: number }>>(() => {
+  const [latencySessions, setLatencySessions] = useState<Array<{ date: string; samples: number; average: number; p95: number; maximum: number; jitter: number; changes: number; usbAverage?: number | null; usbP95?: number | null; usbP99?: number | null; usbJitter?: number | null; usbDelayed?: number; forwardCount?: number; forwardAge?: number | null; pipeWrite?: number | null }>>(() => {
     try { return JSON.parse(localStorage.getItem("controllerHubLatencySessions") ?? "[]"); } catch { return []; }
   });
   const latencyRef = useRef({ lastAt: 0, intervals: [] as number[], lastInput: "", changes: 0 });
@@ -651,7 +656,10 @@ export default function App() {
                     usbP95: hidLatency?.p95IntervalUs != null ? hidLatency.p95IntervalUs / 1000 : null,
                     usbP99: hidLatency?.p99IntervalUs != null ? hidLatency.p99IntervalUs / 1000 : null,
                     usbJitter: hidLatency?.jitterUs != null ? hidLatency.jitterUs / 1000 : null,
-                    usbGaps: hidLatency?.reportGapsOver10ms ?? 0,
+                    usbDelayed: hidLatency?.delayedReportIntervals ?? 0,
+                    forwardCount: hidLatency?.forwardCount ?? 0,
+                    forwardAge: hidLatency?.averageForwardAgeUs != null ? hidLatency.averageForwardAgeUs / 1000 : null,
+                    pipeWrite: hidLatency?.averagePipeWriteUs != null ? hidLatency.averagePipeWriteUs / 1000 : null,
                   };
                   setLatencySessions((current) => {
                     const next = [session, ...current].slice(0, 20);
@@ -676,8 +684,10 @@ export default function App() {
                 <article className="latency-metric-card"><span>MAXIMALER ABSTAND</span><strong>{hidLatency?.maximumIntervalUs != null ? (hidLatency.maximumIntervalUs / 1000).toFixed(2) : "—"} <small>ms</small></strong><em>Größter Abstand im rollierenden Fenster</em></article>
                 <article className="latency-metric-card"><span>JITTER</span><strong>{hidLatency?.jitterUs != null ? (hidLatency.jitterUs / 1000).toFixed(2) : "—"} <small>ms</small></strong><em>Standardabweichung der Report-Abstände</em></article>
                 <article className="latency-metric-card"><span>LETZTER REPORT</span><strong>{hidLatency?.lastReportAgeUs != null ? (hidLatency.lastReportAgeUs / 1000).toFixed(2) : "—"} <small>ms alt</small></strong><em>{hidLatency?.reportCount.toLocaleString("de-DE") ?? "0"} Reports empfangen</em></article>
-                <article className="latency-metric-card"><span>REPORT-LÜCKEN ÜBER 10 MS</span><strong>{hidLatency?.reportGapsOver10ms.toLocaleString("de-DE") ?? "—"}</strong><em>Empfangsabstände über 10 ms, kumulativ seit Verbindung</em></article>
+                <article className="latency-metric-card"><span>VERSPÄTETE REPORT-ABSTÄNDE</span><strong>{hidLatency?.delayedReportIntervals.toLocaleString("de-DE") ?? "—"}</strong><em>Abstände über dem 1,5-fachen des beobachteten Medians</em></article>
                 <article className="latency-metric-card"><span>USB-REPORT-INTERVALLE</span><strong>{hidLatency?.intervalSamples.toLocaleString("de-DE") ?? "—"}</strong><em>Bis zu 4.096 letzte Intervalle in der Statistik</em></article>
+                <article className="latency-metric-card"><span>REPORT-ALTER BEIM WEITERLEITEN</span><strong>{hidLatency?.averageForwardAgeUs != null ? (hidLatency.averageForwardAgeUs / 1000).toFixed(2) : "—"} <small>ms Ø</small></strong><em>{hidLatency?.forwardCount.toLocaleString("de-DE") ?? "0"} Reports im FiveM-XInput-Pfad weitergeleitet</em></article>
+                <article className="latency-metric-card"><span>PIPE-SCHREIBDAUER</span><strong>{hidLatency?.averagePipeWriteUs != null ? (hidLatency.averagePipeWriteUs / 1000).toFixed(3) : "—"} <small>ms Ø</small></strong><em>Gemessene Dauer von write_all zum XInput-Helfer</em></article>
                 <article className="latency-metric-card"><span>LETZTES INTERVALL</span><strong>{hidLatency?.lastIntervalUs != null ? (hidLatency.lastIntervalUs / 1000).toFixed(2) : "—"} <small>ms</small></strong><em>Abstand zwischen den zwei letzten Reports</em></article>
               </div>
             </section>
@@ -686,8 +696,8 @@ export default function App() {
               <article className="latency-metric-card"><span>P95 APP-ABFRAGE</span><strong>{latencyStats.p95.toFixed(2)} <small>ms</small></strong><em>95 % der UI-Abfrageabstände liegen darunter</em></article>
               <article className="latency-metric-card"><span>ERKANNTE ZUSTANDSÄNDERUNGEN</span><strong>{latencyStats.changes.toLocaleString("de-DE")}</strong><em>In der Oberfläche beobachtete Eingabeänderungen</em></article>
             </div>
-            <section className="tester-card latency-explainer"><div className="tester-card-heading"><div><div className="console-eyebrow">MESSGRENZEN</div><h2>Was diese Messung aussagt</h2></div><span className="tester-output-tag">SOFTWAREMESSUNG</span></div><p>Die nativen Werte werden direkt nach dem erfolgreichen USB-HID-Report-Empfang mit einer monotonen Hochleistungsuhr erfasst. Angezeigt werden die Abstände zwischen empfangenen Reports – nicht die elektrische Bus-Pollingrate und nicht die physische Taste-zu-Report-Latenz. Die App-Abfragewerte sind davon getrennt.</p><p>Die Report-Statistik wertet ein rollierendes Fenster der letzten 4.096 Intervalle aus. Report-Lücken über 10 ms werden separat gezählt. So können wir USB-Empfang und App-Aktualisierung getrennt untersuchen und nach Optimierungen vergleichen.</p></section>
-            <section className="tester-card latency-history-card"><div className="tester-card-heading"><div><div className="console-eyebrow">VERLAUF</div><h2>Gespeicherte Messsitzungen</h2></div><button className="profile-cancel-button" onClick={() => { setLatencySessions([]); try { localStorage.removeItem("controllerHubLatencySessions"); } catch { /* Storage is optional. */ } }}>Verlauf löschen</button></div>{latencySessions.length ? <div className="latency-history-list">{latencySessions.map((session, index) => <div className="latency-history-row" key={session.date + index}><div><strong>{session.date}</strong><small>{session.samples.toLocaleString("de-DE")} Intervalle · {session.changes.toLocaleString("de-DE")} Änderungen</small></div><span>Ø {session.average.toFixed(2)} ms</span><span>P95 {session.p95.toFixed(2)} ms</span><span>Jitter {session.jitter.toFixed(2)} ms</span>{session.usbAverage != null && <span>USB Ø {session.usbAverage.toFixed(2)} ms</span>}{session.usbP95 != null && <span>USB P95 {session.usbP95.toFixed(2)} ms</span>}{session.usbP99 != null && <span>USB P99 {session.usbP99.toFixed(2)} ms</span>}{session.usbGaps != null && <span>USB-Lücken {session.usbGaps}</span>}</div>)}</div> : <p className="tester-footnote">Noch keine gespeicherten Messungen. Starte eine Messung und beende sie, um eine Sitzung abzulegen.</p>}</section>
+            <section className="tester-card latency-explainer"><div className="tester-card-heading"><div><div className="console-eyebrow">MESSGRENZEN</div><h2>Was diese Messung aussagt</h2></div><span className="tester-output-tag">SOFTWAREMESSUNG</span></div><p>Die nativen Werte werden direkt nach dem erfolgreichen USB-HID-Report-Empfang mit einer monotonen Hochleistungsuhr erfasst. Angezeigt werden die Abstände zwischen empfangenen Reports – nicht die elektrische Bus-Pollingrate und nicht die physische Taste-zu-Report-Latenz. Die App-Abfragewerte sind davon getrennt.</p><p>Die Report-Statistik wertet ein rollierendes Fenster der letzten 4.096 Intervalle aus. Verspätete Report-Abstände werden relativ zum beobachteten Median (über 1,5×) gezählt. Im FiveM-XInput-Pfad messen wir zusätzlich das Alter des Reports beim Weiterleiten und die Dauer des Named-Pipe-Schreibvorgangs. Windows-Treiber, virtuelle Geräteverarbeitung und die Reaktion des Spiels liegen außerhalb dieser Messgrenze.</p></section>
+            <section className="tester-card latency-history-card"><div className="tester-card-heading"><div><div className="console-eyebrow">VERLAUF</div><h2>Gespeicherte Messsitzungen</h2></div><button className="profile-cancel-button" onClick={() => { setLatencySessions([]); try { localStorage.removeItem("controllerHubLatencySessions"); } catch { /* Storage is optional. */ } }}>Verlauf löschen</button></div>{latencySessions.length ? <div className="latency-history-list">{latencySessions.map((session, index) => <div className="latency-history-row" key={session.date + index}><div><strong>{session.date}</strong><small>{session.samples.toLocaleString("de-DE")} Intervalle · {session.changes.toLocaleString("de-DE")} Änderungen</small></div><span>Ø {session.average.toFixed(2)} ms</span><span>P95 {session.p95.toFixed(2)} ms</span><span>Jitter {session.jitter.toFixed(2)} ms</span>{session.usbAverage != null && <span>USB Ø {session.usbAverage.toFixed(2)} ms</span>}{session.usbP95 != null && <span>USB P95 {session.usbP95.toFixed(2)} ms</span>}{session.usbP99 != null && <span>USB P99 {session.usbP99.toFixed(2)} ms</span>}{session.usbDelayed != null && <span>Verspätete Abstände {session.usbDelayed}</span>}{session.forwardCount != null && <span>Weiterleitungen {session.forwardCount}</span>}{session.forwardAge != null && <span>Weiterleitungsalter Ø {session.forwardAge.toFixed(2)} ms</span>}{session.pipeWrite != null && <span>Pipe Ø {session.pipeWrite.toFixed(3)} ms</span>}</div>)}</div> : <p className="tester-footnote">Noch keine gespeicherten Messungen. Starte eine Messung und beende sie, um eine Sitzung abzulegen.</p>}</section>
           </div>
         ) : active === "profiles" ? (
           <div className="console-page">
