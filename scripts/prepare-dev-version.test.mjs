@@ -36,7 +36,7 @@ test('updates every manifest and lockfile to the same increasing development ver
   try {
     const result = run(directory);
     assert.equal(result.status, 0, result.stderr);
-    assert.equal(result.stdout, '0.2.1-dev.1');
+    assert.equal(result.stdout, '0.2.1-dev.1.0.0');
 
     const packageJson = JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8'));
     const packageLock = JSON.parse(readFileSync(join(directory, 'package-lock.json'), 'utf8'));
@@ -44,10 +44,10 @@ test('updates every manifest and lockfile to the same increasing development ver
     const cargoToml = readFileSync(join(directory, 'src-tauri/Cargo.toml'), 'utf8');
     const cargoLock = readFileSync(join(directory, 'src-tauri/Cargo.lock'), 'utf8');
 
-    assert.equal(packageJson.version, '0.2.1-dev.1');
-    assert.equal(packageLock.version, '0.2.1-dev.1');
-    assert.equal(packageLock.packages[''].version, '0.2.1-dev.1');
-    assert.equal(tauri.version, '0.2.1-dev.1');
+    assert.equal(packageJson.version, '0.2.1-dev.1.0.0');
+    assert.equal(packageLock.version, '0.2.1-dev.1.0.0');
+    assert.equal(packageLock.packages[''].version, '0.2.1-dev.1.0.0');
+    assert.equal(tauri.version, '0.2.1-dev.1.0.0');
     assert.match(cargoToml, /^version = "0\.2\.1-dev\.1"$/m);
     assert.match(cargoLock, /^version = "0\.2\.1-dev\.1"$/m);
   } finally {
