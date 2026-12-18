@@ -124,3 +124,15 @@ test('development update path filter covers all Tauri, frontend, helper and gene
     assert.ok(workflow.includes(required), 'missing dev-update path filter: ' + required);
   }
 });
+
+test('stable updater build cannot invoke the FiveM-only shutdown command', () => {
+  const app = readFileSync(resolve('src/App.tsx'), 'utf8');
+  const updaterStart = app.indexOf('const installAvailableUpdate = async () => {');
+  const updaterEnd = app.indexOf('const connected =', updaterStart);
+  assert.ok(updaterStart >= 0 && updaterEnd > updaterStart, 'updater handler must exist');
+  const updater = app.slice(updaterStart, updaterEnd);
+  assert.match(updater, /if \(FIVEM_ENABLED\)\s*\{\s*await invoke\("stop_fivem_xinput"\);\s*\}/);
+  const release = readFileSync(resolve('.github/workflows/release.yml'), 'utf8');
+  assert.match(release, /VITE_FIVEM_ENABLED:\s*"false"/);
+  assert.doesNotMatch(release, /--features fivem-xinput/);
+});
