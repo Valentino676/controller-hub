@@ -391,15 +391,18 @@ fn stream_dualsense(
     let first_report_deadline = std::time::Instant::now() + Duration::from_secs(4);
 
     while !stop.load(Ordering::SeqCst) {
-        match controller.latest_input_report() {
-            Some(report) => {
+        match controller.latest_input_report_with_age() {
+            Some((report, report_age_us)) => {
                 if last_report != Some(report) {
+                    let write_started = std::time::Instant::now();
                     if pipe.write_all(&report).is_err() {
                         if let Some(sender) = ready_sender.take() {
                             let _ = sender.send(Err("Die Verbindung zum XInput-Helfer wurde getrennt.".into()));
                         }
                         break;
                     }
+                    let write_us = write_started.elapsed().as_micros().min(u64::MAX as u128) as u64;
+                    controller.record_output_forward(report_age_us, write_us);
                     last_report = Some(report);
                 }
                 neutral_sent = false;
