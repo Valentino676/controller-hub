@@ -25,7 +25,12 @@ struct LatencyAccumulator {
     last_report_at: Option<Instant>,
     intervals_us: VecDeque<u64>,
     report_count: u64,
-    report_gaps_over_10ms: u64,
+    delayed_report_intervals: u64,
+    forward_count: u64,
+    forward_age_total_us: u128,
+    maximum_forward_age_us: u64,
+    pipe_write_total_us: u128,
+    maximum_pipe_write_us: u64,
 }
 
 impl LatencyAccumulator {
@@ -35,8 +40,12 @@ impl LatencyAccumulator {
         self.report_count = self.report_count.saturating_add(1);
         if let Some(previous) = self.last_report_at {
             let interval = received_at.duration_since(previous).as_micros().min(u64::MAX as u128) as u64;
-            if interval > 10_000 {
-                self.report_gaps_over_10ms = self.report_gaps_over_10ms.saturating_add(1);
+            let mut baseline: Vec<u64> = self.intervals_us.iter().copied().collect();
+            baseline.push(interval);
+            baseline.sort_unstable();
+            let median = baseline[baseline.len() / 2];
+            if median > 0 && interval > median.saturating_mul(3) / 2 {
+                self.delayed_report_intervals = self.delayed_report_intervals.saturating_add(1);
             }
             self.intervals_us.push_back(interval);
             if self.intervals_us.len() > Self::MAX_INTERVALS {
@@ -74,8 +83,21 @@ impl LatencyAccumulator {
             jitter_us: jitter,
             last_interval_us: self.intervals_us.back().copied(),
             last_report_age_us: self.last_report_at.map(|t| t.elapsed().as_micros().min(u64::MAX as u128) as u64),
-            report_gaps_over_10ms: self.report_gaps_over_10ms,
+            delayed_report_intervals: self.delayed_report_intervals,
+            forward_count: self.forward_count,
+            average_forward_age_us: (self.forward_count > 0).then(|| self.forward_age_total_us as f64 / self.forward_count as f64),
+            maximum_forward_age_us: (self.forward_count > 0).then_some(self.maximum_forward_age_us),
+            average_pipe_write_us: (self.forward_count > 0).then(|| self.pipe_write_total_us as f64 / self.forward_count as f64),
+            maximum_pipe_write_us: (self.forward_count > 0).then_some(self.maximum_pipe_write_us),
         }
+    }
+
+    fn record_forward(&mut self, report_age_us: u64, pipe_write_us: u64) {
+        self.forward_count = self.forward_count.saturating_add(1);
+        self.forward_age_total_us = self.forward_age_total_us.saturating_add(report_age_us as u128);
+        self.maximum_forward_age_us = self.maximum_forward_age_us.max(report_age_us);
+        self.pipe_write_total_us = self.pipe_write_total_us.saturating_add(pipe_write_us as u128);
+        self.maximum_pipe_write_us = self.maximum_pipe_write_us.max(pipe_write_us);
     }
 
     fn reset_connection(&mut self) {
@@ -131,6 +153,19 @@ impl ControllerService {
             .and_then(|(report, received_at)| {
                 (received_at.elapsed() <= Duration::from_millis(250)).then_some(*report)
             })
+    }
+
+    pub fn latest_input_report_with_age(&self) -> Option<([u8; 64], u64)> {
+        self.latest_report.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref().and_then(|(report, received_at)| {
+                let age = received_at.elapsed();
+                (age <= Duration::from_millis(250)).then_some((*report, age.as_micros().min(u64::MAX as u128) as u64))
+            })
+    }
+
+    pub fn record_output_forward(&self, report_age_us: u64, pipe_write_us: u64) {
+        self.latency_metrics.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+            .record_forward(report_age_us, pipe_write_us);
     }
 
     pub fn state(&self) -> Result<ControllerState, String> {
