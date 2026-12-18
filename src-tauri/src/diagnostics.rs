@@ -17,7 +17,7 @@ pub fn record(component: &str, message: &str) {
             std::process::id(),
             std::thread::current().name().unwrap_or("unnamed"),
             component,
-            message.replace(['\\r', '\\n'], " ")
+            message.replace('\r', " ").replace('\n', " ")
         );
     }
 }
