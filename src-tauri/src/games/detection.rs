@@ -46,7 +46,7 @@ fn find_profile_for_processes(profiles: &[GameProfile], processes: &[String]) ->
 
     for (profile, pattern) in &candidates {
         if processes.iter().any(|process| executable_matches(pattern, process)) {
-            return Some((*profile).clone());
+            return Some((**profile).clone());
         }
     }
     None
