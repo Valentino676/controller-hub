@@ -23,7 +23,7 @@ function createFixture() {
   return directory;
 }
 
-function run(directory, args = ['0.2.1'], sequence = '1') {
+function run(directory, args = ['0.2.1'], sequence = '0') {
   return spawnSync(process.execPath, [scriptPath, ...args], {
     cwd: directory,
     encoding: 'utf8',
@@ -48,8 +48,8 @@ test('updates every manifest and lockfile to the same increasing development ver
     assert.equal(packageLock.version, '0.2.1-dev.1.0.0');
     assert.equal(packageLock.packages[''].version, '0.2.1-dev.1.0.0');
     assert.equal(tauri.version, '0.2.1-dev.1.0.0');
-    assert.match(cargoToml, /^version = "0\.2\.1-dev\.1"$/m);
-    assert.match(cargoLock, /^version = "0\.2\.1-dev\.1"$/m);
+    assert.match(cargoToml, /^version = "0\\.2\\.1-dev\\.1\\.0\\.0"$/m);
+    assert.match(cargoLock, /^version = "0\\.2\\.1-dev\\.1\\.0\\.0"$/m);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
