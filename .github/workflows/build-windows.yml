@@ -28,36 +28,7 @@ jobs:
           dotnet-version: 10.0.x
 
       - name: Build and verify the pinned HIDMaestro XInput helper
-        shell: pwsh
-        run: |
-          $archive = Join-Path $env:RUNNER_TEMP 'HIDMaestro-v2.4.2.zip'
-          $extract = Join-Path $env:RUNNER_TEMP 'HIDMaestro-v2.4.2'
-          $url = 'https://github.com/hifihedgehog/HIDMaestro/releases/download/v2.4.2/HIDMaestro-v2.4.2.zip'
-          $expected = '3ad70c8e93a8984eb340faab3cbc72549432971cb8677b9c5eae5faa51a15f36'
-          Invoke-WebRequest -Uri $url -OutFile $archive
-          $actual = (Get-FileHash -Path $archive -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($actual -ne $expected) { throw "HIDMaestro release hash mismatch: $actual" }
-          Expand-Archive -Path $archive -DestinationPath $extract -Force
-          $sdk = Get-ChildItem -Path $extract -Filter 'HIDMaestro.Core.dll' -Recurse | Select-Object -First 1
-          if (-not $sdk) { throw 'HIDMaestro.Core.dll is missing from the verified release archive.' }
-          New-Item -ItemType Directory -Force -Path 'tools/fivem-xinput-helper/lib' | Out-Null
-          Copy-Item $sdk.FullName 'tools/fivem-xinput-helper/lib/HIDMaestro.Core.dll' -Force
-          dotnet run --project tools/fivem-xinput-helper/FiveMInputBridge.csproj -c Release -- --self-test
-          if ($LASTEXITCODE -ne 0) { throw 'FiveM XInput helper self-tests failed.' }
-          New-Item -ItemType Directory -Force -Path 'src-tauri/resources' | Out-Null
-          dotnet publish tools/fivem-xinput-helper/FiveMInputBridge.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o 'src-tauri/resources/xinput-helper-build'
-          if ($LASTEXITCODE -ne 0) { throw 'FiveM XInput helper publish failed.' }
-          Copy-Item 'src-tauri/resources/xinput-helper-build/FiveMInputBridge.exe' 'src-tauri/resources/controller-hub-xinput-helper.exe' -Force
-          $license = Get-ChildItem -Path $extract -Filter 'LICENSE' -Recurse | Select-Object -First 1
-          $notices = Get-ChildItem -Path $extract -Filter 'THIRD-PARTY-NOTICES.txt' -Recurse | Select-Object -First 1
-          if (-not $license -or -not $notices) { throw 'Required HIDMaestro license notices are missing.' }
-          Copy-Item $license.FullName 'src-tauri/resources/HIDMAESTRO-LICENSE.txt' -Force
-          Copy-Item $notices.FullName 'src-tauri/resources/HIDMAESTRO-THIRD-PARTY-NOTICES.txt' -Force
-          $uninstaller = Get-ChildItem -Path $extract -Filter 'HIDMaestroUninstall.exe' -Recurse | Select-Object -First 1
-          if (-not $uninstaller) { throw 'HIDMaestroUninstall.exe is missing from the verified release archive.' }
-          Copy-Item $uninstaller.FullName 'src-tauri/resources/HIDMaestroUninstall.exe' -Force
-          Remove-Item 'src-tauri/resources/xinput-helper-build' -Recurse -Force
-
+        uses: ./.github/actions/build-fivem-helper
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: stable
