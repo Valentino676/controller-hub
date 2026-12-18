@@ -6,3 +6,17 @@ src-tauri/gen/
 .env
 .env.*
 !.env.example
+
+# Local build and IDE output
+**/bin/
+**/obj/
+.vs/
+*.user
+*.suo
+
+# Generated HIDMaestro helper payload (downloaded and verified in CI)
+src-tauri/resources/controller-hub-xinput-helper.exe
+src-tauri/resources/HIDMAESTRO-LICENSE.txt
+src-tauri/resources/HIDMAESTRO-THIRD-PARTY-NOTICES.txt
+src-tauri/resources/HIDMaestroUninstall.exe
+src-tauri/resources/xinput-helper-build/
