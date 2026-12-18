@@ -141,7 +141,7 @@ pub fn start(
     let pipe_name = format!("controllerhub-xinput-{}-{nonce}", std::process::id());
     let escaped_helper = helper.to_string_lossy().replace('\'', "''");
     let script = format!(
-        "$process = Start-Process -FilePath '{escaped_helper}' -ArgumentList @('--pipe','{pipe_name}') -WindowStyle Hidden -Verb RunAs -PassThru; $process.Id"
+        "Start-Process -FilePath '{escaped_helper}' -ArgumentList @('--pipe','{pipe_name}') -WindowStyle Hidden -Verb RunAs"
     );
 
     let launch = Command::new("powershell.exe")
@@ -156,9 +156,6 @@ pub fn start(
             format!("Der Helfer konnte nicht gestartet werden: {detail}")
         });
     }
-    let helper_pid: u32 = String::from_utf8_lossy(&launch.stdout).trim().parse()
-        .map_err(|_| "Die Prozess-ID des erhöhten XInput-Helfers konnte nicht ermittelt werden.".to_string())?;
-
     let pipe_path = format!(r"\\.\pipe\{pipe_name}");
     let deadline = Instant::now() + Duration::from_secs(30);
     let mut pipe: Option<File> = None;
@@ -179,21 +176,19 @@ pub fn start(
         format!("Keine Verbindung zum erhöhten XInput-Helfer. {last_error}")
     })?;
 
-    let mut response = Vec::new();
-    loop {
-        let mut byte = [0u8; 1];
-        pipe.read_exact(&mut byte)
-            .map_err(|error| format!("Keine Rückmeldung vom XInput-Helfer: {error}"))?;
-        if byte[0] == b'\n' {
-            break;
-        }
-        if response.len() >= 2048 {
-            return Err("Ungültige Rückmeldung vom XInput-Helfer.".into());
-        }
-        response.push(byte[0]);
-    }
-    let response = String::from_utf8_lossy(&response).trim().to_string();
+    let hello = read_pipe_line(&mut pipe)
+        .map_err(|error| format!("Keine Prozessbestätigung vom XInput-Helfer: {error}"))?;
+    let helper_pid: u32 = hello
+        .strip_prefix("HELLO:")
+        .and_then(|value| value.parse().ok())
+        .filter(|pid| *pid > 0)
+        .ok_or_else(|| format!("Ungültige Prozessbestätigung vom XInput-Helfer: {hello}"))?;
+
+    let response = read_pipe_line(&mut pipe)
+        .map_err(|error| format!("Keine Rückmeldung vom XInput-Helfer: {error}"))?;
     let Some(driver_outcome) = response.strip_prefix("READY:") else {
+        drop(pipe);
+        let _ = wait_for_helper_exit(helper_pid, 12);
         return Err(format!("XInput-Helfer konnte nicht gestartet werden: {response}"));
     };
     if driver_outcome.is_empty() {
@@ -227,6 +222,38 @@ pub fn start(
             let _ = worker.join();
             Err(format!("DualSense-Eingabedaten konnten nicht an XInput übertragen werden: {error}"))
         }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn read_pipe_line(reader: &mut impl std::io::Read) -> Result<String, String> {
+    use std::io::Read;
+    let mut response = Vec::new();
+    loop {
+        let mut byte = [0u8; 1];
+        reader.read_exact(&mut byte).map_err(|error| error.to_string())?;
+        if byte[0] == b'\n' {
+            return Ok(String::from_utf8_lossy(&response).trim().to_string());
+        }
+        if response.len() >= 2048 {
+            return Err("Ungültige Rückmeldung vom XInput-Helfer.".into());
+        }
+        response.push(byte[0]);
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn wait_for_helper_exit(pid: u32, timeout_seconds: u32) -> Result<(), String> {
+    use std::process::Command;
+    let script = format!(
+        "Wait-Process -Id {pid} -Timeout {timeout_seconds} -ErrorAction SilentlyContinue; if (Get-Process -Id {pid} -ErrorAction SilentlyContinue) {{ exit 1 }} else {{ exit 0 }}"
+    );
+    let result = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .output()
+        .map_err(|error| format!("Helper-Prozessstatus konnte nicht geprüft werden: {error}"))?;
+    if result.status.success() { Ok(()) } else {
+        Err("Der XInput-Helfer hat sein Prozessende nicht bestätigt.".into())
     }
 }
 
