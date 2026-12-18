@@ -1,39 +1,130 @@
 # Controller Hub
 
-Windows 11 DualSense Controller Hub — experimental USB-first development channel.
+**A Windows companion for the PlayStation DualSense controller.**
 
-**Status:** Experimental. The USB DualSense path and FiveM XInput bridge require physical Windows hardware and in-game validation; automated CI alone does not establish compatibility.
+Controller Hub is a Windows desktop application focused on USB-first DualSense support and carefully isolated compatibility features. The project is currently in active development; hardware behavior and FiveM gameplay compatibility are still being validated.
 
-## Current milestone
-- Tauri 2 + React/TypeScript frontend and Rust backend.
-- USB DualSense / DualSense Edge HID detection and a shared input-report worker.
-- Preliminary USB input report parsing and tested output-report layout generation.
-- Experimental rumble / adaptive-trigger test commands; physical controller behavior remains unverified.
-- Experimental FiveM XInput bridge using a bundled, self-contained HIDMaestro helper; USB only.
-- Windows CI validation (frontend build and Rust tests) plus a separate signed GitHub Releases workflow.
+<p align="center">
+  <strong>Windows · Tauri 2 · Rust · React · TypeScript</strong>
+</p>
 
-## Not implemented or verified yet
-- The FiveM XInput bridge is not yet confirmed in real gameplay; virtual-device installation and reconnect behavior need manual testing.
-- No robust automatic game detection or profile switching.
-- Bluetooth is not supported by the FiveM bridge.
-- The development helper is not Authenticode-signed; do not treat the integration as production-ready.
-- Adaptive triggers and rumble must be treated as experimental until tested on a real DualSense over USB.
+---
 
-## In-app updates
+## Project status
 
-Controller Hub has separate signed development and stable update feeds. The signed development updater uses a key-pair preflight before publishing to the `dev` prerelease. The FiveM build workflow verifies the pinned HIDMaestro archive, builds and self-tests the helper, then packages it with the app. A successful CI build still requires physical USB and in-game FiveM testing. Stable releases remain separate. See `docs/SECURE-UPDATES.md`.
+| Area | Status |
+| --- | --- |
+| Windows desktop application | Implemented |
+| DualSense / DualSense Edge USB detection | Implemented; hardware validation ongoing |
+| Input-report handling | Implemented; device testing ongoing |
+| Battery and controller state | Implemented; hardware validation ongoing |
+| Rumble and adaptive-trigger commands | Experimental; physical behavior not yet fully verified |
+| FiveM XInput compatibility | Experimental; requires real FiveM testing |
+| Bluetooth FiveM support | Not implemented |
+| Automatic game detection and profile switching | Not implemented |
 
-## Development
+> **Important:** A successful automated build confirms that the code compiles and the configured tests pass. It does not prove that every controller, driver, or FiveM setup works correctly on a physical Windows PC.
 
-Requires Node.js, Rust stable with the MSVC toolchain, .NET 10 SDK for the FiveM helper, and the Tauri 2 Windows prerequisites.
+## Features
+
+- **DualSense-focused design** — built around the PlayStation controller experience.
+- **USB-first device support** — detection and input handling for DualSense and DualSense Edge.
+- **Controller state** — input and battery information exposed by the connected device.
+- **Experimental output support** — rumble and adaptive-trigger commands remain under hardware validation.
+- **Optional FiveM compatibility path** — a separate development-only XInput bridge for testing with FiveM.
+- **Separate update channels** — development builds and public builds use different application identities and update feeds.
+
+## Download
+
+Controller Hub is under active development. Installers are made available through the project's [GitHub Releases](https://github.com/Valentino676/controller-hub/releases) when a build has been approved for distribution.
+
+Do not install experimental development builds unless you understand that they may contain incomplete or unverified functionality.
+
+## Development and release channels
+
+The project maintains two separate application channels:
+
+| Channel | Purpose | FiveM integration |
+| --- | --- | --- |
+| **Public** | Alpha builds intended for general testing | Disabled |
+| **Dev** | Internal development and hardware validation | Enabled in designated development builds |
+
+The channels use separate application identifiers and updater endpoints so that a development installation can coexist with the public application. Changes are developed and tested on the `dev` branch. Only reviewed and successfully tested changes are eligible to be promoted to `main` and included in a public update.
+
+Version numbers for public Alpha releases and development builds are maintained independently.
+
+## System requirements
+
+The current development target is:
+
+- Windows 11, 64-bit
+- A USB connection for the current DualSense and FiveM development path
+- A Sony DualSense or DualSense Edge controller for device testing
+
+The development toolchain requires:
+
+- Node.js
+- Rust stable with the MSVC toolchain
+- .NET 10 SDK for the bundled FiveM helper
+- Tauri 2 Windows prerequisites
+
+Exact runtime compatibility remains subject to testing on physical Windows systems.
+
+## Build from source
+
+Clone the repository and install the frontend dependencies:
 
 ```powershell
+git clone https://github.com/Valentino676/controller-hub.git
+cd controller-hub
 npm install
+```
+
+Start the Tauri development application:
+
+```powershell
 npm run tauri dev
 ```
 
-Builds are intended for Windows x64. See `docs/` for milestone, driver safety, and test plans.
+The standard development command does not by itself enable the separately gated FiveM XInput feature. The dedicated development build workflow configures the FiveM feature and its frontend visibility explicitly.
 
-## Safety
+## Safety and driver handling
 
-Controller Hub will not disable Secure Boot or Windows driver-signature enforcement. FiveM mode asks for explicit consent and Windows UAC before its development helper installs the HIDMaestro driver. This is a machine-wide trust change; read `docs/DRIVER-STRATEGY.md` before enabling it. Secure Boot and Windows driver-signature enforcement remain enabled.
+Controller Hub does not disable Secure Boot or Windows driver-signature enforcement.
+
+The experimental FiveM integration may require an elevated, system-wide driver installation. It must only proceed after the user has been informed and has explicitly approved the operation. Do not interrupt or forcibly terminate the helper while a FiveM session may be active. If the helper's state is uncertain, updates and shutdown actions must be blocked rather than forced.
+
+The bundled development helper is not Authenticode-signed and is not a production-ready driver distribution mechanism.
+
+Read the [Driver Strategy](docs/DRIVER-STRATEGY.md) before enabling the experimental driver path.
+
+## Documentation
+
+- [FiveM XInput integration](docs/FIVEM-XINPUT.md)
+- [Driver strategy and safety](docs/DRIVER-STRATEGY.md)
+- [Secure updates and release channels](docs/SECURE-UPDATES.md)
+- [Windows test plan](docs/TEST-PLAN.md)
+- [USB-first milestone](docs/USB-FIRST-MILESTONE.md)
+- [Product rules](docs/PRODUCT-RULES.md)
+
+## Reporting issues
+
+When reporting a problem, include:
+
+- Windows version and system architecture
+- Controller model and connection type (USB or Bluetooth)
+- Controller Hub version and update channel (Public or Dev)
+- The steps that reproduce the issue
+- Relevant application logs or screenshots, with personal information removed
+
+Please do not publish private signing keys, credentials, or other secrets in issues or logs.
+
+## Project
+
+- **Repository:** [Valentino676/controller-hub](https://github.com/Valentino676/controller-hub)
+- **Issues:** [Report a bug or request a feature](https://github.com/Valentino676/controller-hub/issues)
+- **Releases:** [Available builds](https://github.com/Valentino676/controller-hub/releases)
+
+---
+
+*Controller Hub is an independent community project and is not affiliated with or endorsed by Sony Interactive Entertainment.*
