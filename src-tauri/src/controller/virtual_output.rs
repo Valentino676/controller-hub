@@ -13,7 +13,7 @@ pub struct VirtualOutputState {
 
 struct Session {
     stop: Arc<AtomicBool>,
-    worker: JoinHandle<()>,
+    worker: Option<JoinHandle<()>>,
     helper_pid: u32,
 }
 
@@ -23,50 +23,40 @@ impl VirtualOutputState {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .as_ref()
-            .is_some_and(|session| !session.worker.is_finished());
-        owned_session_running || helper_process_exists()
+            .is_some_and(|session| session.worker.as_ref().is_some_and(|worker| !worker.is_finished()));
+        // Unknown process status is treated as running: callers must fail closed.
+        owned_session_running || helper_process_exists().unwrap_or(true)
     }
 
     pub fn stop(&self) -> Result<(), String> {
         #[cfg(target_os = "windows")]
-        if fivem_process_running() {
-            return Err("FiveM läuft noch. Beende zuerst FiveM; der XInput-Helfer wird bis dahin nicht beendet.".into());
+        match fivem_process_running()? {
+            true => return Err("FiveM läuft noch. Beende zuerst FiveM; der XInput-Helfer wird bis dahin nicht beendet.".into()),
+            false => {}
         }
 
-        let session = self
-            .session
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take();
+        let mut guard = self.session.lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
 
-        if session.is_none() && helper_process_exists() {
-            return Err("Ein verwaister oder fremder XInput-Helfer ist aktiv. Ohne bestätigte Besitz-/Sitzungszuordnung wird er nicht beendet; das Schließen und Update bleiben gesperrt.".into());
+        if guard.is_none() {
+            return match helper_process_exists()? {
+                true => Err("Ein verwaister oder fremder XInput-Helfer ist aktiv. Ohne bestätigte Sitzungszuordnung wird er nicht beendet; Schließen und Update bleiben gesperrt.".into()),
+                false => Ok(()),
+            };
         }
 
-        if let Some(session) = session {
-            session.stop.store(true, Ordering::SeqCst);
-            session.worker.join()
-                .map_err(|_| "Der XInput-Datenstream konnte nicht sauber beendet werden.".to_string())?;
-
-            #[cfg(target_os = "windows")]
-            {
-                use std::process::Command;
-                let script = format!(
-                    "Wait-Process -Id {} -Timeout 12 -ErrorAction SilentlyContinue; if (Get-Process -Id {} -ErrorAction SilentlyContinue) {{ exit 1 }} else {{ exit 0 }}",
-                    session.helper_pid, session.helper_pid
-                );
-                let result = Command::new("powershell.exe")
-                    .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-                    .output()
-                    .map_err(|error| format!("Helper-Prozessstatus konnte nicht geprüft werden: {error}"))?;
-                if result.status.code() == Some(2) {
-                    return Err("FiveM läuft noch. Der XInput-Helfer bleibt aktiv, bis FiveM beendet wurde. Es wurde nichts zwangsweise beendet.".into());
-                }
-                if !result.status.success() {
-                    return Err("Der XInput-Helfer hat sein Prozessende nicht bestätigt. Das Update bleibt vorsichtshalber gesperrt.".into());
-                }
-            }
+        let session = guard.as_mut().expect("session checked above");
+        session.stop.store(true, Ordering::SeqCst);
+        if let Some(worker) = session.worker.take() {
+            worker.join().map_err(|_| "Der XInput-Datenstream konnte nicht sauber beendet werden. Die Sitzungszuordnung bleibt erhalten.".to_string())?;
         }
+
+        #[cfg(target_os = "windows")]
+        wait_for_helper_exit(session.helper_pid, 12)
+            .map_err(|error| format!("{error} Die Sitzungszuordnung bleibt erhalten; bitte FiveM schließen und erneut versuchen."))?;
+
+        // Only release ownership after the exact helper PID is confirmed exited.
+        *guard = None;
         Ok(())
     }
 }
@@ -91,14 +81,14 @@ pub fn start(
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(session) = current.as_ref() {
-            if !session.worker.is_finished() {
+            if session.worker.as_ref().is_some_and(|worker| !worker.is_finished()) {
                 return Ok("FiveM-XInput läuft bereits.".into());
             }
+            return Err("Eine vorherige XInput-Sitzung ist noch nicht sauber abgeschlossen. Bitte zuerst Stoppen ausführen; es wird keine Sitzung stillschweigend verworfen.".into());
         }
-        *current = None;
     }
-    if helper_process_exists() {
-        return Err("Ein vorhandener XInput-Helfer wurde erkannt. Sein Status ist nicht eindeutig; er wird aus Sicherheitsgründen nicht automatisch beendet. Prüfe zuerst, ob FiveM noch läuft.".into());
+    if helper_process_exists()? {
+        return Err("Ein vorhandener XInput-Helfer wurde erkannt. Er wird nicht automatisch beendet. Prüfe zuerst, ob FiveM noch läuft.".into());
     }
 
     if !controller.state()?.devices.iter().any(|device| {
@@ -144,10 +134,9 @@ pub fn start(
     std::fs::create_dir_all(&helper_runtime_dir)
         .map_err(|error| format!("Helper-Laufzeitverzeichnis konnte nicht erstellt werden: {error}"))?;
     let helper = helper_runtime_dir.join("controller-hub-xinput-helper.exe");
-    if !helper.is_file() {
-        std::fs::copy(&bundled_helper, &helper)
-            .map_err(|error| format!("XInput-Helfer konnte nicht in AppData kopiert werden: {error}"))?;
-    }
+    // Refresh on every launch: app version strings can stay unchanged between dev builds.
+    std::fs::copy(&bundled_helper, &helper)
+        .map_err(|error| format!("Aktueller XInput-Helfer konnte nicht nach AppData kopiert werden: {error}"))?;
 
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -230,7 +219,7 @@ pub fn start(
                 .session
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            *current = Some(Session { stop, worker, helper_pid });
+            *current = Some(Session { stop, worker: Some(worker), helper_pid });
             Ok(format!("XInput-Bridge gestartet. HIDMaestro-Treiberstatus: {driver_outcome}. Bitte den virtuellen Controller in Windows und anschließend in FiveM prüfen."))
         }
         Ok(Err(error)) => {
@@ -248,25 +237,37 @@ pub fn start(
 }
 
 #[cfg(target_os = "windows")]
-fn fivem_process_running() -> bool {
+fn process_query(script: &str, process_label: &str) -> Result<bool, String> {
     use std::process::Command;
-    Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", "if (Get-Process -Name FiveM,FiveM_GTAProcess -ErrorAction SilentlyContinue) { exit 0 } else { exit 1 }"])
-        .status()
-        .is_ok_and(|status| status.success())
+    let output = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .output()
+        .map_err(|error| format!("{process_label}-Status konnte nicht geprüft werden: {error}"))?;
+    match output.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(format!("{process_label}-Status ist unbekannt. PowerShell-Abfrage fehlgeschlagen; sicherheitsrelevante Aktion wurde blockiert.")),
+    }
 }
 
 #[cfg(target_os = "windows")]
-fn helper_process_exists() -> bool {
-    use std::process::Command;
-    Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", "if (Get-Process -Name controller-hub-xinput-helper -ErrorAction SilentlyContinue) { exit 0 } else { exit 1 }"])
-        .status()
-        .is_ok_and(|status| status.success())
+fn fivem_process_running() -> Result<bool, String> {
+    process_query(
+        "if (Get-Process -Name FiveM,FiveM_GTAProcess -ErrorAction Stop -ErrorVariable e) { exit 0 } else { exit 1 }",
+        "FiveM-Prozess",
+    )
+}
+
+#[cfg(target_os = "windows")]
+fn helper_process_exists() -> Result<bool, String> {
+    process_query(
+        "if (Get-Process -Name controller-hub-xinput-helper -ErrorAction Stop -ErrorVariable e) { exit 0 } else { exit 1 }",
+        "XInput-Helfer",
+    )
 }
 
 #[cfg(not(target_os = "windows"))]
-fn helper_process_exists() -> bool { false }
+fn helper_process_exists() -> Result<bool, String> { Ok(false) }
 
 #[cfg(target_os = "windows")]
 fn read_pipe_line(reader: &mut impl std::io::Read) -> Result<String, String> {
@@ -295,8 +296,10 @@ fn wait_for_helper_exit(pid: u32, timeout_seconds: u32) -> Result<(), String> {
         .args(["-NoProfile", "-NonInteractive", "-Command", &script])
         .output()
         .map_err(|error| format!("Helper-Prozessstatus konnte nicht geprüft werden: {error}"))?;
-    if result.status.success() { Ok(()) } else {
-        Err("Der XInput-Helfer hat sein Prozessende nicht bestätigt.".into())
+    match result.status.code() {
+        Some(0) => Ok(()),
+        Some(1) => Err("Der XInput-Helfer hat sein Prozessende nicht innerhalb des Zeitlimits bestätigt.".into()),
+        _ => Err("Der Prozessstatus des XInput-Helfers ist unbekannt; das Ende konnte nicht bestätigt werden.".into()),
     }
 }
 
