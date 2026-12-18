@@ -288,6 +288,7 @@ pub fn run() {
 
     #[cfg(not(feature = "fivem-xinput"))]
     let builder = builder.invoke_handler(tauri::generate_handler![
+        write_startup_diagnostic,
         get_runtime_status,
         get_controller_state,
         get_controller_snapshot,
