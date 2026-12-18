@@ -81,7 +81,7 @@ pub fn start(
         resource_dir.join("controller-hub-xinput-helper.exe"),
         resource_dir.join("resources").join("controller-hub-xinput-helper.exe"),
     ];
-    let helper = helper_candidates
+    let bundled_helper = helper_candidates
         .iter()
         .find(|candidate| candidate.is_file())
         .cloned()
@@ -95,6 +95,25 @@ pub fn start(
                     .join("; ")
             )
         })?;
+
+    // Never execute the helper from the installation's resources directory:
+    // Windows keeps a running EXE image locked, which prevents NSIS from
+    // replacing it during an in-app update. Run a versioned copy in AppData
+    // instead, so updates can replace bundled resources without touching the
+    // executable currently used by an elevated helper process.
+    let helper_runtime_dir = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|error| format!("Helper-Laufzeitverzeichnis konnte nicht ermittelt werden: {error}"))?
+        .join("helper-runtime")
+        .join(app.package_info().version.to_string());
+    std::fs::create_dir_all(&helper_runtime_dir)
+        .map_err(|error| format!("Helper-Laufzeitverzeichnis konnte nicht erstellt werden: {error}"))?;
+    let helper = helper_runtime_dir.join("controller-hub-xinput-helper.exe");
+    if !helper.is_file() {
+        std::fs::copy(&bundled_helper, &helper)
+            .map_err(|error| format!("XInput-Helfer konnte nicht in AppData kopiert werden: {error}"))?;
+    }
 
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
