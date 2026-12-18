@@ -17,6 +17,7 @@ on:
       - "src-tauri/windows/**"
       - "tools/fivem-xinput-helper/**"
       - ".github/workflows/dev-update.yml"
+      - ".github/actions/**"
       - "scripts/signing-preflight/**"
       - "scripts/validate-signing-key-match.mjs"
   workflow_dispatch:
