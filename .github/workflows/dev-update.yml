@@ -1,4 +1,5 @@
 name: Publish signed Controller Hub development update
+# [publish-dev] Rebuild the signed development installer after source changes.
 # Installer lifecycle fixes and approved development changes are published through this signed dev channel.
 # Updates are blocked unless the app has confirmed graceful helper shutdown.
 # NSIS never force-terminates an active or unknown helper process.
