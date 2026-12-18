@@ -303,7 +303,9 @@ export default function App() {
     try {
       // Close the XInput pipe and wait for the elevated helper to release
       // HIDMaestro and its executable before NSIS replaces bundled files.
-      await invoke("stop_fivem_xinput");
+      if (FIVEM_ENABLED) {
+        await invoke("stop_fivem_xinput");
+      }
       await availableUpdate.downloadAndInstall((event) => {
         if (event.event === "Started") {
           total = event.data.contentLength ?? 0;
@@ -581,7 +583,7 @@ export default function App() {
               <div className="update-console-copy">
                 <div className="console-eyebrow">VIRTUAL-CONTROLLER-TREIBER</div>
                 <h2>HIDMaestro</h2>
-                <p>{driverMessage || "Installiert den benötigten Treiber unabhängig vom Start des FiveM-Modus. Bei späteren App-Updates wird die gebündelte Treiberversion geprüft."}</p>
+                <p>{driverMessage || "Installiert den benötigten Treiber unabhängig vom Start des FiveM-Modus. Dafür sind Windows-Administratorrechte erforderlich."}</p>
               </div>
               <button className="console-primary-button" onClick={() => void installDriver()} disabled={driverBusy || fivemRunning}>
                 <ShieldCheck size={17}/>{driverBusy ? "Installiere …" : "Treiber installieren"}
