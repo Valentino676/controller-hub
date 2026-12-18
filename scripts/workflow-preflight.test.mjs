@@ -37,6 +37,11 @@ function createConfigFixture() {
     bundle: installer,
     plugins: { updater: { ...updater, endpoints: ['https://github.com/example/controller-hub/releases/download/dev/latest.json'] } },
   });
+  writeJson(join(directory, 'src-tauri/tauri.fivem-test.conf.json'), {
+    productName: 'Controller Hub Dev', identifier: 'com.controllerhub.desktop.dev',
+    bundle: installer,
+    plugins: { updater: { ...updater, endpoints: ['https://github.com/example/controller-hub/releases/download/dev/latest.json'] } },
+  });
   writeJson(join(directory, 'src-tauri/tauri.release.conf.json'), {
     bundle: installer,
     plugins: { updater: { ...updater } },
