@@ -115,6 +115,7 @@ fn worker_loop(
     latest_report: Arc<Mutex<Option<([u8; 64], std::time::Instant)>>>,
     state_cache: Arc<Mutex<ControllerState>>,
 ) {
+    crate::diagnostics::record("hid", "worker_started");
     let mut runtime = HidRuntime::new(latest_report);
 
     loop {
@@ -235,6 +236,8 @@ impl HidRuntime {
 
     #[cfg(target_os = "windows")]
     fn scan_devices(&mut self) {
+        let scan_started = Instant::now();
+        crate::diagnostics::record("hid", "device_scan_started");
         self.next_scan = Instant::now() + Duration::from_secs(1);
 
         if self.api.is_none() {
@@ -242,6 +245,7 @@ impl HidRuntime {
                 Ok(api) => self.api = Some(api),
                 Err(error) => {
                     self.last_error = Some(format!("HIDAPI konnte nicht initialisiert werden: {error}"));
+                    crate::diagnostics::record("hid", &format!("hidapi_init_failed: {error}"));
                     return;
                 }
             }
@@ -302,6 +306,7 @@ impl HidRuntime {
         let (found, selected) = match scan_result {
             Ok(result) => result,
             Err(error) => {
+                crate::diagnostics::record("hid", &format!("device_scan_failed: {error}"));
                 self.last_error = Some(format!("USB-Controller-Erkennung fehlgeschlagen: {error}"));
                 return;
             }
@@ -309,6 +314,10 @@ impl HidRuntime {
 
         self.devices = found;
         self.last_error = None;
+        crate::diagnostics::record(
+            "hid",
+            &format!("device_scan_completed elapsed_ms={} devices={}", scan_started.elapsed().as_millis(), self.devices.len()),
+        );
 
         let Some((path, product_id)) = selected else {
             self.clear_active_device();
@@ -349,6 +358,7 @@ impl HidRuntime {
                 }
             }
             Err(error) => {
+                crate::diagnostics::record("hid", &format!("open_device_failed: {error}"));
                 self.last_error = Some(format!("DualSense konnte nicht geöffnet werden: {error}"));
             }
         }
