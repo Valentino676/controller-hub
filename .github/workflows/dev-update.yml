@@ -11,17 +11,11 @@ on:
       - dev
     paths:
       - "src/**"
-      - "src-tauri/src/**"
-      - "src-tauri/tauri.conf.json"
-      - "src-tauri/tauri.dev.conf.json"
-      - "src-tauri/tauri.release.conf.json"
-      - "src-tauri/Cargo.toml"
-      - "src-tauri/Cargo.lock"
+      - "src-tauri/**"
       - "package.json"
       - "package-lock.json"
       - "scripts/**"
-      - "src-tauri/windows/**"
-      - "tools/fivem-xinput-helper/**"
+      - "tools/**"
       - ".github/workflows/dev-update.yml"
       - ".github/actions/**"
       - "scripts/signing-preflight/**"
@@ -32,7 +26,7 @@ on:
         description: "Next release line, e.g. 0.2.0 (use 0.2.1 after releasing 0.2.0)"
         required: true
         type: string
-        default: "0.2.0"
+        default: "0.2.1"
 
 permissions:
   contents: write
@@ -50,7 +44,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          persist-credentials: false
+          fetch-depth: 0
 
       - uses: actions/setup-node@v4
         with:
@@ -135,11 +129,110 @@ jobs:
       - name: Test development version generator
         run: node --test scripts/prepare-dev-version.test.mjs scripts/workflow-preflight.test.mjs
 
+      - name: Determine next sequential development version
+        shell: pwsh
+        env:
+          BASE_VERSION: ${{ inputs.base_version || '0.2.1' }}
+        run: |
+          git fetch --force --tags
+          $prefix = "dev-version/$($env:BASE_VERSION)-dev."
+          $numbers = @()
+          git tag --list "$prefix*" | ForEach-Object {
+            if ($_ -match [regex]::Escape($prefix) + '([1-9][0-9]*)
+          if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($version)) {
+            throw "Development version preparation failed."
+          }
+          $version = $version.Trim()
+          "version=$version" >> $env:GITHUB_OUTPUT
+          Write-Host "Prepared signed development version $version"
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Build and verify the pinned HIDMaestro XInput helper
+        uses: ./.github/actions/build-fivem-helper
+      - name: Install locked frontend dependencies
+        run: npm ci
+
+      - name: Build frontend with FiveM development controls
+        run: npm run build
+        env:
+          VITE_FIVEM_ENABLED: "true"
+
+      - name: Run locked Rust tests (base and FiveM feature)
+        run: |
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --features fivem-xinput
+
+      - name: Validate updater configuration and channel
+        run: node scripts/validate-updater-config.mjs dev
+
+      - name: Verify updater signing secrets
+        run: node scripts/validate-signing-env.mjs
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+
+      - name: Verify updater private key matches configured public key
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          # Match the local PowerShell signing setup, which uses the trimmed key-file contents.
+          $env:TAURI_SIGNING_PRIVATE_KEY = $env:TAURI_SIGNING_PRIVATE_KEY.Trim()
+          $probe = Join-Path $env:RUNNER_TEMP "controller-hub-signing-probe.txt"
+          [System.IO.File]::WriteAllText($probe, "Controller Hub updater key-pair preflight")
+          npm.cmd run tauri -- signer sign "$probe"
+          if ($LASTEXITCODE -ne 0) {
+            throw "Tauri could not sign the updater preflight file."
+          }
+          node scripts/validate-signing-key-match.mjs "$probe.sig"
+          if ($LASTEXITCODE -ne 0) {
+            throw "The GitHub signing key does not match the public key trusted by the app."
+          }
+          Remove-Item "$probe" -ErrorAction SilentlyContinue
+          Remove-Item "$probe.sig" -ErrorAction SilentlyContinue
+
+      - uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          VITE_UPDATER_ENABLED: "true"
+          VITE_FIVEM_ENABLED: "true"
+        with:
+          tagName: dev
+          releaseName: "Controller Hub Development Channel"
+          releaseBody: "Signed development update ${{ steps.version.outputs.version }}. This prerelease is for the Controller Hub development installation."
+          releaseDraft: false
+          prerelease: true
+          uploadUpdaterJson: true
+          updaterJsonPreferNsis: true
+          args: "--config src-tauri/tauri.dev.conf.json --features fivem-xinput --bundles nsis"
+
+      - name: Record published development version
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $tag = "dev-version/$env:VERSION"
+          git tag $tag
+          git push origin $tag
+) {
+              $numbers += [int]$Matches[1]
+            }
+          }
+          $next = if ($numbers.Count -eq 0) { 1 } else { (($numbers | Measure-Object -Maximum).Maximum + 1) }
+          "DEV_VERSION_SEQUENCE=$next" >> $env:GITHUB_ENV
+          Write-Host "Next development sequence: $next"
+
       - name: Prepare and validate increasing development version
         id: version
         shell: pwsh
         env:
-          BASE_VERSION: ${{ inputs.base_version || '0.2.0' }}
+          BASE_VERSION: ${{ inputs.base_version || '0.2.1' }}
         run: |
           $version = node scripts/prepare-dev-version.mjs $env:BASE_VERSION
           if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($version)) {
