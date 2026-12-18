@@ -177,6 +177,18 @@ async fn get_game_profiles(
 }
 
 #[tauri::command]
+async fn get_running_game_profile(
+    app: tauri::AppHandle,
+) -> Result<Option<games::profile::GameProfile>, String> {
+    let profiles = get_game_profiles(app).await?;
+    tauri::async_runtime::spawn_blocking(move || {
+        games::detection::detect_running_profile(&profiles)
+    })
+    .await
+    .map_err(|error| format!("Spielerkennung konnte nicht abgeschlossen werden: {error}"))?
+}
+
+#[tauri::command]
 async fn save_game_profile(
     app: tauri::AppHandle,
     profile: games::profile::GameProfile,
@@ -261,6 +273,7 @@ pub fn run() {
         remove_fivem_driver,
         get_fivem_xinput_status,
         get_game_profiles,
+        get_running_game_profile,
         save_game_profile
     ]);
 
@@ -274,6 +287,7 @@ pub fn run() {
         apply_trigger_preset,
         test_controller_rumble,
         get_game_profiles,
+        get_running_game_profile,
         save_game_profile
     ]);
 

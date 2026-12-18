@@ -1,0 +1,131 @@
+use super::profile::GameProfile;
+
+#[cfg(target_os = "windows")]
+pub fn detect_running_profile(profiles: &[GameProfile]) -> Result<Option<GameProfile>, String> {
+    let mut command = std::process::Command::new("tasklist");
+    command.args(["/FO", "CSV", "/NH"]);
+    // A GUI application must not flash a console window every time process
+    // detection runs. CREATE_NO_WINDOW keeps this helper process invisible.
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    // tasklist is an external Windows process. Never let a stalled process
+    // accumulate indefinitely in Tauri's blocking thread pool.
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("Windows-Prozessliste konnte nicht gestartet werden: {error}"))?;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("Zeitüberschreitung beim Lesen der Windows-Prozessliste (2 Sekunden).".into());
+            }
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("Windows-Prozessliste konnte nicht überwacht werden: {error}"));
+            }
+        }
+    }
+    let output = child
+        .wait_with_output()
+        .map_err(|error| format!("Windows-Prozessliste konnte nicht gelesen werden: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "Windows-Prozessliste meldet Fehler: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let processes: Vec<String> = stdout
+        .lines()
+        .filter_map(|line| {
+            let row = line.trim().trim_matches('"');
+            let name = row.split("\",\"").next()?.trim();
+            (!name.is_empty()).then(|| name.to_ascii_lowercase())
+        })
+        .collect();
+
+    Ok(find_profile_for_processes(profiles, &processes))
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn detect_running_profile(_profiles: &[GameProfile]) -> Result<Option<GameProfile>, String> {
+    Ok(None)
+}
+
+fn find_profile_for_processes(profiles: &[GameProfile], processes: &[String]) -> Option<GameProfile> {
+    let mut candidates: Vec<(&GameProfile, &str)> = profiles
+        .iter()
+        .flat_map(|profile| {
+            profile.executable_names.iter().map(move |name| (profile, name.as_str()))
+        })
+        // Launcher processes are intentionally ignored: Steam remains open
+        // while unrelated games run and must not steal their active profile.
+        .filter(|(_, pattern)| !pattern.eq_ignore_ascii_case("steam.exe"))
+        .collect();
+
+    candidates.sort_by_key(|(_, pattern)| std::cmp::Reverse(pattern.len()));
+
+    for (profile, pattern) in &candidates {
+        if processes.iter().any(|process| executable_matches(pattern, process)) {
+            return Some((**profile).clone());
+        }
+    }
+    None
+}
+
+fn executable_matches(pattern: &str, process: &str) -> bool {
+    let pattern = pattern.to_ascii_lowercase();
+    let process = process.to_ascii_lowercase();
+    if let Some((prefix, suffix)) = pattern.split_once("xxxx") {
+        return process.starts_with(prefix) && process.ends_with(suffix);
+    }
+    if let Some((prefix, suffix)) = pattern.split_once('*') {
+        return process.starts_with(prefix) && process.ends_with(suffix);
+    }
+    pattern == process
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{executable_matches, find_profile_for_processes};
+    use crate::games::profile::default_profiles;
+
+    #[test]
+    fn matches_exact_executable_names_case_insensitively() {
+        assert!(executable_matches("FiveM.exe", "fivem.EXE"));
+        assert!(!executable_matches("GTA5.exe", "FiveM.exe"));
+    }
+
+    #[test]
+    fn supports_fivem_build_wildcard_and_ignores_steam_launcher() {
+        let profiles = default_profiles();
+        let detected = find_profile_for_processes(
+            &profiles,
+            &["steam.exe".into(), "FiveM_b3095_GTAProcess.exe".into()],
+        );
+        assert_eq!(detected.map(|profile| profile.id), Some("gta-v".into()));
+    }
+
+    #[test]
+    fn returns_no_profile_for_unmatched_processes() {
+        let profiles = default_profiles();
+        assert!(find_profile_for_processes(&profiles, &["notepad.exe".into()]).is_none());
+    }
+}

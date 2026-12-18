@@ -23,11 +23,11 @@ function createFixture() {
   return directory;
 }
 
-function run(directory, args = ['0.2.0'], runNumber = '37', runAttempt = '1') {
+function run(directory, args = ['0.2.1'], sequence = '0') {
   return spawnSync(process.execPath, [scriptPath, ...args], {
     cwd: directory,
     encoding: 'utf8',
-    env: { ...process.env, GITHUB_RUN_NUMBER: runNumber, GITHUB_RUN_ATTEMPT: runAttempt },
+    env: { ...process.env, DEV_VERSION_SEQUENCE: sequence },
   });
 }
 
@@ -36,7 +36,7 @@ test('updates every manifest and lockfile to the same increasing development ver
   try {
     const result = run(directory);
     assert.equal(result.status, 0, result.stderr);
-    assert.equal(result.stdout, '0.2.0-dev.37.1');
+    assert.equal(result.stdout, '0.2.1-dev.1.0.0');
 
     const packageJson = JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8'));
     const packageLock = JSON.parse(readFileSync(join(directory, 'package-lock.json'), 'utf8'));
@@ -44,12 +44,12 @@ test('updates every manifest and lockfile to the same increasing development ver
     const cargoToml = readFileSync(join(directory, 'src-tauri/Cargo.toml'), 'utf8');
     const cargoLock = readFileSync(join(directory, 'src-tauri/Cargo.lock'), 'utf8');
 
-    assert.equal(packageJson.version, '0.2.0-dev.37.1');
-    assert.equal(packageLock.version, '0.2.0-dev.37.1');
-    assert.equal(packageLock.packages[''].version, '0.2.0-dev.37.1');
-    assert.equal(tauri.version, '0.2.0-dev.37.1');
-    assert.match(cargoToml, /^version = "0\.2\.0-dev\.37\.1"$/m);
-    assert.match(cargoLock, /^version = "0\.2\.0-dev\.37\.1"$/m);
+    assert.equal(packageJson.version, '0.2.1-dev.1.0.0');
+    assert.equal(packageLock.version, '0.2.1-dev.1.0.0');
+    assert.equal(packageLock.packages[''].version, '0.2.1-dev.1.0.0');
+    assert.equal(tauri.version, '0.2.1-dev.1.0.0');
+    assert.match(cargoToml, /^version = "0\.2\.1-dev\.1\.0\.0"$/m);
+    assert.match(cargoLock, /^version = "0\.2\.1-dev\.1\.0\.0"$/m);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
@@ -77,9 +77,9 @@ test('rejects invalid base versions and missing run metadata', () => {
     assert.notEqual(invalidVersion.status, 0);
     assert.match(invalidVersion.stderr, /stable SemVer/);
 
-    const missingAttempt = run(directory, ['0.2.0'], '37', '');
-    assert.notEqual(missingAttempt.status, 0);
-    assert.match(missingAttempt.stderr, /GITHUB_RUN_ATTEMPT/);
+    const missingSequence = run(directory, ['0.2.1'], '');
+    assert.notEqual(missingSequence.status, 0);
+    assert.match(missingSequence.stderr, /DEV_VERSION_SEQUENCE/);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

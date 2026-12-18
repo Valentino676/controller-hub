@@ -18,6 +18,19 @@ impl GameProfile {
         if self.id.trim().is_empty() || self.display_name.trim().is_empty() {
             return Err("Profile ID and display name are required");
         }
+        if self.executable_names.is_empty()
+            || self.executable_names.iter().any(|name| {
+                name.trim().is_empty()
+                    || name.contains('/')
+                    || name.contains('\\')
+                    || !name.to_ascii_lowercase().ends_with(".exe")
+            })
+        {
+            return Err("Profiles need valid executable file names ending in .exe");
+        }
+        if !matches!(self.preferred_strategy.as_str(), "native_first" | "compatibility") {
+            return Err("Unsupported input strategy");
+        }
         if !(0.0..=0.95).contains(&self.deadzone_left)
             || !(0.0..=0.95).contains(&self.deadzone_right)
         {
@@ -61,6 +74,20 @@ mod tests {
     fn rejects_out_of_range_deadzone() {
         let mut profile = sample();
         profile.deadzone_left = 1.0;
+        assert!(profile.validate().is_err());
+    }
+
+    #[test]
+    fn rejects_invalid_executable_names() {
+        let mut profile = sample();
+        profile.executable_names = vec!["C:/Games/game.exe".into()];
+        assert!(profile.validate().is_err());
+    }
+
+    #[test]
+    fn rejects_unknown_input_strategy() {
+        let mut profile = sample();
+        profile.preferred_strategy = "unknown".into();
         assert!(profile.validate().is_err());
     }
 }

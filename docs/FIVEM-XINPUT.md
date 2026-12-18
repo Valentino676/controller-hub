@@ -8,16 +8,17 @@ The mapping covers Cross/Circle/Square/Triangle, L1/R1, Create/Options, stick cl
 
 ## Startup behavior
 
-The elevated helper is launched without a visible console window. Starting the bridge runs on a blocking worker thread so driver initialization cannot freeze the Controller Hub interface while Windows processes the UAC request or HIDMaestro setup.
+The elevated helper is launched without a visible console window. Starting the bridge runs on a blocking worker thread. Driver deployment is a separate, explicitly consented action in Controller Hub > Updates; bridge startup checks that a driver is present and reports the active driver version instead of invoking InstallDriver().
 
 ## First start and consent
 
 1. Connect the DualSense using a USB data cable.
-2. Open **Controller** and select **FiveM-Modus starten**.
-3. Read and accept the in-app security disclosure.
-4. Review the Windows UAC prompt. The development helper is not Authenticode-signed and may display **Unknown publisher**. Only approve it when the path belongs to the Controller Hub installation.
-5. On first use, HIDMaestro's `InstallDriver()` may add its self-signed certificate to the local Windows Root and Trusted Publishers stores and install its driver packages. This is a machine-wide trust change.
-6. Confirm the virtual Xbox controller appears in `joy.cpl`, then test it in FiveM.
+2. Open **Updates** and select **Treiber prüfen / aktualisieren**. Review the Windows UAC prompt and the machine-wide trust/driver changes.
+3. HIDMaestro compares the installed driver with the bundled SDK and reports whether it installed, upgraded, kept a newer version or found the current version.
+4. Open **Profile** and select **FiveM-Modus starten**.
+5. Review the helper's Windows UAC prompt. The development helper is not Authenticode-signed and may display **Unknown publisher**. Only approve it when the path belongs to the Controller Hub installation.
+6. Startup verifies the installed driver and reports the active driver version. It does not run a separate driver deployment.
+7. Confirm the virtual Xbox controller appears in `joy.cpl`, then test it in FiveM.
 
 Secure Boot and Windows driver-signature enforcement are not disabled. Driver installation is not performed during normal app startup.
 

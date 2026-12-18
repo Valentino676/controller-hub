@@ -11,28 +11,24 @@ on:
       - dev
     paths:
       - "src/**"
-      - "src-tauri/src/**"
-      - "src-tauri/tauri.conf.json"
-      - "src-tauri/tauri.dev.conf.json"
-      - "src-tauri/tauri.release.conf.json"
-      - "src-tauri/Cargo.toml"
-      - "src-tauri/Cargo.lock"
+      - "src-tauri/**"
+      - "tools/**"
+      - "scripts/**"
+      - "public/**"
       - "package.json"
       - "package-lock.json"
-      - "scripts/**"
-      - "src-tauri/windows/**"
-      - "tools/fivem-xinput-helper/**"
-      - ".github/workflows/dev-update.yml"
+      - "index.html"
+      - "vite.config.ts"
+      - "tsconfig.json"
       - ".github/actions/**"
-      - "scripts/signing-preflight/**"
-      - "scripts/validate-signing-key-match.mjs"
+      - ".github/workflows/**"
   workflow_dispatch:
     inputs:
       base_version:
-        description: "Next release line, e.g. 0.2.0 (use 0.2.1 after releasing 0.2.0)"
+        description: "Development base version; patch sequence starts at 0.2.1-dev.1.0.0"
         required: true
         type: string
-        default: "0.2.0"
+        default: "0.2.1"
 
 permissions:
   contents: write
@@ -50,7 +46,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          persist-credentials: false
+          fetch-depth: 0
 
       - uses: actions/setup-node@v4
         with:
@@ -121,7 +117,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          persist-credentials: false
+          fetch-depth: 0
 
       - uses: actions/setup-node@v4
         with:
@@ -135,11 +131,28 @@ jobs:
       - name: Test development version generator
         run: node --test scripts/prepare-dev-version.test.mjs scripts/workflow-preflight.test.mjs
 
+      - name: Determine next sequential development version
+        shell: pwsh
+        env:
+          BASE_VERSION: ${{ inputs.base_version || '0.2.1' }}
+        run: |
+          git fetch --force --tags
+          $prefix = "dev-version/$($env:BASE_VERSION)-dev.1.0."
+          $numbers = @()
+          git tag --list "$prefix*" | ForEach-Object {
+            if ($_ -match ([regex]::Escape($prefix) + '([0-9]+)$')) {
+              $numbers += [int]$Matches[1]
+            }
+          }
+          $next = if ($numbers.Count -eq 0) { 0 } else { (($numbers | Measure-Object -Maximum).Maximum + 1) }
+          "DEV_VERSION_SEQUENCE=$next" >> $env:GITHUB_ENV
+          Write-Host "Next development sequence: $next"
+
       - name: Prepare and validate increasing development version
         id: version
         shell: pwsh
         env:
-          BASE_VERSION: ${{ inputs.base_version || '0.2.0' }}
+          BASE_VERSION: ${{ inputs.base_version || '0.2.1' }}
         run: |
           $version = node scripts/prepare-dev-version.mjs $env:BASE_VERSION
           if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($version)) {
@@ -148,7 +161,6 @@ jobs:
           $version = $version.Trim()
           "version=$version" >> $env:GITHUB_OUTPUT
           Write-Host "Prepared signed development version $version"
-
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x
@@ -214,3 +226,12 @@ jobs:
           uploadUpdaterJson: true
           updaterJsonPreferNsis: true
           args: "--config src-tauri/tauri.dev.conf.json --features fivem-xinput --bundles nsis"
+
+      - name: Record published development version
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $tag = "dev-version/$env:VERSION"
+          git tag $tag
+          git push origin $tag

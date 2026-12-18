@@ -45,15 +45,22 @@ internal static class Program
             {
                 using var context = new HMContext();
                 context.LoadDefaultProfiles();
-                context.InstallDriver();
-                var installOutcome = context.LastDriverInstall
-                    ?? throw new InvalidOperationException("HIDMaestro hat kein Installationsergebnis zurückgegeben.");
+                // Driver deployment is a separate, explicitly consented action.
+                // Starting the FiveM bridge must never reinstall or upgrade a
+                // machine-wide driver behind the user's back.
+                if (!context.IsDriverInstalled)
+                    throw new InvalidOperationException(
+                        "Der HIDMaestro-Treiber ist nicht installiert oder sein Status konnte nicht sicher gelesen werden. " +
+                        "Installiere bzw. aktualisiere ihn zuerst über Controller Hub > Updates.");
 
                 var profile = context.GetProfile("xbox-360-wired")
                     ?? throw new InvalidOperationException("Das HIDMaestro-Xbox-360-Profil fehlt.");
                 using var controller = context.CreateController(profile);
                 controller.SubmitState(NeutralState(profile));
-                WritePipeLine(pipe, "READY:" + installOutcome);
+                var driverVersion = controller.DriverVersion?.ToString();
+                if (string.IsNullOrWhiteSpace(driverVersion))
+                    throw new InvalidOperationException("Die gestartete HIDMaestro-Instanz hat keine aktive Treiberversion gemeldet.");
+                WritePipeLine(pipe, "READY:Treiber vorhanden · Version " + driverVersion);
 
                 var report = new byte[ReportLength];
                 while (true)
@@ -88,10 +95,14 @@ internal static class Program
                 throw new UnauthorizedAccessException("Der HIDMaestro-Treiber benötigt Administratorrechte.");
             using var context = new HMContext();
             context.LoadDefaultProfiles();
+            // HIDMaestro performs the authoritative installed-driver comparison
+            // under its machine-wide deploy lock. It reports Installed,
+            // AlreadyCurrent, Upgraded or KeptNewer and never downgrades.
             context.InstallDriver();
             var outcome = context.LastDriverInstall
                 ?? throw new InvalidOperationException("HIDMaestro hat kein Installationsergebnis zurückgegeben.");
-            Console.WriteLine(outcome);
+            Console.WriteLine("HIDMaestro SDK: " + typeof(HMContext).Assembly.GetName().Version);
+            Console.WriteLine("Treiberstatus: " + outcome);
             return 0;
         }
         catch (Exception ex)

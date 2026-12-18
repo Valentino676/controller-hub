@@ -8,9 +8,11 @@ This is a development integration only. The helper is not Authenticode-signed, a
 
 ## Consent and security
 
-- FiveM mode requires an explicit in-app confirmation before the helper starts.
-- Windows UAC elevation is required. The helper may show **Unknown publisher** because it is not Authenticode-signed; only approve it when the path belongs to the Controller Hub installation.
-- No driver installation occurs during normal app startup.
+- Driver deployment is a separate, explicit action in Controller Hub > Updates and requires Windows UAC elevation.
+- HIDMaestro performs the installed-driver version comparison under its machine-wide deployment lock. Its outcome distinguishes Installed, AlreadyCurrent, Upgraded and KeptNewer; a newer driver is never downgraded.
+- FiveM mode requires an explicit in-app confirmation before the helper starts. Bridge startup checks the installed driver and reports the active controller driver's version; it does not call InstallDriver().
+- The helper may show **Unknown publisher** because it is not Authenticode-signed; only approve it when the path belongs to the Controller Hub installation.
+- No driver installation occurs during normal app startup or merely by opening the FiveM bridge.
 - Secure Boot and Windows driver-signature enforcement must remain enabled.
 - Do not disable anti-cheat, Windows security, or driver-signature enforcement to make the virtual device work.
 

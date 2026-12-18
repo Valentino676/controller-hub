@@ -109,6 +109,8 @@ export default function App() {
   const [devices, setDevices] = useState<Device[]>([]);
   const [input, setInput] = useState<ControllerInput | null>(null);
   const [profiles, setProfiles] = useState<GameProfile[]>([]);
+  const [activeGameProfile, setActiveGameProfile] = useState<GameProfile | null>(null);
+  const [editingProfile, setEditingProfile] = useState<GameProfile | null>(null);
   const [runtimeError, setRuntimeError] = useState("");
   const [hardwareMessage, setHardwareMessage] = useState("");
   const [fivemRunning, setFivemRunning] = useState(false);
@@ -165,7 +167,7 @@ export default function App() {
     void refresh();
     // The HID worker samples the physical device continuously; this only
     // refreshes the UI from its in-memory state cache.
-    const timer = window.setInterval(() => { void refresh(); }, 100);
+    const timer = window.setInterval(() => { void refresh(); }, 1000);
 
     void invoke<GameProfile[]>("get_game_profiles")
       .then((saved) => {
@@ -177,6 +179,25 @@ export default function App() {
       .catch((e) => {
         if (mounted) setProfileError(String(e));
       });
+
+    let gameDetectionBusy = false;
+    const refreshActiveGame = async () => {
+      if (gameDetectionBusy) return;
+      gameDetectionBusy = true;
+      try {
+        const profile = await invoke<GameProfile | null>("get_running_game_profile");
+        if (mounted) setActiveGameProfile(profile);
+      } catch {
+        if (mounted) setActiveGameProfile(null);
+      } finally {
+        gameDetectionBusy = false;
+      }
+    };
+    // Do not launch tasklist while the WebView and native window are starting.
+    const gameDetectionStartup = window.setTimeout(() => {
+      void refreshActiveGame();
+    }, 3000);
+    const gameDetectionTimer = window.setInterval(() => { void refreshActiveGame(); }, 15000);
 
     let fiveMTimer: number | undefined;
     if (FIVEM_ENABLED) {
@@ -194,6 +215,8 @@ export default function App() {
       mounted = false;
       unlistenShutdownBlocked?.();
       window.clearInterval(timer);
+      window.clearTimeout(gameDetectionStartup);
+      window.clearInterval(gameDetectionTimer);
       if (fiveMTimer !== undefined) window.clearInterval(fiveMTimer);
     };
   }, []);
@@ -207,10 +230,24 @@ export default function App() {
     }
   };
 
+  const saveProfile = async () => {
+    if (!editingProfile) return;
+    try {
+      await invoke("save_game_profile", { profile: editingProfile });
+      setProfiles((current) => current.map((profile) =>
+        profile.id === editingProfile.id ? editingProfile : profile
+      ));
+      setEditingProfile(null);
+      setProfileError("");
+    } catch (error) {
+      setProfileError("Profil konnte nicht gespeichert werden: " + String(error));
+    }
+  };
+
 
   const startFiveM = async () => {
     const accepted = window.confirm(
-      "FiveM-XInput-Modus starten?\n\nDafür wird der HIDMaestro-Virtual-Controller-Treiber benötigt. Beim ersten Start kann Windows eine UAC-Abfrage anzeigen und HIDMaestro ein Zertifikat sowie Treiber systemweit installieren. Der Helfer ist in dieser Entwicklungsversion nicht Authenticode-signiert. Secure Boot und die Windows-Treibersignaturprüfung bleiben aktiviert.\n\nNur fortfahren, wenn du diese Änderungen ausdrücklich erlaubst."
+      "FiveM-XInput-Modus starten?\n\nDafür muss der HIDMaestro-Treiber bereits über Updates geprüft und bei Bedarf installiert worden sein. Windows zeigt für den erhöhten XInput-Helfer eine UAC-Abfrage an. Der Helfer ist in dieser Entwicklungsversion nicht Authenticode-signiert und kann als unbekannter Herausgeber angezeigt werden. Secure Boot und die Windows-Treibersignaturprüfung bleiben aktiviert.\n\nNur fortfahren, wenn du den Start des Helfers ausdrücklich erlaubst."
     );
     if (!accepted) return;
     setFivemMessage("FiveM-XInput wird gestartet. Bitte eine mögliche Windows-UAC-Abfrage prüfen …");
@@ -350,6 +387,9 @@ export default function App() {
           className="window-drag-region"
           data-tauri-drag-region="true"
           role="presentation"
+          onMouseDown={(event) => {
+            if (event.button === 0) runWindowAction(() => appWindow.startDragging());
+          }}
           onDoubleClick={() => runWindowAction(() => appWindow.toggleMaximize())}
         />
         <div className="window-controls">
@@ -531,7 +571,7 @@ export default function App() {
                 <span className={"tester-output-tag " + (fivemRunning ? "channel-state" : "")}>{fivemRunning ? "AKTIV" : "GESTOPPT"}</span>
               </div>
               <p className="tester-footnote tester-output-warning">
-                Stellt deinen DualSense als virtuellen Xbox-Controller für FiveM bereit. Verbinde den Controller per USB. Beim ersten Start kann Windows eine Administratorfreigabe für den HIDMaestro-Treiber anfordern.
+                Stellt deinen DualSense als virtuellen Xbox-Controller für FiveM bereit. Verbinde den Controller per USB und prüfe den HIDMaestro-Treiber zuvor unter Updates. Beim Start wird der erhöhte XInput-Helfer per Windows-UAC freigegeben.
               </p>
               <div className="output-actions">
                 <button className="test-action" disabled={!connected || fivemRunning} onClick={() => void startFiveM()}>FiveM-Modus starten</button>
@@ -540,13 +580,47 @@ export default function App() {
               </div>
               {fivemMessage && <p className="output-feedback">{fivemMessage}</p>}
             </section>}
+            {editingProfile && (
+              <section className="profile-editor">
+                <div className="tester-card-heading">
+                  <div><div className="console-eyebrow">PROFILEINSTELLUNGEN</div><h2>{editingProfile.displayName}</h2></div>
+                  <button className="profile-cancel-button" onClick={() => setEditingProfile(null)}>Abbrechen</button>
+                </div>
+                <label className="profile-field">Profilname
+                  <input value={editingProfile.displayName} onChange={(event) => setEditingProfile({ ...editingProfile, displayName: event.target.value })} />
+                </label>
+                <label className="profile-field">Spielprozesse (.exe, durch Komma getrennt)
+                  <input value={editingProfile.executableNames.join(", ")} onChange={(event) => setEditingProfile({ ...editingProfile, executableNames: event.target.value.split(",").map((name) => name.trim()).filter(Boolean) })} />
+                </label>
+                <label className="profile-field">Bevorzugte Eingabestrategie
+                  <select value={editingProfile.preferredStrategy} onChange={(event) => setEditingProfile({ ...editingProfile, preferredStrategy: event.target.value })}>
+                    <option value="native_first">Native Unterstützung bevorzugen</option>
+                    <option value="compatibility">Kompatibilitätsmodus bevorzugen</option>
+                  </select>
+                </label>
+                <div className="profile-editor-grid">
+                  <label className="profile-field">Linke Deadzone
+                    <input type="number" min="0" max="0.95" step="0.01" value={editingProfile.deadzoneLeft} onChange={(event) => setEditingProfile({ ...editingProfile, deadzoneLeft: Number(event.target.value) })} />
+                  </label>
+                  <label className="profile-field">Rechte Deadzone
+                    <input type="number" min="0" max="0.95" step="0.01" value={editingProfile.deadzoneRight} onChange={(event) => setEditingProfile({ ...editingProfile, deadzoneRight: Number(event.target.value) })} />
+                  </label>
+                </div>
+                <div className="profile-toggle-row">
+                  <label><input type="checkbox" checked={editingProfile.invertX} onChange={(event) => setEditingProfile({ ...editingProfile, invertX: event.target.checked })} /> X-Achse invertieren</label>
+                  <label><input type="checkbox" checked={editingProfile.invertY} onChange={(event) => setEditingProfile({ ...editingProfile, invertY: event.target.checked })} /> Y-Achse invertieren</label>
+                </div>
+                <button className="console-primary-button" onClick={() => void saveProfile()}>Profil speichern</button>
+              </section>
+            )}
             <div className="profile-list">
               {profiles.map((profile) => (
-                <article className="profile-row" key={profile.id}>
+                <article className={"profile-row " + (activeGameProfile?.id === profile.id ? "active-profile" : "")} key={profile.id}>
                   <div className="profile-avatar"><Gamepad2 size={22} /></div>
                   <div className="profile-main"><strong>{profile.displayName}</strong><span>{profile.executableNames.join(" · ")}</span></div>
                   <div className="profile-meta"><span>DEADZONE</span><strong>{Math.round(profile.deadzoneLeft * 100)}%</strong></div>
-                  <span className="profile-native">NATIVE FIRST</span>
+                  <span className="profile-native">{activeGameProfile?.id === profile.id ? "AKTIV" : profile.preferredStrategy === "native_first" ? "NATIVE FIRST" : "KOMPATIBILITÄT"}</span>
+                  <button className="profile-edit-button" onClick={() => setEditingProfile({ ...profile, executableNames: [...profile.executableNames] })}>Bearbeiten</button>
                 </article>
               ))}
             </div>
@@ -554,11 +628,11 @@ export default function App() {
           </div>
         ) : active === "games" ? (
           <div className="console-page">
-            <div className="console-page-heading"><div className="console-eyebrow">CONTROLLER HUB / SPIELE</div><h1>Spiele</h1><p>Controller Hub erkennt später automatisch, welches Spiel du gerade spielst.</p></div>
+            <div className="console-page-heading"><div className="console-eyebrow">CONTROLLER HUB / SPIELE</div><h1>Spiele</h1><p>Controller Hub überwacht laufende Prozesse und wählt das passende gespeicherte Profil.</p></div>
             <div className="games-feature-card">
               <div className="games-feature-icon"><Gamepad2 size={42}/></div>
-              <div><div className="console-eyebrow">AUTOMATISCHE SPIELERKENNUNG</div><h2>Deine Spiele. Dein Controller.</h2><p>Die automatische Erkennung und ereignisabhängige Trigger-Unterstützung werden schrittweise ergänzt.</p></div>
-              <span className="coming-label">IN VORBEREITUNG</span>
+              <div><div className="console-eyebrow">AUTOMATISCHE SPIELERKENNUNG</div><h2>{activeGameProfile ? activeGameProfile.displayName : "Kein unterstütztes Spiel erkannt"}</h2><p>{activeGameProfile ? "Aktives Profil · " + activeGameProfile.executableNames.join(", ") : "Sobald ein Spiel aus deinen Profilen gestartet wird, erscheint es hier automatisch."}</p></div>
+              <span className={activeGameProfile ? "channel-state" : "coming-label"}>{activeGameProfile ? "AKTIV" : "BEREIT"}</span>
             </div>
           </div>
         ) : active === "updates" ? (
@@ -583,10 +657,10 @@ export default function App() {
               <div className="update-console-copy">
                 <div className="console-eyebrow">VIRTUAL-CONTROLLER-TREIBER</div>
                 <h2>HIDMaestro</h2>
-                <p>{driverMessage || "Installiert den benötigten Treiber unabhängig vom Start des FiveM-Modus. Dafür sind Windows-Administratorrechte erforderlich."}</p>
+                <p>{driverMessage || "Prüft den installierten HIDMaestro-Treiber und vergleicht seine Version mit dem mitgelieferten SDK. Installiert, aktualisiert oder behält eine neuere Version; Windows-Administratorrechte sind erforderlich."}</p>
               </div>
               <button className="console-primary-button" onClick={() => void installDriver()} disabled={driverBusy || fivemRunning}>
-                <ShieldCheck size={17}/>{driverBusy ? "Installiere …" : "Treiber installieren"}
+                <ShieldCheck size={17}/>{driverBusy ? "Prüfe / aktualisiere …" : "Treiber prüfen / aktualisieren"}
               </button>
             </section>}
             <section className="update-channel-card"><div><strong>Development Channel</strong><span>Signierte Entwicklungsversionen und neue Funktionen vor dem öffentlichen Release.</span></div><span className="channel-state">AKTIV</span></section>

@@ -173,7 +173,9 @@ impl HidRuntime {
             #[cfg(target_os = "windows")]
             active_product_id: None,
             #[cfg(target_os = "windows")]
-            next_scan: Instant::now(),
+            // Let the Tauri window finish initializing before touching Windows HID APIs.
+            // Some USB/HID drivers can stall during enumeration or device open.
+            next_scan: Instant::now() + Duration::from_secs(3),
             #[cfg(target_os = "windows")]
             rumble_stop_at: None,
             latest_report,
