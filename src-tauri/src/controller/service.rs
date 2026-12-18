@@ -307,6 +307,9 @@ impl HidRuntime {
             Ok(result) => result,
             Err(error) => {
                 crate::diagnostics::record("hid", &format!("device_scan_failed: {error}"));
+                // Do not keep reporting a stale device as connected after enumeration fails.
+                self.devices.clear();
+                self.clear_active_device();
                 self.last_error = Some(format!("USB-Controller-Erkennung fehlgeschlagen: {error}"));
                 return;
             }
@@ -361,6 +364,9 @@ impl HidRuntime {
             }
             Err(error) => {
                 crate::diagnostics::record("hid", &format!("open_device_failed: {error}"));
+                // A listed HID interface is not a usable controller until open_path succeeds.
+                self.devices.clear();
+                self.clear_active_device();
                 self.last_error = Some(format!("DualSense konnte nicht geöffnet werden: {error}"));
             }
         }
