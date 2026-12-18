@@ -61,6 +61,18 @@ impl VirtualOutputState {
     }
 }
 
+fn retain_helper_session(state: &VirtualOutputState, helper_pid: u32) {
+    let mut current = state.session.lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if current.is_none() {
+        *current = Some(Session {
+            stop: Arc::new(AtomicBool::new(true)),
+            worker: None,
+            helper_pid,
+        });
+    }
+}
+
 #[cfg(target_os = "windows")]
 pub fn start(
     app: tauri::AppHandle,
@@ -160,8 +172,10 @@ pub fn start(
             format!("Der Helfer konnte nicht gestartet werden: {detail}")
         });
     }
-    let launched_pid: u32 = String::from_utf8_lossy(&launch.stdout).trim().parse()
-        .map_err(|_| "Windows hat keine verlässliche Prozess-ID für den erhöhten Helper zurückgegeben. Start wird aus Sicherheitsgründen abgebrochen.".to_string())?;
+    let launched_pid: u32 = match String::from_utf8_lossy(&launch.stdout).trim().parse() {
+        Ok(pid) if pid > 0 => pid,
+        _ => return Err("Windows hat keine verlässliche Prozess-ID für den erhöhten Helper zurückgegeben. Der Prozess wird nicht beendet; Start/Update bleiben bis zur manuellen Prüfung gesperrt.".into()),
+    };
     let pipe_path = format!(r"\\.\pipe\{pipe_name}");
     let deadline = Instant::now() + Duration::from_secs(30);
     let mut pipe: Option<File> = None;
@@ -181,7 +195,10 @@ pub fn start(
     let mut pipe = match pipe {
         Some(pipe) => pipe,
         None => {
-            let _ = wait_for_helper_exit(launched_pid, 12);
+            if let Err(cleanup_error) = wait_for_helper_exit(launched_pid, 12) {
+                retain_helper_session(state, launched_pid);
+                return Err(format!("Keine Verbindung zum erhöhten XInput-Helfer. {last_error} Helper-Ende nicht bestätigt: {cleanup_error}"));
+            }
             return Err(format!("Keine Verbindung zum erhöhten XInput-Helfer. {last_error}"));
         }
     };
@@ -190,7 +207,10 @@ pub fn start(
         Ok(hello) => hello,
         Err(error) => {
             drop(pipe);
-            let _ = wait_for_helper_exit(launched_pid, 12);
+            if let Err(cleanup_error) = wait_for_helper_exit(launched_pid, 12) {
+                retain_helper_session(state, launched_pid);
+                return Err(format!("Keine Prozessbestätigung vom XInput-Helfer: {error}. Helper-Ende nicht bestätigt: {cleanup_error}"));
+            }
             return Err(format!("Keine Prozessbestätigung vom XInput-Helfer: {error}"));
         }
     };
@@ -200,14 +220,20 @@ pub fn start(
             Some(pid) => pid,
             None => {
                 drop(pipe);
-                let _ = wait_for_helper_exit(launched_pid, 12);
+                if let Err(cleanup_error) = wait_for_helper_exit(launched_pid, 12) {
+                    retain_helper_session(state, launched_pid);
+                    return Err(format!("Ungültige Prozessbestätigung vom XInput-Helfer: {hello}. Helper-Ende nicht bestätigt: {cleanup_error}"));
+                }
                 return Err(format!("Ungültige Prozessbestätigung vom XInput-Helfer: {hello}"));
             }
         };
 
     if helper_pid != launched_pid {
         drop(pipe);
-        let _ = wait_for_helper_exit(launched_pid, 12);
+        if let Err(cleanup_error) = wait_for_helper_exit(launched_pid, 12) {
+            retain_helper_session(state, launched_pid);
+            return Err(format!("Die Prozess-ID des Helper-Pipes stimmt nicht mit dem gestarteten Prozess überein. Verbindung wurde verworfen. Helper-Ende nicht bestätigt: {cleanup_error}"));
+        }
         return Err("Die Prozess-ID des Helper-Pipes stimmt nicht mit dem gestarteten Prozess überein. Verbindung wurde verworfen.".into());
     }
 
@@ -215,18 +241,27 @@ pub fn start(
         Ok(response) => response,
         Err(error) => {
             drop(pipe);
-            let _ = wait_for_helper_exit(helper_pid, 12);
+            if let Err(cleanup_error) = wait_for_helper_exit(helper_pid, 12) {
+                retain_helper_session(state, helper_pid);
+                return Err(format!("Keine Rückmeldung vom XInput-Helfer: {error}. Helper-Ende nicht bestätigt: {cleanup_error}"));
+            }
             return Err(format!("Keine Rückmeldung vom XInput-Helfer: {error}"));
         }
     };
     let Some(driver_outcome) = response.strip_prefix("READY:") else {
         drop(pipe);
-        let _ = wait_for_helper_exit(helper_pid, 12);
+        if let Err(cleanup_error) = wait_for_helper_exit(helper_pid, 12) {
+            retain_helper_session(state, helper_pid);
+            return Err(format!("XInput-Helfer konnte nicht gestartet werden: {response}. Helper-Ende nicht bestätigt: {cleanup_error}"));
+        }
         return Err(format!("XInput-Helfer konnte nicht gestartet werden: {response}"));
     };
     if driver_outcome.is_empty() {
         drop(pipe);
-        let _ = wait_for_helper_exit(helper_pid, 12);
+        if let Err(cleanup_error) = wait_for_helper_exit(helper_pid, 12) {
+            retain_helper_session(state, helper_pid);
+            return Err(format!("HIDMaestro hat keinen Treiberstatus zurückgegeben. Helper-Ende nicht bestätigt: {cleanup_error}"));
+        }
         return Err("HIDMaestro hat keinen Treiberstatus zurückgegeben.".into());
     }
 
@@ -252,6 +287,7 @@ pub fn start(
             let _ = worker.join();
             let shutdown = wait_for_helper_exit(helper_pid, 12);
             if let Err(shutdown_error) = shutdown {
+                retain_helper_session(state, helper_pid);
                 return Err(format!("{error} Helper-Ende nicht bestätigt: {shutdown_error}"));
             }
             Err(error)
@@ -260,7 +296,13 @@ pub fn start(
             stop.store(true, Ordering::SeqCst);
             let _ = worker.join();
             let shutdown = wait_for_helper_exit(helper_pid, 12);
-            let detail = shutdown.err().map(|e| format!(" Helper-Ende nicht bestätigt: {e}")).unwrap_or_default();
+            let detail = match shutdown {
+                Ok(()) => String::new(),
+                Err(shutdown_error) => {
+                    retain_helper_session(state, helper_pid);
+                    format!(" Helper-Ende nicht bestätigt: {shutdown_error}")
+                }
+            };
             Err(format!("DualSense-Eingabedaten konnten nicht an XInput übertragen werden: {error}.{detail}"))
         }
     }
