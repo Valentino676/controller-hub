@@ -11,6 +11,7 @@ internal static class Program
     private static int Main(string[] args)
     {
         if (args.Length == 1 && args[0] == "--self-test") return RunSelfTests();
+        if (args.Length == 1 && args[0] == "--install-driver") return InstallDriverOnly();
         if (args.Length != 2 || args[0] != "--pipe" ||
             string.IsNullOrWhiteSpace(args[1]) ||
             args[1].Any(c => !char.IsAsciiLetterOrDigit(c) && c != '-'))
@@ -75,6 +76,27 @@ internal static class Program
         catch (Exception ex)
         {
             Console.Error.WriteLine(ex);
+            return 1;
+        }
+    }
+
+    private static int InstallDriverOnly()
+    {
+        try
+        {
+            if (!new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator))
+                throw new UnauthorizedAccessException("Der HIDMaestro-Treiber benötigt Administratorrechte.");
+            using var context = new HMContext();
+            context.LoadDefaultProfiles();
+            context.InstallDriver();
+            var outcome = context.LastDriverInstall
+                ?? throw new InvalidOperationException("HIDMaestro hat kein Installationsergebnis zurückgegeben.");
+            Console.WriteLine(outcome);
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine(ex.GetType().Name + ": " + ex.Message);
             return 1;
         }
     }
