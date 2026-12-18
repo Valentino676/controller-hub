@@ -199,7 +199,7 @@ export default function App() {
           const p95 = sorted.length ? sorted[Math.min(sorted.length - 1, Math.ceil(sorted.length * 0.95) - 1)] : 0;
           const maximum = sorted.length ? sorted[sorted.length - 1] : 0;
           const variance = sorted.length ? sorted.reduce((sum, value) => sum + (value - average) ** 2, 0) / sorted.length : 0;
-          setLatencyStats({ samples: sorted.length, average, p95, maximum, jitter: Math.sqrt(variance), changes: tracker.changes, lastInterval: tracker.intervals.at(-1) ?? 0 });
+          setLatencyStats({ samples: sorted.length, average, p95, maximum, jitter: Math.sqrt(variance), changes: tracker.changes, lastInterval: tracker.intervals[tracker.intervals.length - 1] ?? 0 });
         }
         setDevices(state.devices);
         setInput(state.input);
