@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { check } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
@@ -6,7 +6,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
 import {
   Activity, Battery, ChevronRight, Download, Gamepad2, Home, Layers3,
-  RefreshCw, Settings, ShieldCheck, SlidersHorizontal, Usb, Zap, Minus, Square, X
+  RefreshCw, Settings, ShieldCheck, SlidersHorizontal, Usb, Zap, Minus, Square, X, Gauge
 } from "lucide-react";
 
 type Device = {
@@ -47,6 +47,7 @@ const FIVEM_ENABLED = import.meta.env.VITE_FIVEM_ENABLED === "true";
 const nav = [
   { id: "overview", label: "Übersicht", Icon: Home },
   { id: "controller", label: "Controller", Icon: Gamepad2 },
+  { id: "latency", label: "Latency Lab", Icon: Gauge },
   { id: "games", label: "Spiele", Icon: Gamepad2 },
   { id: "profiles", label: "Profile", Icon: SlidersHorizontal },
   { id: "updates", label: "Updates", Icon: Download },
@@ -122,6 +123,10 @@ export default function App() {
   const [updateProgress, setUpdateProgress] = useState(0);
   const [driverBusy, setDriverBusy] = useState(false);
   const [driverMessage, setDriverMessage] = useState("");
+  const [latencyRunning, setLatencyRunning] = useState(false);
+  const [latencyStats, setLatencyStats] = useState({ samples: 0, average: 0, p95: 0, maximum: 0, jitter: 0, changes: 0, lastInterval: 0 });
+  const [latencySessions, setLatencySessions] = useState<Array<{ date: string; samples: number; average: number; p95: number; maximum: number; jitter: number; changes: number }>>([]);
+  const latencyRef = useRef({ lastAt: 0, intervals: [] as number[], lastInput: "", changes: 0 });
 
   useEffect(() => {
     let mounted = true;
@@ -141,6 +146,7 @@ export default function App() {
     diagnostic("frontend", "app_effect_mounted");
     diagnostic("frontend", "initial_ipc_requests_starting");
     let refreshing = false;
+    const latencyRunningRef = { get current() { return latencyRunning; } };
     let unlistenShutdownBlocked: (() => void) | undefined;
 
     void listen<string>("helper-shutdown-blocked", (event) => {
@@ -175,6 +181,24 @@ export default function App() {
       try {
         const state = await invoke<ControllerState>("get_controller_state");
         if (!mounted) return;
+        if (latencyRunningRef.current) {
+          const now = performance.now();
+          const tracker = latencyRef.current;
+          if (tracker.lastAt > 0) {
+            tracker.intervals.push(now - tracker.lastAt);
+            if (tracker.intervals.length > 6000) tracker.intervals.shift();
+          }
+          tracker.lastAt = now;
+          const fingerprint = state.input ? JSON.stringify(state.input) : "disconnected";
+          if (tracker.lastInput && fingerprint !== tracker.lastInput) tracker.changes += 1;
+          tracker.lastInput = fingerprint;
+          const sorted = [...tracker.intervals].sort((a, b) => a - b);
+          const average = sorted.length ? sorted.reduce((sum, value) => sum + value, 0) / sorted.length : 0;
+          const p95 = sorted.length ? sorted[Math.min(sorted.length - 1, Math.ceil(sorted.length * 0.95) - 1)] : 0;
+          const maximum = sorted.length ? sorted[sorted.length - 1] : 0;
+          const variance = sorted.length ? sorted.reduce((sum, value) => sum + (value - average) ** 2, 0) / sorted.length : 0;
+          setLatencyStats({ samples: sorted.length, average, p95, maximum, jitter: Math.sqrt(variance), changes: tracker.changes, lastInterval: tracker.intervals.at(-1) ?? 0 });
+        }
         setDevices(state.devices);
         setInput(state.input);
         setRuntimeError(state.lastError ?? "");
@@ -235,7 +259,7 @@ export default function App() {
       window.clearTimeout(gameDetectionStartup);
       window.clearInterval(gameDetectionTimer);
     };
-  }, []);
+  }, [latencyRunning]);
 
   const runHardwareTest = async (command: string, args?: Record<string, unknown>) => {
     try {
@@ -576,6 +600,38 @@ export default function App() {
               {hardwareMessage && <p className="output-feedback">{hardwareMessage}</p>}
             </section>
 
+          </div>
+        ) : active === "latency" ? (
+          <div className="console-page latency-page">
+            <div className="console-page-heading"><div className="console-eyebrow">CONTROLLER HUB / PERFORMANCE</div><h1>Latency Lab</h1><p>Echtzeitmessung, Auswertung und Vergleich deiner DualSense-Eingaben.</p></div>
+            <section className="latency-status-card">
+              <div className="latency-status-copy"><span className={"latency-live-dot " + (latencyRunning ? "active" : "")} /><div><strong>{latencyRunning ? "Messung läuft" : "Messung pausiert"}</strong><small>{connected ? "DualSense über USB erkannt" : "Controller verbinden, um Eingaben zu messen"}</small></div></div>
+              <button className="console-primary-button" disabled={!connected && !latencyRunning} onClick={() => {
+                if (latencyRunning) {
+                  setLatencyRunning(false);
+                  setLatencySessions((current) => {
+                    const session = { date: new Date().toLocaleString("de-DE"), samples: latencyStats.samples, average: latencyStats.average, p95: latencyStats.p95, maximum: latencyStats.maximum, jitter: latencyStats.jitter, changes: latencyStats.changes };
+                    const next = [session, ...current].slice(0, 20);
+                    try { localStorage.setItem("controllerHubLatencySessions", JSON.stringify(next)); } catch { /* Storage is optional. */ }
+                    return next;
+                  });
+                } else {
+                  latencyRef.current = { lastAt: 0, intervals: [], lastInput: "", changes: 0 };
+                  setLatencyStats({ samples: 0, average: 0, p95: 0, maximum: 0, jitter: 0, changes: 0, lastInterval: 0 });
+                  setLatencyRunning(true);
+                }
+              }}>{latencyRunning ? "Messung beenden & speichern" : "Messung starten"}</button>
+            </section>
+            <div className="latency-metric-grid">
+              <article className="latency-metric-card"><span>Ø UI-AKTUALISIERUNG</span><strong>{latencyStats.average.toFixed(2)} <small>ms</small></strong><em>Durchschnittlicher Abstand der Messabfragen</em></article>
+              <article className="latency-metric-card"><span>P95 ABSTAND</span><strong>{latencyStats.p95.toFixed(2)} <small>ms</small></strong><em>95 % der Abstände liegen darunter</em></article>
+              <article className="latency-metric-card"><span>MAXIMALER ABSTAND</span><strong>{latencyStats.maximum.toFixed(2)} <small>ms</small></strong><em>Größter beobachteter Abstand</em></article>
+              <article className="latency-metric-card"><span>JITTER</span><strong>{latencyStats.jitter.toFixed(2)} <small>ms</small></strong><em>Schwankung der Aktualisierungsabstände</em></article>
+              <article className="latency-metric-card"><span>ERKANNTE ÄNDERUNGEN</span><strong>{latencyStats.changes.toLocaleString("de-DE")}</strong><em>Unterschiedliche Controller-Zustände</em></article>
+              <article className="latency-metric-card"><span>MESSWERTE</span><strong>{latencyStats.samples.toLocaleString("de-DE")}</strong><em>Erfasste Aktualisierungsintervalle</em></article>
+            </div>
+            <section className="tester-card latency-explainer"><div className="tester-card-heading"><div><div className="console-eyebrow">MESSGRENZEN</div><h2>Was diese Messung aussagt</h2></div><span className="tester-output-tag">SOFTWAREMESSUNG</span></div><p>Diese erste Version misst live die Abstände zwischen erfolgreichen Controller-Abfragen in der App und erkennt Zustandsänderungen. Das ist noch keine physische Taste-zu-USB-Latenz und auch keine Messung der tatsächlichen USB-Pollingrate. Dafür ergänzen wir als nächsten Schritt Zeitstempel direkt im HID-Eingabepfad.</p><p>Die Messsitzungen werden lokal gespeichert. Vergleiche Durchschnitt, P95, Maximum und Jitter nach jeder Optimierung – ohne externe Messstation.</p></section>
+            <section className="tester-card latency-history-card"><div className="tester-card-heading"><div><div className="console-eyebrow">VERLAUF</div><h2>Gespeicherte Messsitzungen</h2></div><button className="profile-cancel-button" onClick={() => { setLatencySessions([]); try { localStorage.removeItem("controllerHubLatencySessions"); } catch { /* Storage is optional. */ } }}>Verlauf löschen</button></div>{latencySessions.length ? <div className="latency-history-list">{latencySessions.map((session, index) => <div className="latency-history-row" key={session.date + index}><div><strong>{session.date}</strong><small>{session.samples.toLocaleString("de-DE")} Intervalle · {session.changes.toLocaleString("de-DE")} Änderungen</small></div><span>Ø {session.average.toFixed(2)} ms</span><span>P95 {session.p95.toFixed(2)} ms</span><span>Jitter {session.jitter.toFixed(2)} ms</span></div>)}</div> : <p className="tester-footnote">Noch keine gespeicherten Messungen. Starte eine Messung und beende sie, um eine Sitzung abzulegen.</p>}</section>
           </div>
         ) : active === "profiles" ? (
           <div className="console-page">
