@@ -556,3 +556,71 @@ button:focus-visible { outline: 2px solid #60a5ff; outline-offset: 3px; }
 /* Window controls: explicit ACLs, isolated drag strip; compact 3:2 display tuning. */
 
 /* [publish-dev] Compact Windows titlebar controls and native drag behavior. */
+
+
+.profile-editor {
+  display: grid;
+  gap: 16px;
+  margin: 20px 0;
+  padding: 22px;
+  border: 1px solid rgba(136, 155, 188, .16);
+  border-radius: 18px;
+  background: rgba(13, 22, 38, .82);
+}
+.profile-field {
+  display: grid;
+  gap: 8px;
+  color: #aebbd0;
+  font-size: 12px;
+  font-weight: 650;
+  letter-spacing: .04em;
+}
+.profile-field input,
+.profile-field select {
+  width: 100%;
+  min-height: 42px;
+  padding: 10px 12px;
+  border: 1px solid rgba(136, 155, 188, .2);
+  border-radius: 9px;
+  outline: none;
+  color: #f4f6fb;
+  background: #080f1c;
+  font: inherit;
+  letter-spacing: normal;
+}
+.profile-field input:focus,
+.profile-field select:focus {
+  border-color: #3c9bff;
+  box-shadow: 0 0 0 2px rgba(60, 155, 255, .16);
+}
+.profile-field select option { background: #080f1c; }
+.profile-editor-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+.profile-toggle-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 20px;
+  color: #dce5f4;
+  font-size: 13px;
+}
+.profile-toggle-row label { display: flex; align-items: center; gap: 8px; }
+.profile-toggle-row input { accent-color: #3999ff; }
+.profile-edit-button,
+.profile-cancel-button {
+  min-height: 34px;
+  padding: 0 13px;
+  border: 1px solid rgba(136, 155, 188, .22);
+  border-radius: 8px;
+  color: #eaf2ff;
+  background: rgba(35, 54, 80, .55);
+  cursor: pointer;
+}
+.profile-edit-button:hover,
+.profile-cancel-button:hover { border-color: rgba(75, 164, 255, .7); }
+@media (max-width: 760px) {
+  .profile-editor-grid { grid-template-columns: 1fr; }
+  .profile-row { flex-wrap: wrap; }
+}
