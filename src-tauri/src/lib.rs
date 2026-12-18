@@ -3,7 +3,6 @@
 mod controller;
 mod games;
 
-use controller::virtual_output::VirtualOutputState;
 use serde::Serialize;
 use tauri::{Emitter, Manager, State};
 
@@ -106,6 +105,10 @@ async fn test_controller_rumble(
 }
 
 
+#[cfg(feature = "fivem-xinput")]
+use controller::virtual_output::VirtualOutputState;
+
+#[cfg(feature = "fivem-xinput")]
 #[tauri::command]
 // Run helper/driver initialization away from Tauri's main UI thread.
 async fn start_fivem_xinput(
@@ -122,11 +125,13 @@ async fn start_fivem_xinput(
     .map_err(|error| format!("FiveM-XInput-Start konnte nicht ausgeführt werden: {error}"))?
 }
 
+#[cfg(feature = "fivem-xinput")]
 #[tauri::command]
 fn stop_fivem_xinput(output: State<'_, VirtualOutputState>) -> Result<(), String> {
     output.stop()
 }
 
+#[cfg(feature = "fivem-xinput")]
 #[tauri::command]
 fn remove_fivem_driver(
     app: tauri::AppHandle,
@@ -135,6 +140,7 @@ fn remove_fivem_driver(
     controller::virtual_output::uninstall(app, output.inner())
 }
 
+#[cfg(feature = "fivem-xinput")]
 #[tauri::command]
 fn get_fivem_xinput_status(output: State<'_, VirtualOutputState>) -> bool {
     output.is_running()
@@ -198,13 +204,17 @@ pub fn run() {
     let controller_service = controller::ControllerService::new()
         .expect("HID-Controller-Dienst konnte nicht initialisiert werden");
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .manage(controller_service)
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init());
+
+    #[cfg(feature = "fivem-xinput")]
+    let builder = builder
         .manage(VirtualOutputState::default())
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                // All close paths (title bar, Alt+F4, taskbar) pass through the same
-                // graceful shutdown gate. Never terminate the helper while FiveM runs.
+                // Never terminate the helper while FiveM is active.
                 api.prevent_close();
                 let output = window.state::<VirtualOutputState>().inner().clone();
                 let app = window.app_handle().clone();
@@ -224,24 +234,38 @@ pub fn run() {
                     }
                 });
             }
-        })
-        .plugin(tauri_plugin_updater::Builder::new().build())
-        .plugin(tauri_plugin_process::init())
-        .invoke_handler(tauri::generate_handler![
-            get_runtime_status,
-            get_controller_state,
-            get_controller_snapshot,
-            get_detected_controllers,
-            get_controller_input,
-            apply_trigger_preset,
-            test_controller_rumble,
-            start_fivem_xinput,
-            stop_fivem_xinput,
-            remove_fivem_driver,
-            get_fivem_xinput_status,
-            get_game_profiles,
-            save_game_profile
-        ])
-        .run(tauri::generate_context!())
+        });
+
+    #[cfg(feature = "fivem-xinput")]
+    let builder = builder.invoke_handler(tauri::generate_handler![
+        get_runtime_status,
+        get_controller_state,
+        get_controller_snapshot,
+        get_detected_controllers,
+        get_controller_input,
+        apply_trigger_preset,
+        test_controller_rumble,
+        start_fivem_xinput,
+        stop_fivem_xinput,
+        remove_fivem_driver,
+        get_fivem_xinput_status,
+        get_game_profiles,
+        save_game_profile
+    ]);
+
+    #[cfg(not(feature = "fivem-xinput"))]
+    let builder = builder.invoke_handler(tauri::generate_handler![
+        get_runtime_status,
+        get_controller_state,
+        get_controller_snapshot,
+        get_detected_controllers,
+        get_controller_input,
+        apply_trigger_preset,
+        test_controller_rumble,
+        get_game_profiles,
+        save_game_profile
+    ]);
+
+    builder.run(tauri::generate_context!())
         .expect("error while running Controller Hub");
 }
