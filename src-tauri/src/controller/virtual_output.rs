@@ -28,6 +28,11 @@ impl VirtualOutputState {
     }
 
     pub fn stop(&self) -> Result<(), String> {
+        #[cfg(target_os = "windows")]
+        if fivem_process_running() {
+            return Err("FiveM läuft noch. Beende zuerst FiveM; der XInput-Helfer wird bis dahin nicht beendet.".into());
+        }
+
         let session = self
             .session
             .lock()
@@ -43,7 +48,7 @@ impl VirtualOutputState {
             {
                 use std::process::Command;
                 let script = format!(
-                    "if (Get-Process -Name FiveM -ErrorAction SilentlyContinue) {{ exit 2 }}; Wait-Process -Id {} -Timeout 12 -ErrorAction SilentlyContinue; if (Get-Process -Id {} -ErrorAction SilentlyContinue) {{ exit 1 }} else {{ exit 0 }}",
+                    "Wait-Process -Id {} -Timeout 12 -ErrorAction SilentlyContinue; if (Get-Process -Id {} -ErrorAction SilentlyContinue) {{ exit 1 }} else {{ exit 0 }}",
                     session.helper_pid, session.helper_pid
                 );
                 let result = Command::new("powershell.exe")
@@ -229,6 +234,15 @@ pub fn start(
             Err(format!("DualSense-Eingabedaten konnten nicht an XInput übertragen werden: {error}"))
         }
     }
+}
+
+#[cfg(target_os = "windows")]
+fn fivem_process_running() -> bool {
+    use std::process::Command;
+    Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", "if (Get-Process -Name FiveM -ErrorAction SilentlyContinue) { exit 0 } else { exit 1 }"])
+        .status()
+        .is_ok_and(|status| status.success())
 }
 
 #[cfg(target_os = "windows")]
