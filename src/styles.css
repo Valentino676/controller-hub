@@ -624,3 +624,8 @@ button:focus-visible { outline: 2px solid #60a5ff; outline-offset: 3px; }
   .profile-editor-grid { grid-template-columns: 1fr; }
   .profile-row { flex-wrap: wrap; }
 }
+
+.profile-row.active-profile {
+  border-color: rgba(57, 153, 255, .55);
+  background: linear-gradient(90deg, rgba(28, 93, 157, .2), rgba(13, 22, 38, .72));
+}
