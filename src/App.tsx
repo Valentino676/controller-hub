@@ -224,17 +224,6 @@ export default function App() {
     }, 3000);
     const gameDetectionTimer = window.setInterval(() => { void refreshActiveGame(); }, 15000);
 
-    let fiveMTimer: number | undefined;
-    if (FIVEM_ENABLED) {
-    const refreshFiveMStatus = async () => {
-      try {
-        const running = await invoke<boolean>("get_fivem_xinput_status");
-        if (mounted) setFivemRunning(running);
-      } catch { /* FiveM commands are available in the integrated build. */ }
-    };
-    void refreshFiveMStatus();
-    fiveMTimer = window.setInterval(() => { void refreshFiveMStatus(); }, 750);
-    }
 
     return () => {
       diagnostic("frontend", "app_effect_cleanup");
@@ -245,7 +234,6 @@ export default function App() {
       window.clearInterval(timer);
       window.clearTimeout(gameDetectionStartup);
       window.clearInterval(gameDetectionTimer);
-      if (fiveMTimer !== undefined) window.clearInterval(fiveMTimer);
     };
   }, []);
 
