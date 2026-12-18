@@ -43,6 +43,10 @@ internal static class Program
             using (var connectTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(30)))
                 pipe.WaitForConnectionAsync(connectTimeout.Token).GetAwaiter().GetResult();
 
+            // Send our real PID over the authenticated per-launch pipe. The unelevated
+            // parent must not depend on PowerShell returning an elevated Process object.
+            WritePipeLine(pipe, "HELLO:" + Environment.ProcessId);
+
             try
             {
                 using var context = new HMContext();
