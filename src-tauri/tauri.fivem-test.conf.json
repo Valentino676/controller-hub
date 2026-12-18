@@ -11,7 +11,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDczQTkyRTMxQzkzOTAwQzAKUldUQUFEbkpNUzZwYzFpZW9xRy9QMEVjRjVpaXV0bENwbGp3Y2NLZ28K",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDczQTkyRTMxQzkzOTAwQzAKUldUQUFEbkpNUzZwYzFpZW9xRy9QMEVjRjVpaXV0bENwb2o4K2hWdDQya0orQlZMbGp3Y2NLZ28K",
       "endpoints": [
         "https://github.com/Valentino676/controller-hub/releases/download/dev/latest.json"
       ],
