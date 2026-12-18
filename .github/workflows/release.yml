@@ -36,11 +36,13 @@ jobs:
       - name: Install locked frontend dependencies
         run: npm ci
 
-      - name: Build frontend
+      - name: Build stable frontend without experimental FiveM controls
         run: npm run build
+        env:
+          VITE_FIVEM_ENABLED: "false"
 
-      - name: Run locked Rust tests
-        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+      - name: Run locked Rust tests without experimental FiveM feature
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features
 
       - name: Validate updater configuration and channel
         run: node scripts/validate-updater-config.mjs release
