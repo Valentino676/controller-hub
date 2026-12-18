@@ -21,7 +21,7 @@
   ; The helper is still holding its image open. The updater is elevated, so
   ; stop only our uniquely named helper (including any child process tree).
   ctrlhub_force_stop:
-    nsExec::ExecToStack '"$SYSDIR\System32\taskkill.exe" /F /T /IM controller-hub-xinput-helper.exe'
+    nsExec::ExecToStack '"$SYSDIR\taskkill.exe" /F /T /IM controller-hub-xinput-helper.exe'
     Pop $R8
     Pop $R7
 
