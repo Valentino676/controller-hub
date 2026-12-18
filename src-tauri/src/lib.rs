@@ -5,7 +5,7 @@ mod games;
 
 use controller::virtual_output::VirtualOutputState;
 use serde::Serialize;
-use tauri::{Manager, State};
+use tauri::{Emitter, Manager, State};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -201,6 +201,30 @@ pub fn run() {
     tauri::Builder::default()
         .manage(controller_service)
         .manage(VirtualOutputState::default())
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                // All close paths (title bar, Alt+F4, taskbar) pass through the same
+                // graceful shutdown gate. Never terminate the helper while FiveM runs.
+                api.prevent_close();
+                let output = window.state::<VirtualOutputState>().inner().clone();
+                let app = window.app_handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let result = tauri::async_runtime::spawn_blocking(move || output.stop()).await;
+                    match result {
+                        Ok(Ok(())) => app.exit(0),
+                        Ok(Err(message)) => {
+                            let _ = app.emit("helper-shutdown-blocked", message);
+                        }
+                        Err(error) => {
+                            let _ = app.emit(
+                                "helper-shutdown-blocked",
+                                format!("Sicheres Beenden fehlgeschlagen: {error}"),
+                            );
+                        }
+                    }
+                });
+            }
+        })
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .invoke_handler(tauri::generate_handler![
