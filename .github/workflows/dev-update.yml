@@ -12,14 +12,16 @@ on:
     paths:
       - "src/**"
       - "src-tauri/**"
+      - "tools/**"
+      - "scripts/**"
+      - "public/**"
       - "package.json"
       - "package-lock.json"
-      - "scripts/**"
-      - "tools/**"
-      - ".github/workflows/dev-update.yml"
+      - "index.html"
+      - "vite.config.ts"
+      - "tsconfig.json"
       - ".github/actions/**"
-      - "scripts/signing-preflight/**"
-      - "scripts/validate-signing-key-match.mjs"
+      - ".github/workflows/**"
   workflow_dispatch:
     inputs:
       base_version:
