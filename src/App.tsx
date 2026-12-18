@@ -249,6 +249,14 @@ export default function App() {
 
   const installAvailableUpdate = async () => {
     if (!availableUpdate) return;
+    // Never interrupt a running FiveM session just because an update is available.
+    // The user must explicitly stop the bridge first; NSIS independently blocks
+    // installation if the elevated helper process is still present.
+    if (fivemRunning) {
+      setUpdateState("error");
+      setUpdateMessage("Update blockiert: Beende zuerst FiveM und stoppe den FiveM-Modus. Eine aktive Sitzung wird nicht unterbrochen.");
+      return;
+    }
     setUpdateState("installing");
     setUpdateProgress(0);
     setUpdateMessage("Update wird sicher heruntergeladen …");
@@ -328,8 +336,19 @@ export default function App() {
             aria-label="Schließen"
             title="Schließen"
             className="window-close"
-            onClick={(event) => {
+            onClick={async (event) => {
               event.stopPropagation();
+              if (fivemRunning) {
+                const accepted = window.confirm("Der FiveM-XInput-Modus ist noch aktiv. Vor dem Schließen wird versucht, ihn sauber zu stoppen. Fortfahren?");
+                if (!accepted) return;
+                try {
+                  await invoke("stop_fivem_xinput");
+                  setFivemRunning(false);
+                } catch (error) {
+                  setFivemMessage("Controller Hub bleibt geöffnet, weil der XInput-Helfer nicht sauber gestoppt werden konnte: " + String(error));
+                  return;
+                }
+              }
               runWindowAction(() => appWindow.close());
             }}
           ><X size={16} strokeWidth={1.8} /></button>
