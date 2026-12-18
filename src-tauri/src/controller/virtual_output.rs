@@ -19,11 +19,12 @@ struct Session {
 
 impl VirtualOutputState {
     pub fn is_running(&self) -> bool {
-        self.session
+        let owned_session_running = self.session
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .as_ref()
-            .is_some_and(|session| !session.worker.is_finished())
+            .is_some_and(|session| !session.worker.is_finished());
+        owned_session_running || helper_process_exists()
     }
 
     pub fn stop(&self) -> Result<(), String> {
@@ -42,13 +43,16 @@ impl VirtualOutputState {
             {
                 use std::process::Command;
                 let script = format!(
-                    "Wait-Process -Id {} -Timeout 12 -ErrorAction SilentlyContinue; if (Get-Process -Id {} -ErrorAction SilentlyContinue) {{ exit 1 }} else {{ exit 0 }}",
+                    "if (Get-Process -Name FiveM -ErrorAction SilentlyContinue) {{ exit 2 }}; Wait-Process -Id {} -Timeout 12 -ErrorAction SilentlyContinue; if (Get-Process -Id {} -ErrorAction SilentlyContinue) {{ exit 1 }} else {{ exit 0 }}",
                     session.helper_pid, session.helper_pid
                 );
                 let result = Command::new("powershell.exe")
                     .args(["-NoProfile", "-NonInteractive", "-Command", &script])
                     .output()
                     .map_err(|error| format!("Helper-Prozessstatus konnte nicht geprüft werden: {error}"))?;
+                if result.status.code() == Some(2) {
+                    return Err("FiveM läuft noch. Der XInput-Helfer bleibt aktiv, bis FiveM beendet wurde. Es wurde nichts zwangsweise beendet.".into());
+                }
                 if !result.status.success() {
                     return Err("Der XInput-Helfer hat sein Prozessende nicht bestätigt. Das Update bleibt vorsichtshalber gesperrt.".into());
                 }
@@ -66,7 +70,6 @@ pub fn start(
 ) -> Result<String, String> {
     use std::{
         fs::{File, OpenOptions},
-        io::Read,
         process::Command,
         sync::mpsc,
         time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -84,6 +87,9 @@ pub fn start(
             }
         }
         *current = None;
+    }
+    if helper_process_exists() {
+        return Err("Ein vorhandener XInput-Helfer wurde erkannt. Sein Status ist nicht eindeutig; er wird aus Sicherheitsgründen nicht automatisch beendet. Prüfe zuerst, ob FiveM noch läuft.".into());
     }
 
     if !controller.state()?.devices.iter().any(|device| {
@@ -224,6 +230,18 @@ pub fn start(
         }
     }
 }
+
+#[cfg(target_os = "windows")]
+fn helper_process_exists() -> bool {
+    use std::process::Command;
+    Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", "if (Get-Process -Name controller-hub-xinput-helper -ErrorAction SilentlyContinue) { exit 0 } else { exit 1 }"])
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+#[cfg(not(target_os = "windows"))]
+fn helper_process_exists() -> bool { false }
 
 #[cfg(target_os = "windows")]
 fn read_pipe_line(reader: &mut impl std::io::Read) -> Result<String, String> {
