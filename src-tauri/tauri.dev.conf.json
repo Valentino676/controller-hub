@@ -22,5 +22,7 @@
       ],
       "requireSignedVersion": true
     }
-  }
+  },
+  "productName": "Controller Hub Dev",
+  "identifier": "com.controllerhub.desktop.dev"
 }
