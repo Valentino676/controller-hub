@@ -11,7 +11,7 @@
     <SelfContained>true</SelfContained>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="System.IO.Pipes.AccessControl" Version="10.0.0" />
+    <PackageReference Include="System.IO.Pipes.AccessControl" Version="6.0.0" />
     <Reference Include="HIDMaestro.Core">
       <HintPath>lib/HIDMaestro.Core.dll</HintPath>
       <Private>true</Private>
