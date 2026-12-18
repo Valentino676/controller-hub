@@ -30,8 +30,8 @@ internal static class Program
             var pipeSecurity = new PipeSecurity();
             pipeSecurity.SetAccessRule(new PipeAccessRule(
                 userSid, PipeAccessRights.ReadWrite, AccessControlType.Allow));
-            pipeSecurity.SetSecurityDescriptorSddlForm(
-                "S:(ML;;NW;;;ME)", AccessControlSections.SystemAcl);
+            // Apply the complete SDDL (including the medium-integrity mandatory label).
+            pipeSecurity.SetSecurityDescriptorSddlForm("S:(ML;;NW;;;ME)");
             using var pipe = NamedPipeServerStreamAcl.Create(
                 args[1], PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
                 PipeOptions.None, 4096, 4096, pipeSecurity);
