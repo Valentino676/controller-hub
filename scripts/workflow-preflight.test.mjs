@@ -28,10 +28,12 @@ function createConfigFixture() {
   const updater = { pubkey: publicKey, requireSignedVersion: true };
   const installer = { windows: { nsis: { installerHooks: './windows/installer-hooks.nsh' } } };
   writeJson(join(directory, 'src-tauri/tauri.conf.json'), {
+    productName: 'Controller Hub', identifier: 'com.controllerhub.desktop',
     bundle: installer,
     plugins: { updater: { ...updater, endpoints: ['https://github.com/example/controller-hub/releases/latest/download/latest.json'] } },
   });
   writeJson(join(directory, 'src-tauri/tauri.dev.conf.json'), {
+    productName: 'Controller Hub Dev', identifier: 'com.controllerhub.desktop.dev',
     bundle: installer,
     plugins: { updater: { ...updater, endpoints: ['https://github.com/example/controller-hub/releases/download/dev/latest.json'] } },
   });
