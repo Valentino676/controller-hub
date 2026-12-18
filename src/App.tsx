@@ -167,7 +167,7 @@ export default function App() {
     void refresh();
     // The HID worker samples the physical device continuously; this only
     // refreshes the UI from its in-memory state cache.
-    const timer = window.setInterval(() => { void refresh(); }, 250);
+    const timer = window.setInterval(() => { void refresh(); }, 1000);
 
     void invoke<GameProfile[]>("get_game_profiles")
       .then((saved) => {
@@ -193,8 +193,11 @@ export default function App() {
         gameDetectionBusy = false;
       }
     };
-    void refreshActiveGame();
-    const gameDetectionTimer = window.setInterval(() => { void refreshActiveGame(); }, 10000);
+    // Do not launch tasklist while the WebView and native window are starting.
+    const gameDetectionStartup = window.setTimeout(() => {
+      void refreshActiveGame();
+    }, 3000);
+    const gameDetectionTimer = window.setInterval(() => { void refreshActiveGame(); }, 15000);
 
     let fiveMTimer: number | undefined;
     if (FIVEM_ENABLED) {
@@ -212,6 +215,7 @@ export default function App() {
       mounted = false;
       unlistenShutdownBlocked?.();
       window.clearInterval(timer);
+      window.clearTimeout(gameDetectionStartup);
       window.clearInterval(gameDetectionTimer);
       if (fiveMTimer !== undefined) window.clearInterval(fiveMTimer);
     };
