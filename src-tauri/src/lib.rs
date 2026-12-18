@@ -123,8 +123,8 @@ async fn start_fivem_xinput(
 }
 
 #[tauri::command]
-fn stop_fivem_xinput(output: State<'_, VirtualOutputState>) {
-    output.stop();
+fn stop_fivem_xinput(output: State<'_, VirtualOutputState>) -> Result<(), String> {
+    output.stop()
 }
 
 #[tauri::command]
