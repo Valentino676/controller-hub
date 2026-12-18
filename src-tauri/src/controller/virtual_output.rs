@@ -194,11 +194,16 @@ pub fn start(
             return Err(format!("Keine Prozessbestätigung vom XInput-Helfer: {error}"));
         }
     };
-    let helper_pid: u32 = hello
-        .strip_prefix("HELLO:")
+    let helper_pid: u32 = match hello.strip_prefix("HELLO:")
         .and_then(|value| value.parse().ok())
-        .filter(|pid| *pid > 0)
-        .ok_or_else(|| format!("Ungültige Prozessbestätigung vom XInput-Helfer: {hello}"))?;
+        .filter(|pid| *pid > 0) {
+            Some(pid) => pid,
+            None => {
+                drop(pipe);
+                let _ = wait_for_helper_exit(launched_pid, 12);
+                return Err(format!("Ungültige Prozessbestätigung vom XInput-Helfer: {hello}"));
+            }
+        };
 
     if helper_pid != launched_pid {
         drop(pipe);
@@ -220,6 +225,8 @@ pub fn start(
         return Err(format!("XInput-Helfer konnte nicht gestartet werden: {response}"));
     };
     if driver_outcome.is_empty() {
+        drop(pipe);
+        let _ = wait_for_helper_exit(helper_pid, 12);
         return Err("HIDMaestro hat keinen Treiberstatus zurückgegeben.".into());
     }
 
@@ -243,7 +250,10 @@ pub fn start(
         Ok(Err(error)) => {
             stop.store(true, Ordering::SeqCst);
             let _ = worker.join();
-            let _ = wait_for_helper_exit(helper_pid, 12);
+            let shutdown = wait_for_helper_exit(helper_pid, 12);
+            if let Err(shutdown_error) = shutdown {
+                return Err(format!("{error} Helper-Ende nicht bestätigt: {shutdown_error}"));
+            }
             Err(error)
         }
         Err(error) => {
@@ -273,7 +283,7 @@ fn process_query(script: &str, process_label: &str) -> Result<bool, String> {
 #[cfg(target_os = "windows")]
 fn fivem_process_running() -> Result<bool, String> {
     process_query(
-        "if (Get-Process -Name FiveM,FiveM_GTAProcess -ErrorAction Stop -ErrorVariable e) { exit 0 } else { exit 1 }",
+        "$p = @(Get-Process -Name FiveM,FiveM_GTAProcess -ErrorAction SilentlyContinue); if ($p.Count -gt 0) { exit 0 } else { exit 1 }",
         "FiveM-Prozess",
     )
 }
@@ -281,7 +291,7 @@ fn fivem_process_running() -> Result<bool, String> {
 #[cfg(target_os = "windows")]
 fn helper_process_exists() -> Result<bool, String> {
     process_query(
-        "if (Get-Process -Name controller-hub-xinput-helper -ErrorAction Stop -ErrorVariable e) { exit 0 } else { exit 1 }",
+        "$p = @(Get-Process -Name controller-hub-xinput-helper -ErrorAction SilentlyContinue); if ($p.Count -gt 0) { exit 0 } else { exit 1 }",
         "XInput-Helfer",
     )
 }
