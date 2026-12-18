@@ -17,7 +17,42 @@ html, body, #root { width: 100%; min-width: 900px; min-height: 100%; margin: 0; 
 body { min-height: 100vh; background: #030711; }
 button { font: inherit; }
 button:focus-visible { outline: 2px solid #60a5ff; outline-offset: 3px; }
-.window-titlebar { display: none; }
+.window-titlebar {
+  position: absolute;
+  z-index: 20;
+  top: 0;
+  right: 0;
+  left: 0;
+  height: 40px;
+  pointer-events: none;
+}
+.window-drag-region {
+  position: absolute;
+  inset: 0;
+  pointer-events: auto;
+}
+.window-controls {
+  position: absolute;
+  top: 0;
+  right: 30px;
+  display: flex;
+  height: 40px;
+  pointer-events: auto;
+}
+.window-controls button {
+  display: grid;
+  width: 68px;
+  height: 40px;
+  place-items: center;
+  border: 0;
+  border-radius: 0;
+  color: #eef3fb;
+  background: transparent;
+  cursor: pointer;
+  transition: background .12s ease;
+}
+.window-controls button:hover { background: rgba(136, 158, 194, .18); }
+.window-controls button.window-close:hover { background: #c42b36; }
 
 .app-shell {
   display: grid;
