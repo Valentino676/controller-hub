@@ -6,6 +6,7 @@ name: Publish signed Controller Hub development update
 # NSIS never force-terminates an active or unknown helper process.
 # FiveM mapping and helper-shutdown hardening: see the current dev source.
 # DualSense HID recovery: clear stale connection state after enumeration/open failures.
+# Latency Lab: publish native USB-HID receive timing telemetry and 60 Hz tester refresh.
 
 on:
   push:
