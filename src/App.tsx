@@ -109,6 +109,7 @@ export default function App() {
   const [devices, setDevices] = useState<Device[]>([]);
   const [input, setInput] = useState<ControllerInput | null>(null);
   const [profiles, setProfiles] = useState<GameProfile[]>([]);
+  const [activeGameProfile, setActiveGameProfile] = useState<GameProfile | null>(null);
   const [editingProfile, setEditingProfile] = useState<GameProfile | null>(null);
   const [runtimeError, setRuntimeError] = useState("");
   const [hardwareMessage, setHardwareMessage] = useState("");
@@ -179,6 +180,22 @@ export default function App() {
         if (mounted) setProfileError(String(e));
       });
 
+    let gameDetectionBusy = false;
+    const refreshActiveGame = async () => {
+      if (gameDetectionBusy) return;
+      gameDetectionBusy = true;
+      try {
+        const profile = await invoke<GameProfile | null>("get_running_game_profile");
+        if (mounted) setActiveGameProfile(profile);
+      } catch {
+        if (mounted) setActiveGameProfile(null);
+      } finally {
+        gameDetectionBusy = false;
+      }
+    };
+    void refreshActiveGame();
+    const gameDetectionTimer = window.setInterval(() => { void refreshActiveGame(); }, 2000);
+
     let fiveMTimer: number | undefined;
     if (FIVEM_ENABLED) {
     const refreshFiveMStatus = async () => {
@@ -195,6 +212,7 @@ export default function App() {
       mounted = false;
       unlistenShutdownBlocked?.();
       window.clearInterval(timer);
+      window.clearInterval(gameDetectionTimer);
       if (fiveMTimer !== undefined) window.clearInterval(fiveMTimer);
     };
   }, []);
@@ -603,11 +621,11 @@ export default function App() {
           </div>
         ) : active === "games" ? (
           <div className="console-page">
-            <div className="console-page-heading"><div className="console-eyebrow">CONTROLLER HUB / SPIELE</div><h1>Spiele</h1><p>Controller Hub erkennt später automatisch, welches Spiel du gerade spielst.</p></div>
+            <div className="console-page-heading"><div className="console-eyebrow">CONTROLLER HUB / SPIELE</div><h1>Spiele</h1><p>Controller Hub überwacht laufende Prozesse und wählt das passende gespeicherte Profil.</p></div>
             <div className="games-feature-card">
               <div className="games-feature-icon"><Gamepad2 size={42}/></div>
-              <div><div className="console-eyebrow">AUTOMATISCHE SPIELERKENNUNG</div><h2>Deine Spiele. Dein Controller.</h2><p>Die automatische Erkennung und ereignisabhängige Trigger-Unterstützung werden schrittweise ergänzt.</p></div>
-              <span className="coming-label">IN VORBEREITUNG</span>
+              <div><div className="console-eyebrow">AUTOMATISCHE SPIELERKENNUNG</div><h2>{activeGameProfile ? activeGameProfile.displayName : "Kein unterstütztes Spiel erkannt"}</h2><p>{activeGameProfile ? "Aktives Profil · " + activeGameProfile.executableNames.join(", ") : "Sobald ein Spiel aus deinen Profilen gestartet wird, erscheint es hier automatisch."}</p></div>
+              <span className={activeGameProfile ? "channel-state" : "coming-label"}>{activeGameProfile ? "AKTIV" : "BEREIT"}</span>
             </div>
           </div>
         ) : active === "updates" ? (
