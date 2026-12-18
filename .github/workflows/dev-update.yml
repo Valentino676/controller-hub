@@ -1,5 +1,6 @@
 name: Publish signed Controller Hub development update
 # Installer lifecycle fixes are validated and published through this signed dev channel.
+# Includes force-stop fallback for a stale elevated XInput helper during in-app updates.
 # FiveM mapping and helper-shutdown hardening: see the current dev source.
 
 on:
