@@ -44,11 +44,9 @@ fn find_profile_for_processes(profiles: &[GameProfile], processes: &[String]) ->
 
     candidates.sort_by_key(|(_, pattern)| std::cmp::Reverse(pattern.len()));
 
-    for process in processes {
-        for (profile, pattern) in &candidates {
-            if executable_matches(pattern, process) {
-                return Some((*profile).clone());
-            }
+    for (profile, pattern) in &candidates {
+        if processes.iter().any(|process| executable_matches(pattern, process)) {
+            return Some((*profile).clone());
         }
     }
     None
