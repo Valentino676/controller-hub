@@ -195,8 +195,14 @@ pub fn start(
         .filter(|pid| *pid > 0)
         .ok_or_else(|| format!("Ungültige Prozessbestätigung vom XInput-Helfer: {hello}"))?;
 
-    let response = read_pipe_line(&mut pipe)
-        .map_err(|error| format!("Keine Rückmeldung vom XInput-Helfer: {error}"))?;
+    let response = match read_pipe_line(&mut pipe) {
+        Ok(response) => response,
+        Err(error) => {
+            drop(pipe);
+            let _ = wait_for_helper_exit(helper_pid, 12);
+            return Err(format!("Keine Rückmeldung vom XInput-Helfer: {error}"));
+        }
+    };
     let Some(driver_outcome) = response.strip_prefix("READY:") else {
         drop(pipe);
         let _ = wait_for_helper_exit(helper_pid, 12);
@@ -226,6 +232,7 @@ pub fn start(
         Ok(Err(error)) => {
             stop.store(true, Ordering::SeqCst);
             let _ = worker.join();
+            let _ = wait_for_helper_exit(helper_pid, 12);
             Err(error)
         }
         Err(error) => {
