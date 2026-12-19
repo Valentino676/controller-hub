@@ -168,9 +168,13 @@ internal static class Program
             Axes = HMGamepadStateHelpers.StandardAxes(
                 profile,
                 leftStickX: NormalizeStick(report[1]),
-                leftStickY: NormalizeStick(report[2], invert: true),
+                // DualSense USB Y values already follow the expected vertical direction
+                // for the HIDMaestro Xbox profile. Inverting them here made up read as down.
+                leftStickY: NormalizeStick(report[2]),
                 rightStickX: NormalizeStick(report[3]),
-                rightStickY: NormalizeStick(report[4], invert: true),
+                // GTA's "Kamera invertieren" reference is Off, so keep the right Y axis
+                // in the same non-inverted orientation.
+                rightStickY: NormalizeStick(report[4]),
                 leftTrigger: report[5] / 255.0f,
                 rightTrigger: report[6] / 255.0f),
             Buttons = buttons,
@@ -256,6 +260,12 @@ internal static class Program
             return Fail("Stick-/Trigger-Achsen fehlen.");
         if (mapped.Value.Buttons != HMButton.None || mapped.Value.Hat != HMHat.None)
             return Fail("Neutraler Report erzeugt unerwartete Eingaben.");
+        // A physical stick pushed up must move toward the same end of the
+        // virtual Y axis, not down. Check both vertical axes and their centers.
+        if (!(NormalizeStick(0) < NormalizeStick(255)))
+            return Fail("Y-Achsen sind invertiert: oben/unten ist vertauscht.");
+        if (Math.Abs(NormalizeStick(128) - 0.5f) > 0.01f)
+            return Fail("Stick-Mittelstellung liegt nicht in der Achsenmitte.");
         if (MapDualSenseReport(new byte[ReportLength], profile).HasValue)
             return Fail("Report-ID 0 wurde fälschlich akzeptiert.");
         if (MapDualSenseReport(report[..20], profile).HasValue)
