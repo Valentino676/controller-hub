@@ -200,24 +200,59 @@ internal static class Program
         report[4] = 128;
         report[5] = 255;
         report[6] = 0;
-        report[8] = 0x22;
-        report[9] = 0x01;
-        report[10] = 0x01;
+        report[8] = 0x08;
 
+        var buttonCases = new (int Index, byte Mask, HMButton Expected)[]
+        {
+            (8, 0x20, HMButton.A), (8, 0x40, HMButton.B),
+            (8, 0x10, HMButton.X), (8, 0x80, HMButton.Y),
+            (9, 0x01, HMButton.LeftBumper), (9, 0x02, HMButton.RightBumper),
+            (9, 0x10, HMButton.Back), (9, 0x20, HMButton.Start),
+            (9, 0x40, HMButton.LeftStick), (9, 0x80, HMButton.RightStick),
+            (10, 0x01, HMButton.Guide)
+        };
+        foreach (var test in buttonCases)
+        {
+            Array.Clear(report);
+            report[0] = 0x01;
+            report[8] = 0x08;
+            report[test.Index] |= test.Mask;
+            var mappedButton = MapDualSenseReport(report, profile);
+            if (!mappedButton.HasValue || mappedButton.Value.Buttons != test.Expected)
+                return Fail($"Button-Mapping für {test.Expected} ist falsch.");
+        }
+
+        var dpadCases = new[]
+        {
+            HMHat.North, HMHat.NorthEast, HMHat.East, HMHat.SouthEast,
+            HMHat.South, HMHat.SouthWest, HMHat.West, HMHat.NorthWest,
+            HMHat.None
+        };
+        for (byte direction = 0; direction < dpadCases.Length; direction++)
+        {
+            Array.Clear(report);
+            report[0] = 0x01;
+            report[8] = direction;
+            var mappedDpad = MapDualSenseReport(report, profile);
+            if (!mappedDpad.HasValue || mappedDpad.Value.Hat != dpadCases[direction])
+                return Fail($"D-Pad-Mapping für Richtung {direction} ist falsch.");
+        }
+
+        Array.Clear(report);
+        report[0] = 0x01;
+        report[1] = 0;
+        report[2] = 255;
+        report[3] = 128;
+        report[4] = 128;
+        report[5] = 255;
+        report[6] = 0;
+        report[8] = 0x08;
         var mapped = MapDualSenseReport(report, profile);
         if (!mapped.HasValue) return Fail("Gültiger USB-Report wurde verworfen.");
-        if (!mapped.Value.Buttons.HasFlag(HMButton.A | HMButton.LeftBumper | HMButton.Guide))
-            return Fail("Button-Mapping ist unvollständig.");
-        if (mapped.Value.Hat != HMHat.East) return Fail("D-Pad-Mapping ist falsch.");
-        report[8] = 0x08;
-        report[9] = 0;
-        report[10] = 0;
-        var neutralButtons = MapDualSenseReport(report, profile);
-        if (!neutralButtons.HasValue || neutralButtons.Value.Buttons != HMButton.None ||
-            neutralButtons.Value.Hat != HMHat.None)
-            return Fail("Neutrale Button-/D-Pad-Werte werden falsch interpretiert.");
         if (mapped.Value.Axes is null || mapped.Value.Axes.Count < 4)
             return Fail("Stick-/Trigger-Achsen fehlen.");
+        if (mapped.Value.Buttons != HMButton.None || mapped.Value.Hat != HMHat.None)
+            return Fail("Neutraler Report erzeugt unerwartete Eingaben.");
         if (MapDualSenseReport(new byte[ReportLength], profile).HasValue)
             return Fail("Report-ID 0 wurde fälschlich akzeptiert.");
         if (MapDualSenseReport(report[..20], profile).HasValue)
