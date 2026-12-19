@@ -308,7 +308,19 @@ export default function App() {
               } finally { autoStartBusyRef.current = false; }
             }
           }
-        } else if (!fiveMDetected) { autoStartedSessionRef.current = false; }
+        } else if (!fiveMDetected) {
+          autoStartedSessionRef.current = false;
+          if (fivemRunningRef.current && !autoStartBusyRef.current && autoManagedSessionRef.current) {
+            autoStartBusyRef.current = true;
+            try {
+              await invoke("stop_fivem_xinput");
+              autoManagedSessionRef.current = false;
+              if (mounted) { setFivemRunning(false); setFivemMessage("FiveM wurde beendet. Der automatisch gestartete XInput-Modus wurde gestoppt."); }
+            } catch (error) {
+              if (mounted) setFivemMessage("Automatisches Stoppen fehlgeschlagen: " + String(error));
+            } finally { autoStartBusyRef.current = false; }
+          }
+        }
       } catch {
         // A failed process-list read must not be interpreted as FiveM closing.
       } finally { gameDetectionBusy = false; }
@@ -358,7 +370,7 @@ export default function App() {
     autoStartFiveMRef.current = enabled;
     setAutoStartFiveM(enabled);
     try { localStorage.setItem("controllerHubAutoStartFiveM", String(enabled)); } catch { /* Optional preference persistence. */ }
-    if (!enabled) { autoStartedSessionRef.current = false; autoManagedSessionRef.current = false; }
+    if (!enabled) { autoStartedSessionRef.current = false; }
   };
 
   const startFiveM = async () => {
