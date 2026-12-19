@@ -6,7 +6,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
 import {
   Activity, Battery, ChevronRight, Download, Gamepad2, Home, Layers3,
-  RefreshCw, Settings, ShieldCheck, SlidersHorizontal, Usb, Zap, Minus, Square, X, Gauge
+  RefreshCw, Settings, ShieldCheck, SlidersHorizontal, Usb, Zap, Minus, Square, X
 } from "lucide-react";
 
 type Device = {
@@ -60,7 +60,7 @@ const FIVEM_ENABLED = import.meta.env.VITE_FIVEM_ENABLED === "true";
 const nav = [
   { id: "overview", label: "Übersicht", Icon: Home },
   { id: "controller", label: "Controller", Icon: Gamepad2 },
-  { id: "latency", label: "Latency Lab", Icon: Gauge },
+  ...(FIVEM_ENABLED ? [{ id: "latency", label: "Latency Lab", Icon: Activity }] : []),
   { id: "games", label: "Spiele", Icon: Gamepad2 },
   { id: "profiles", label: "Profile", Icon: SlidersHorizontal },
   { id: "updates", label: "Updates", Icon: Download },
@@ -781,7 +781,7 @@ export default function App() {
               <div className="update-console-copy">
                 <div className="console-eyebrow">SOFTWARE-UPDATER</div>
                 <h2>Controller Hub {status?.appVersion ?? "0.1.2"}</h2>
-                <p>{updateMessage || "Prüfe, ob eine neue Development-Version verfügbar ist."}</p>
+                <p>{updateMessage || "Prüfe, ob eine neue Alpha-Version verfügbar ist."}</p>
                 {updateState === "installing" && <div className="update-progress"><span style={{ width: updateProgress + "%" }}/></div>}
               </div>
               <button className="console-primary-button" onClick={() => void checkForUpdates()} disabled={updateState === "checking" || updateState === "installing" || updateState === "restarting"}>
@@ -801,7 +801,7 @@ export default function App() {
                 <ShieldCheck size={17}/>{driverBusy ? "Prüfe / aktualisiere …" : "Treiber prüfen / aktualisieren"}
               </button>
             </section>}
-            <section className="update-channel-card"><div><strong>Development Channel</strong><span>Signierte Entwicklungsversionen und neue Funktionen vor dem öffentlichen Release.</span></div><span className="channel-state">AKTIV</span></section>
+            <section className="update-channel-card"><div><strong>Public Alpha Channel</strong><span>Signierte Alpha-Updates mit Verbesserungen und Fehlerbehebungen für Controller Hub.</span></div><span className="channel-state">AKTIV</span></section>
           </div>
         ) : (
           <div className="console-page">
@@ -809,8 +809,8 @@ export default function App() {
             <div className="settings-list">
               <div className="settings-row"><div><strong>Controller-Verbindung</strong><span>Native DualSense-Erkennung über USB</span></div><b>{connected ? "Verbunden" : "Nicht verbunden"}</b></div>
               <div className="settings-row"><div><strong>Controller-Backend</strong><span>Windows HID Input Engine</span></div><b>{status?.controllerBackend ?? "HID"}</b></div>
-              <div className="settings-row"><div><strong>Automatische Updates</strong><span>Signierte Development-Updates</span></div><b>Aktiviert</b></div>
-              <div className="settings-row"><div><strong>Version</strong><span>Installierter Entwicklungsstand</span></div><b>{status?.appVersion ?? "0.1.2"}</b></div>
+              <div className="settings-row"><div><strong>Automatische Updates</strong><span>Signierte Alpha-Updates</span></div><b>Aktiviert</b></div>
+              <div className="settings-row"><div><strong>Version</strong><span>Installierte Alpha-Version</span></div><b>{status?.appVersion ?? "0.1.2"}</b></div>
             </div>
           </div>
         )}
