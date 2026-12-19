@@ -150,8 +150,10 @@ internal static class Program
         if ((face & 0x80) != 0) buttons |= HMButton.Y;
         if ((shoulder & 0x01) != 0) buttons |= HMButton.LeftBumper;
         if ((shoulder & 0x02) != 0) buttons |= HMButton.RightBumper;
-        // GTA's PS5 "Switch Camera" action is the DualSense touchpad click.
-        // On the virtual Xbox 360 pad this is the View/Back button.
+        // PS5 GTA V Third Person layout: Square switches camera (face bit 0x10 -> X
+        // above). The touchpad click is a separate input and must NOT replace Square.
+        // Preserve it as the virtual Xbox View/Back button; touchpad swipe gestures
+        // (Stealth / Look Behind in the PS layout) are not synthesized by this click.
         if ((shoulder & 0x20) != 0) buttons |= HMButton.Start; // Options
         if ((shoulder & 0x40) != 0) buttons |= HMButton.LeftStick; // L3
         if ((shoulder & 0x80) != 0) buttons |= HMButton.RightStick; // R3
