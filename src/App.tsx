@@ -635,7 +635,7 @@ export default function App() {
             </section>
 
           </div>
-        ) : active === "latency" ? (
+        ) : active === "latency" && FIVEM_ENABLED ? (
           <div className="console-page latency-page">
             <div className="console-page-heading"><div className="console-eyebrow">CONTROLLER HUB / PERFORMANCE</div><h1>Latency Lab</h1><p>Echtzeitmessung, Auswertung und Vergleich deiner DualSense-Eingaben.</p></div>
             <section className="latency-status-card">
