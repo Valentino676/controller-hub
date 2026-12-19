@@ -92,16 +92,43 @@ pub fn start(
     };
     use tauri::Manager;
 
-    {
+    // Recover a stale session automatically when its worker has already stopped
+    // and the exact helper process is confirmed gone. Never discard ownership of
+    // a live helper: it may still be providing input to FiveM.
+    let stale_session = {
         let mut current = state
             .session
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(session) = current.as_ref() {
-            if session.worker.as_ref().is_some_and(|worker| !worker.is_finished()) {
+        match current.as_ref() {
+            Some(session) if session.worker.as_ref().is_some_and(|worker| !worker.is_finished()) => {
                 return Ok("FiveM-XInput läuft bereits.".into());
             }
-            return Err("Eine vorherige XInput-Sitzung ist noch nicht sauber abgeschlossen. Bitte zuerst Stoppen ausführen; es wird keine Sitzung stillschweigend verworfen.".into());
+            Some(_) => current.take(),
+            None => None,
+        }
+    };
+    if let Some(mut session) = stale_session {
+        match helper_pid_running(session.helper_pid) {
+            Ok(false) => {
+                session.stop.store(true, Ordering::SeqCst);
+                if let Some(worker) = session.worker.take() {
+                    let _ = worker.join();
+                }
+                wait_for_helper_exit(session.helper_pid, 12)?;
+            }
+            Ok(true) => {
+                let mut current = state.session.lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                *current = Some(session);
+                return Err("Der vorherige XInput-Helfer läuft noch. Die Sitzung bleibt aus Sicherheitsgründen erhalten; bitte FiveM schließen und danach Stoppen drücken.".into());
+            }
+            Err(error) => {
+                let mut current = state.session.lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                *current = Some(session);
+                return Err(format!("Der Status der vorherigen XInput-Sitzung konnte nicht sicher geprüft werden: {error}"));
+            }
         }
     }
     if helper_process_exists()? {
@@ -396,8 +423,10 @@ fn helper_process_exists() -> Result<bool, String> {
 
 #[cfg(target_os = "windows")]
 fn helper_pid_running(pid: u32) -> Result<bool, String> {
+    // A PID can be reused after a crash. Confirm both the PID and executable
+    // identity before treating a process as our still-running elevated helper.
     process_query(
-        &format!("$p = Get-Process -Id {pid} -ErrorAction SilentlyContinue; if ($null -ne $p) {{ exit 0 }} else {{ exit 1 }}"),
+        &format!("$p = Get-Process -Id {pid} -ErrorAction SilentlyContinue; if ($null -ne $p -and $p.ProcessName -eq 'controller-hub-xinput-helper') {{ exit 0 }} else {{ exit 1 }}"),
         "Zugeordneter XInput-Helfer",
     )
 }
