@@ -1,133 +1,70 @@
 # Controller Hub
 
-**A Windows companion for the PlayStation DualSense controller.**
+**Dein DualSense. Dein PC. Eine zentrale Steuerung.**
 
-Controller Hub is a Windows desktop application focused on USB-first DualSense support and carefully isolated compatibility features. The project is currently in active development; hardware behavior and FiveM gameplay compatibility are still being validated.
+Controller Hub ist eine Windows-Anwendung für die Nutzung und Verwaltung deines PlayStation-DualSense-Controllers am PC. Verbinde deinen Controller per USB, prüfe Eingaben und Akkustatus und verwalte Spielprofile an einem Ort.
 
-<p align="center">
-  <strong>Windows · Tauri 2 · Rust · React · TypeScript</strong>
-</p>
+> **Version 0.3.0 Alpha** – Diese Alpha-Version ist für Tests gedacht. Einzelne Funktionen und die Kompatibilität mit Spielen werden laufend verbessert.
 
----
+## Was Controller Hub kann
 
-## Project status
+### Controller verbinden und überwachen
+- Erkennt Sony DualSense und DualSense Edge über USB.
+- Zeigt den Verbindungsstatus und verfügbare Controller-Informationen.
+- Stellt Tasten, Sticks und Trigger im Controller-Tester dar.
+- Liest den vom Controller gemeldeten Akkustatus aus.
 
-| Area | Status |
-| --- | --- |
-| Windows desktop application | Implemented |
-| DualSense / DualSense Edge USB detection | Implemented; hardware validation ongoing |
-| Input-report handling | Implemented; device testing ongoing |
-| Battery and controller state | Implemented; hardware validation ongoing |
-| Rumble and adaptive-trigger commands | Experimental; physical behavior not yet fully verified |
-| FiveM XInput compatibility | Experimental; requires real FiveM testing |
-| Bluetooth FiveM support | Not implemented |
-| Profile editing and persistence | Implemented; end-to-end profile application still under validation |
-| Automatic game detection and active profile selection | Implemented for configured Windows process names; hardware/input effects require validation |
+### Spielprofile verwalten
+- Speichert Profile mit Spielnamen und zugehörigen Programmprozessen.
+- Ermöglicht individuelle Deadzones und Achseneinstellungen.
+- Erkennt konfigurierte laufende Spiele und hebt das passende Profil hervor.
 
-> **Important:** A successful automated build confirms that the code compiles and the configured tests pass. It does not prove that every controller, driver, or FiveM setup works correctly on a physical Windows PC.
+### Kompatibilität und Zusatzfunktionen
+- Enthält eine optionale, getrennte XInput-Kompatibilitätskomponente für die FiveM-Entwicklung.
+- Unterstützt experimentelle Controller-Ausgabefunktionen wie Vibration und Adaptive-Trigger-Befehle, soweit vom Gerät unterstützt.
+- Die Verfügbarkeit dieser Funktionen hängt vom jeweiligen Build ab. Nicht jede Funktion ist Bestandteil der öffentlichen Alpha.
 
-## Features
+### Updates
+- Prüft direkt im Programm auf neue Versionen.
+- Lädt signierte Windows-Updates herunter und installiert sie.
+- Zeigt den Installationsfortschritt an.
+- Öffentliche Alpha-Updates werden getrennt von internen Entwicklungs-Builds veröffentlicht.
 
-- **DualSense-focused design** — built around the PlayStation controller experience.
-- **USB-first device support** — detection and input handling for DualSense and DualSense Edge.
-- **Controller state** — input and battery information exposed by the connected device.
-- **Editable game profiles** — process names, input strategy, deadzones and axis inversion can be saved.
-- **Automatic process detection** — the matching saved profile is selected and highlighted while a configured game process is running.
-- **Experimental output support** — rumble and adaptive-trigger commands remain under hardware validation.
-- **Optional FiveM compatibility path** — a separate development-only XInput bridge for testing with FiveM.
-- **Separate update channels** — development builds and public builds use different application identities and update feeds.
+## Systemvoraussetzungen
 
-## Download
+- Windows 11, 64-Bit
+- Sony DualSense oder DualSense Edge
+- USB-Verbindung für die derzeit unterstützten Controller-Funktionen
 
-Controller Hub is under active development. Installers are made available through the project's [GitHub Releases](https://github.com/Valentino676/controller-hub/releases) when a build has been approved for distribution.
+Bluetooth-Unterstützung für den aktuellen FiveM-Kompatibilitätspfad ist nicht enthalten.
 
-Do not install experimental development builds unless you understand that they may contain incomplete or unverified functionality.
+## Installation und Updates
 
-## Development and release channels
+Installiere Controller Hub über den Windows-Installer aus den [GitHub Releases](https://github.com/Valentino676/controller-hub/releases). Neue öffentliche Alpha-Versionen können anschließend über **Controller Hub → Updates → Updates prüfen** installiert werden.
 
-The project maintains two separate application channels:
+Interne Entwicklungs-Builds werden separat bereitgestellt und sind nicht Teil des öffentlichen Alpha-Updatekanals.
 
-| Channel | Purpose | FiveM integration |
-| --- | --- | --- |
-| **Public** | Alpha builds intended for general testing | Disabled |
-| **Dev** | Internal development and hardware validation | Enabled in designated development builds |
+## Versionshistorie
 
-The channels use separate application identifiers and updater endpoints so that a development installation can coexist with the public application. Changes are developed and tested on the `dev` branch. Only reviewed and successfully tested changes are eligible to be promoted to `main` and included in a public update.
+Die Änderungen jeder veröffentlichten Version stehen in [CHANGELOG.md](CHANGELOG.md). Dort werden neue Funktionen, Verbesserungen und Fehlerbehebungen pro Update dokumentiert.
 
-Version numbers for public Alpha releases and development builds are maintained independently.
+## Sicherheit und Hinweise
 
-## System requirements
+- Controller Hub deaktiviert weder Secure Boot noch die Windows-Treibersignaturprüfung.
+- Systemweite Treiberinstallationen benötigen eine ausdrückliche Bestätigung und Windows-Administratorrechte.
+- Updates dürfen keine aktive FiveM-Sitzung unterbrechen.
+- Ein erfolgreicher automatisierter Build ersetzt keinen Test auf einem echten Windows-PC mit Controller und den jeweiligen Spielen.
 
-The current development target is:
+## Fehler melden
 
-- Windows 11, 64-bit
-- A USB connection for the current DualSense and FiveM development path
-- A Sony DualSense or DualSense Edge controller for device testing
+Wenn etwas nicht funktioniert, füge bitte diese Informationen bei:
+- Controller-Hub-Version und Updatekanal
+- Windows-Version
+- DualSense- oder DualSense-Edge-Modell
+- USB- oder Bluetooth-Verbindung
+- Schritte, mit denen sich der Fehler reproduzieren lässt
+- Relevante Fehlermeldung oder Diagnoseausgabe (ohne persönliche Daten)
 
-The development toolchain requires:
+## Projekt
 
-- Node.js
-- Rust stable with the MSVC toolchain
-- .NET 10 SDK for the bundled FiveM helper
-- Tauri 2 Windows prerequisites
-
-Exact runtime compatibility remains subject to testing on physical Windows systems.
-
-## Build from source
-
-Clone the repository and install the frontend dependencies:
-
-```powershell
-git clone https://github.com/Valentino676/controller-hub.git
-cd controller-hub
-npm install
-```
-
-Start the Tauri development application:
-
-```powershell
-npm run tauri dev
-```
-
-The standard development command does not by itself enable the separately gated FiveM XInput feature. The dedicated development build workflow configures the FiveM feature and its frontend visibility explicitly.
-
-## Safety and driver handling
-
-Controller Hub does not disable Secure Boot or Windows driver-signature enforcement.
-
-The experimental FiveM integration may require an elevated, system-wide driver installation. Driver checking and installation are an explicit action in Controller Hub > Updates; starting the FiveM bridge checks the installed driver and reports its active version without initiating a separate driver deployment. It must only proceed after the user has been informed and has explicitly approved the operation. Do not interrupt or forcibly terminate the helper while a FiveM session may be active. If the helper's state is uncertain, updates and shutdown actions must be blocked rather than forced.
-
-The bundled development helper is not Authenticode-signed and is not a production-ready driver distribution mechanism.
-
-Read the [Driver Strategy](docs/DRIVER-STRATEGY.md) before enabling the experimental driver path.
-
-## Documentation
-
-- [FiveM XInput integration](docs/FIVEM-XINPUT.md)
-- [Driver strategy and safety](docs/DRIVER-STRATEGY.md)
-- [Secure updates and release channels](docs/SECURE-UPDATES.md)
-- [Windows test plan](docs/TEST-PLAN.md)
-- [USB-first milestone](docs/USB-FIRST-MILESTONE.md)
-- [Product rules](docs/PRODUCT-RULES.md)
-
-## Reporting issues
-
-When reporting a problem, include:
-
-- Windows version and system architecture
-- Controller model and connection type (USB or Bluetooth)
-- Controller Hub version and update channel (Public or Dev)
-- The steps that reproduce the issue
-- Relevant application logs or screenshots, with personal information removed
-
-Please do not publish private signing keys, credentials, or other secrets in issues or logs.
-
-## Project
-
-- **Repository:** [Valentino676/controller-hub](https://github.com/Valentino676/controller-hub)
-- **Issues:** [Report a bug or request a feature](https://github.com/Valentino676/controller-hub/issues)
-- **Releases:** [Available builds](https://github.com/Valentino676/controller-hub/releases)
-
----
-
-*Controller Hub is an independent community project and is not affiliated with or endorsed by Sony Interactive Entertainment.*
+[Quellcode und Releases auf GitHub](https://github.com/Valentino676/controller-hub)
