@@ -64,6 +64,36 @@ pub fn detect_running_profile(profiles: &[GameProfile]) -> Result<Option<GamePro
     Ok(find_profile_for_processes(profiles, &processes))
 }
 
+#[cfg(target_os = "windows")]
+pub fn is_fivem_running() -> Result<bool, String> {
+    use std::{os::windows::process::CommandExt, process::Stdio, time::{Duration, Instant}};
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut child = std::process::Command::new("tasklist")
+        .args(["/FO", "CSV", "/NH"]).creation_flags(CREATE_NO_WINDOW)
+        .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
+        .map_err(|error| format!("FiveM-Prozess konnte nicht geprüft werden: {error}"))?;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(25)),
+            Ok(None) => { let _ = child.kill(); let _ = child.wait(); return Err("Zeitüberschreitung bei der FiveM-Prozesserkennung.".into()); }
+            Err(error) => { let _ = child.kill(); let _ = child.wait(); return Err(format!("FiveM-Prozessstatus konnte nicht geprüft werden: {error}")); }
+        }
+    }
+    let output = child.wait_with_output().map_err(|error| format!("FiveM-Prozessliste konnte nicht gelesen werden: {error}"))?;
+    if !output.status.success() { return Err(format!("Windows-Prozessliste meldet einen Fehler: {}", String::from_utf8_lossy(&output.stderr).trim())); }
+    let processes: Vec<String> = String::from_utf8_lossy(&output.stdout).lines().filter_map(|line| {
+        let row = line.trim().trim_matches('"');
+        let name = row.split("\",\"").next()?.trim();
+        (!name.is_empty()).then(|| name.to_ascii_lowercase())
+    }).collect();
+    Ok(processes.iter().any(|name| name.starts_with("fivem_b") && name.ends_with("_gtaprocess.exe")))
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn is_fivem_running() -> Result<bool, String> { Ok(false) }
+
 #[cfg(not(target_os = "windows"))]
 pub fn detect_running_profile(_profiles: &[GameProfile]) -> Result<Option<GameProfile>, String> {
     Ok(None)
@@ -121,6 +151,14 @@ mod tests {
             &["steam.exe".into(), "FiveM_b3095_GTAProcess.exe".into()],
         );
         assert_eq!(detected.map(|profile| profile.id), Some("gta-v".into()));
+    }
+
+    #[test]
+    fn recognizes_fivem_game_process_names() {
+        let matches = |name: &str| { let name = name.to_ascii_lowercase(); name.starts_with("fivem_b") && name.ends_with("_gtaprocess.exe") };
+        assert!(matches("FiveM_b3095_GTAProcess.exe"));
+        assert!(!matches("FiveM.exe"));
+        assert!(!matches("GTA5.exe"));
     }
 
     #[test]

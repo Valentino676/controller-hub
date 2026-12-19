@@ -128,6 +128,15 @@ export default function App() {
   const [runtimeError, setRuntimeError] = useState("");
   const [hardwareMessage, setHardwareMessage] = useState("");
   const [fivemRunning, setFivemRunning] = useState(false);
+  const [autoStartFiveM, setAutoStartFiveM] = useState(() => {
+    try { return localStorage.getItem("controllerHubAutoStartFiveM") === "true"; } catch { return false; }
+  });
+  const autoStartFiveMRef = useRef(autoStartFiveM);
+  const autoStartBusyRef = useRef(false);
+  const autoStartedSessionRef = useRef(false);
+  const autoManagedSessionRef = useRef(false);
+  const fivemRunningRef = useRef(fivemRunning);
+  fivemRunningRef.current = fivemRunning;
   const [fivemMessage, setFivemMessage] = useState("");
   const [profileError, setProfileError] = useState("");
   const [availableUpdate, setAvailableUpdate] = useState<Awaited<ReturnType<typeof check>>>(null);
@@ -268,19 +277,45 @@ export default function App() {
       if (gameDetectionBusy) return;
       gameDetectionBusy = true;
       try {
-        const profile = await invoke<GameProfile | null>("get_running_game_profile");
-        if (mounted) setActiveGameProfile(profile);
+        const [profile, fiveMDetected] = await Promise.all([
+          invoke<GameProfile | null>("get_running_game_profile"),
+          FIVEM_ENABLED ? invoke<boolean>("is_fivem_running") : Promise.resolve(false),
+        ]);
+        if (!mounted) return;
+        setActiveGameProfile(profile);
+        if (FIVEM_ENABLED && autoStartFiveMRef.current) {
+          if (fiveMDetected && !autoStartedSessionRef.current && !autoStartBusyRef.current) {
+            autoStartBusyRef.current = true;
+            setFivemMessage("FiveM erkannt. XInput-Modus wird gestartet; bitte eine mögliche Windows-UAC-Abfrage bestätigen …");
+            try {
+              const result = await invoke<string>("start_fivem_xinput");
+              autoStartedSessionRef.current = true;
+              autoManagedSessionRef.current = true;
+              if (mounted) { setFivemRunning(true); setFivemMessage("Automatisch gestartet: " + result); }
+            } catch (error) {
+              if (mounted) { setFivemRunning(false); setFivemMessage("Automatischer Start fehlgeschlagen: " + String(error)); }
+            } finally { autoStartBusyRef.current = false; }
+          } else if (!fiveMDetected) {
+            autoStartedSessionRef.current = false;
+            if (fivemRunningRef.current && !autoStartBusyRef.current && autoManagedSessionRef.current) {
+              autoStartBusyRef.current = true;
+              try {
+                await invoke("stop_fivem_xinput");
+                autoManagedSessionRef.current = false;
+                if (mounted) { setFivemRunning(false); setFivemMessage("FiveM wurde beendet. Der automatisch gestartete XInput-Modus wurde gestoppt."); }
+              } catch (error) {
+                if (mounted) setFivemMessage("Automatisches Stoppen fehlgeschlagen: " + String(error));
+              } finally { autoStartBusyRef.current = false; }
+            }
+          }
+        } else if (!fiveMDetected) { autoStartedSessionRef.current = false; }
       } catch {
-        if (mounted) setActiveGameProfile(null);
-      } finally {
-        gameDetectionBusy = false;
-      }
+        // A failed process-list read must not be interpreted as FiveM closing.
+      } finally { gameDetectionBusy = false; }
     };
-    // Do not launch tasklist while the WebView and native window are starting.
-    const gameDetectionStartup = window.setTimeout(() => {
-      void refreshActiveGame();
-    }, 3000);
-    const gameDetectionTimer = window.setInterval(() => { void refreshActiveGame(); }, 15000);
+    // Check often enough to attach the virtual controller shortly after FiveM starts.
+    const gameDetectionStartup = window.setTimeout(() => { void refreshActiveGame(); }, 3000);
+    const gameDetectionTimer = window.setInterval(() => { void refreshActiveGame(); }, 5000);
 
 
     return () => {
@@ -318,6 +353,13 @@ export default function App() {
     }
   };
 
+
+  const updateAutoStartFiveM = (enabled: boolean) => {
+    autoStartFiveMRef.current = enabled;
+    setAutoStartFiveM(enabled);
+    try { localStorage.setItem("controllerHubAutoStartFiveM", String(enabled)); } catch { /* Optional preference persistence. */ }
+    if (!enabled) { autoStartedSessionRef.current = false; autoManagedSessionRef.current = false; }
+  };
 
   const startFiveM = async () => {
     const accepted = window.confirm(
@@ -810,6 +852,7 @@ export default function App() {
               <div className="settings-row"><div><strong>Controller-Verbindung</strong><span>Native DualSense-Erkennung über USB</span></div><b>{connected ? "Verbunden" : "Nicht verbunden"}</b></div>
               <div className="settings-row"><div><strong>Controller-Backend</strong><span>Windows HID Input Engine</span></div><b>{status?.controllerBackend ?? "HID"}</b></div>
               <div className="settings-row"><div><strong>Automatische Updates</strong><span>Signierte Development-Updates</span></div><b>Aktiviert</b></div>
+              {FIVEM_ENABLED && <div className="settings-row"><div><strong>FiveM-Modus automatisch starten</strong><span>Erkennt den FiveM-Spielprozess und startet den XInput-Helfer. Windows kann eine UAC-Bestätigung anzeigen. Beim Beenden von FiveM wird der automatisch gestartete Helfer gestoppt.</span></div><label><input type="checkbox" checked={autoStartFiveM} onChange={(event) => updateAutoStartFiveM(event.target.checked)} /> Aktiviert</label></div>}
               <div className="settings-row"><div><strong>Version</strong><span>Installierter Entwicklungsstand</span></div><b>{status?.appVersion ?? "0.1.2"}</b></div>
             </div>
           </div>
