@@ -523,7 +523,7 @@ export default function App() {
         <div className="sidebar-footer">
           <span className={"sidebar-connection-dot " + (connected ? "online" : "")} />
           <span>{connected ? "Controller verbunden" : "Controller getrennt"}</span>
-          <small>VERSION {status?.appVersion ?? "0.1.2"}</small>
+          <small>VERSION {status?.appVersion ?? "0.3.0"}</small>
         </div>
       </aside>
 
@@ -780,7 +780,7 @@ export default function App() {
               <div className="update-console-icon"><Download size={30}/></div>
               <div className="update-console-copy">
                 <div className="console-eyebrow">SOFTWARE-UPDATER</div>
-                <h2>Controller Hub {status?.appVersion ?? "0.1.2"}</h2>
+                <h2>Controller Hub {status?.appVersion ?? "0.3.0"}</h2>
                 <p>{updateMessage || "Prüfe, ob eine neue Alpha-Version verfügbar ist."}</p>
                 {updateState === "installing" && <div className="update-progress"><span style={{ width: updateProgress + "%" }}/></div>}
               </div>
@@ -810,7 +810,7 @@ export default function App() {
               <div className="settings-row"><div><strong>Controller-Verbindung</strong><span>Native DualSense-Erkennung über USB</span></div><b>{connected ? "Verbunden" : "Nicht verbunden"}</b></div>
               <div className="settings-row"><div><strong>Controller-Backend</strong><span>Windows HID Input Engine</span></div><b>{status?.controllerBackend ?? "HID"}</b></div>
               <div className="settings-row"><div><strong>Automatische Updates</strong><span>Signierte Alpha-Updates</span></div><b>Aktiviert</b></div>
-              <div className="settings-row"><div><strong>Version</strong><span>Installierte Alpha-Version</span></div><b>{status?.appVersion ?? "0.1.2"}</b></div>
+              <div className="settings-row"><div><strong>Version</strong><span>Installierte Alpha-Version</span></div><b>{status?.appVersion ?? "0.3.0"}</b></div>
             </div>
           </div>
         )}
