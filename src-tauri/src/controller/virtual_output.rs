@@ -177,7 +177,7 @@ pub fn start(
     // be combined with RedirectStandardOutput/RedirectStandardError. The
     // elevated helper writes pre-pipe startup exceptions to its own log instead.
     let script = format!(
-        "$ErrorActionPreference = 'Stop'; try {{ $p = Start-Process -FilePath '{escaped_helper}' -ArgumentList @('--pipe','{pipe_name}','--startup-log','"{escaped_startup_log}"') -WindowStyle Hidden -Verb RunAs -PassThru; [Console]::Out.WriteLine('PID:' + $p.Id) }} catch {{ [Console]::Error.WriteLine('START_ERROR: ' + $_.Exception.Message); exit 23 }}"
+        "$ErrorActionPreference = 'Stop'; try {{ $p = Start-Process -FilePath '{escaped_helper}' -ArgumentList @('--pipe','{pipe_name}','--startup-log','\"{escaped_startup_log}\"') -WindowStyle Hidden -Verb RunAs -PassThru; [Console]::Out.WriteLine('PID:' + $p.Id) }} catch {{ [Console]::Error.WriteLine('START_ERROR: ' + $_.Exception.Message); exit 23 }}"
     );
 
     let powershell = powershell_executable()?;
