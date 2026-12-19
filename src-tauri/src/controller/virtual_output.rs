@@ -30,23 +30,27 @@ impl VirtualOutputState {
     }
 
     pub fn stop(&self) -> Result<(), String> {
-        #[cfg(target_os = "windows")]
-        match fivem_process_running()? {
-            true => return Err("FiveM läuft noch. Beende zuerst FiveM; der XInput-Helfer wird bis dahin nicht beendet.".into()),
-            false => {}
-        }
-
         let mut guard = self.session.lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
 
         if guard.is_none() {
+            #[cfg(target_os = "windows")]
             return match helper_process_exists()? {
                 true => Err("Ein verwaister oder fremder XInput-Helfer ist aktiv. Ohne bestätigte Sitzungszuordnung wird er nicht beendet; Schließen und Update bleiben gesperrt.".into()),
                 false => Ok(()),
             };
+            #[cfg(not(target_os = "windows"))]
+            return Ok(());
         }
 
         let session = guard.as_mut().expect("session checked above");
+        // A dead helper no longer owns an XInput device. Permit cleanup even
+        // while FiveM is open; only a live owned helper must be protected.
+        #[cfg(target_os = "windows")]
+        if helper_pid_running(session.helper_pid)? && fivem_process_running()? {
+            return Err("FiveM läuft noch und der XInput-Helfer ist aktiv. Beende zuerst FiveM; danach kann die Sitzung sicher beendet werden.".into());
+        }
+
         session.stop.store(true, Ordering::SeqCst);
         if let Some(worker) = session.worker.take() {
             worker.join().map_err(|_| "Der XInput-Datenstream konnte nicht sauber beendet werden. Die Sitzungszuordnung bleibt erhalten.".to_string())?;
@@ -390,6 +394,14 @@ fn helper_process_exists() -> Result<bool, String> {
     )
 }
 
+#[cfg(target_os = "windows")]
+fn helper_pid_running(pid: u32) -> Result<bool, String> {
+    process_query(
+        &format!("$p = Get-Process -Id {pid} -ErrorAction SilentlyContinue; if ($null -ne $p) {{ exit 0 }} else {{ exit 1 }}"),
+        "Zugeordneter XInput-Helfer",
+    )
+}
+
 #[cfg(not(target_os = "windows"))]
 fn helper_process_exists() -> Result<bool, String> { Ok(false) }
 
@@ -439,13 +451,21 @@ fn stream_dualsense(
 
     let mut ready_sender = Some(ready);
     let mut last_report: Option<[u8; 64]> = None;
+    let mut last_forward_at: Option<std::time::Instant> = None;
     let mut neutral_sent = false;
     let first_report_deadline = std::time::Instant::now() + Duration::from_secs(4);
 
     while !stop.load(Ordering::SeqCst) {
         match controller.latest_input_report_with_age() {
             Some((report, report_age_us)) => {
-                if last_report != Some(report) {
+                // Forward unchanged state periodically as a pipe liveness probe.
+                // Without this, a helper crash while the controller is idle could
+                // remain invisible indefinitely because no further writes occur.
+                let now = std::time::Instant::now();
+                let changed = last_report != Some(report);
+                let heartbeat_due = last_forward_at
+                    .is_none_or(|last| now.duration_since(last) >= Duration::from_millis(500));
+                if changed || heartbeat_due {
                     let write_started = std::time::Instant::now();
                     if pipe.write_all(&report).is_err() {
                         if let Some(sender) = ready_sender.take() {
@@ -456,6 +476,7 @@ fn stream_dualsense(
                     let write_us = write_started.elapsed().as_micros().min(u64::MAX as u128) as u64;
                     controller.record_output_forward(report_age_us, write_us);
                     last_report = Some(report);
+                    last_forward_at = Some(now);
                 }
                 neutral_sent = false;
                 if let Some(sender) = ready_sender.take() {
@@ -473,6 +494,7 @@ fn stream_dualsense(
                     }
                     neutral_sent = true;
                     last_report = None;
+                    last_forward_at = None;
                 }
                 if ready_sender.is_some() && std::time::Instant::now() >= first_report_deadline {
                     if let Some(sender) = ready_sender.take() {
