@@ -109,7 +109,6 @@ jobs:
           Remove-Item "$probe.sig" -ErrorAction SilentlyContinue
 
   publish-development-update:
-    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[publish-dev]')
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
