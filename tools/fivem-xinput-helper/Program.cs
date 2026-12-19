@@ -150,11 +150,13 @@ internal static class Program
         if ((face & 0x80) != 0) buttons |= HMButton.Y;
         if ((shoulder & 0x01) != 0) buttons |= HMButton.LeftBumper;
         if ((shoulder & 0x02) != 0) buttons |= HMButton.RightBumper;
-        if ((shoulder & 0x10) != 0) buttons |= HMButton.Back;
-        if ((shoulder & 0x20) != 0) buttons |= HMButton.Start;
-        if ((shoulder & 0x40) != 0) buttons |= HMButton.LeftStick;
-        if ((shoulder & 0x80) != 0) buttons |= HMButton.RightStick;
-        if ((special & 0x01) != 0) buttons |= HMButton.Guide;
+        // GTA's PS5 "Switch Camera" action is the DualSense touchpad click.
+        // On the virtual Xbox 360 pad this is the View/Back button.
+        if ((shoulder & 0x20) != 0) buttons |= HMButton.Start; // Options
+        if ((shoulder & 0x40) != 0) buttons |= HMButton.LeftStick; // L3
+        if ((shoulder & 0x80) != 0) buttons |= HMButton.RightStick; // R3
+        if ((special & 0x01) != 0) buttons |= HMButton.Guide; // PS
+        if ((special & 0x02) != 0) buttons |= HMButton.Back; // Touchpad click
 
         var hat = (report[8] & 0x0f) switch
         {
@@ -213,9 +215,9 @@ internal static class Program
             (8, 0x20, HMButton.A), (8, 0x40, HMButton.B),
             (8, 0x10, HMButton.X), (8, 0x80, HMButton.Y),
             (9, 0x01, HMButton.LeftBumper), (9, 0x02, HMButton.RightBumper),
-            (9, 0x10, HMButton.Back), (9, 0x20, HMButton.Start),
+            (9, 0x20, HMButton.Start),
             (9, 0x40, HMButton.LeftStick), (9, 0x80, HMButton.RightStick),
-            (10, 0x01, HMButton.Guide)
+            (10, 0x01, HMButton.Guide), (10, 0x02, HMButton.Back)
         };
         foreach (var test in buttonCases)
         {
