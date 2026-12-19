@@ -168,16 +168,16 @@ pub fn start(
         .unwrap_or_default()
         .as_nanos();
     let pipe_name = format!("controllerhub-xinput-{}-{nonce}", std::process::id());
-    let stdout_log = helper_runtime_dir.join("helper-startup.stdout.log");
-    let stderr_log = helper_runtime_dir.join("helper-startup.stderr.log");
+    let startup_log = helper_runtime_dir.join("helper-startup.log");
     // Remove previous output so a failed launch can never display stale diagnostics.
-    let _ = std::fs::remove_file(&stdout_log);
-    let _ = std::fs::remove_file(&stderr_log);
+    let _ = std::fs::remove_file(&startup_log);
     let escaped_helper = helper.to_string_lossy().replace('\'', "''");
-    let escaped_stdout = stdout_log.to_string_lossy().replace('\'', "''");
-    let escaped_stderr = stderr_log.to_string_lossy().replace('\'', "''");
+    let escaped_startup_log = startup_log.to_string_lossy().replace('\'', "''");
+    // Start-Process -Verb RunAs uses the ShellExecute parameter set and cannot
+    // be combined with RedirectStandardOutput/RedirectStandardError. The
+    // elevated helper writes pre-pipe startup exceptions to its own log instead.
     let script = format!(
-        "$ErrorActionPreference = 'Stop'; try {{ $p = Start-Process -FilePath '{escaped_helper}' -ArgumentList @('--pipe','{pipe_name}') -RedirectStandardOutput '{escaped_stdout}' -RedirectStandardError '{escaped_stderr}' -WindowStyle Hidden -Verb RunAs -PassThru; [Console]::Out.WriteLine('PID:' + $p.Id) }} catch {{ [Console]::Error.WriteLine('START_ERROR: ' + $_.Exception.Message); exit 23 }}"
+        "$ErrorActionPreference = 'Stop'; try {{ $p = Start-Process -FilePath '{escaped_helper}' -ArgumentList @('--pipe','{pipe_name}','--startup-log','{escaped_startup_log}') -WindowStyle Hidden -Verb RunAs -PassThru; [Console]::Out.WriteLine('PID:' + $p.Id) }} catch {{ [Console]::Error.WriteLine('START_ERROR: ' + $_.Exception.Message); exit 23 }}"
     );
 
     let powershell = powershell_executable()?;
@@ -224,15 +224,12 @@ pub fn start(
                 retain_helper_session(state, launched_pid);
                 return Err(format!("Keine Verbindung zum erhöhten XInput-Helfer. {last_error} Helper-Ende nicht bestätigt: {cleanup_error}"));
             }
-            let stdout = std::fs::read_to_string(&stdout_log).unwrap_or_default();
-            let stderr = std::fs::read_to_string(&stderr_log).unwrap_or_default();
-            let diagnostic = [stdout.trim(), stderr.trim()]
-                .into_iter()
-                .filter(|value| !value.is_empty())
-                .collect::<Vec<_>>()
-                .join(" | ");
+            let diagnostic = std::fs::read_to_string(&startup_log)
+                .unwrap_or_default()
+                .trim()
+                .to_string();
             return Err(if diagnostic.is_empty() {
-                format!("Keine Verbindung zum erhöhten XInput-Helfer. {last_error} Prozess-ID: {launched_pid}. Keine Startausgabe des Helfers vorhanden.")
+                format!("Keine Verbindung zum erhöhten XInput-Helfer. {last_error} Prozess-ID: {launched_pid}. Keine Startdiagnose des Helfers vorhanden.")
             } else {
                 format!("Keine Verbindung zum erhöhten XInput-Helfer. {last_error} Helfer-Diagnose: {diagnostic}")
             });
