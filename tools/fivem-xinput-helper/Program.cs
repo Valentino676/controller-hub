@@ -152,13 +152,13 @@ internal static class Program
         if ((shoulder & 0x02) != 0) buttons |= HMButton.RightBumper;
         // PS5 GTA V Third Person layout: Square switches camera (face bit 0x10 -> X
         // above). The touchpad click is a separate input and must NOT replace Square.
-        // Preserve it as the virtual Xbox View/Back button; touchpad swipe gestures
-        // (Stealth / Look Behind in the PS layout) are not synthesized by this click.
+        // Touchpad click is not assigned in our captured PS5 GTA layout. Do not
+        // turn it into Xbox View/Back; touchpad swipe gestures (Stealth / Look Behind)
+        // require separate gesture handling and are intentionally not mapped here.
         if ((shoulder & 0x20) != 0) buttons |= HMButton.Start; // Options
         if ((shoulder & 0x40) != 0) buttons |= HMButton.LeftStick; // L3
         if ((shoulder & 0x80) != 0) buttons |= HMButton.RightStick; // R3
         if ((special & 0x01) != 0) buttons |= HMButton.Guide; // PS
-        if ((special & 0x02) != 0) buttons |= HMButton.Back; // Touchpad click
 
         var hat = (report[8] & 0x0f) switch
         {
@@ -219,7 +219,7 @@ internal static class Program
             (9, 0x01, HMButton.LeftBumper), (9, 0x02, HMButton.RightBumper),
             (9, 0x20, HMButton.Start),
             (9, 0x40, HMButton.LeftStick), (9, 0x80, HMButton.RightStick),
-            (10, 0x01, HMButton.Guide), (10, 0x02, HMButton.Back)
+            (10, 0x01, HMButton.Guide)
         };
         foreach (var test in buttonCases)
         {
