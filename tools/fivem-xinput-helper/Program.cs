@@ -12,13 +12,16 @@ internal static class Program
     {
         if (args.Length == 1 && args[0] == "--self-test") return RunSelfTests();
         if (args.Length == 1 && args[0] == "--install-driver") return InstallDriverOnly();
-        if (args.Length != 2 || args[0] != "--pipe" ||
+        if (args.Length != 4 || args[0] != "--pipe" ||
             string.IsNullOrWhiteSpace(args[1]) ||
-            args[1].Any(c => !char.IsAsciiLetterOrDigit(c) && c != '-'))
+            args[1].Any(c => !char.IsAsciiLetterOrDigit(c) && c != '-') ||
+            args[2] != "--startup-log" || string.IsNullOrWhiteSpace(args[3]))
         {
             Console.Error.WriteLine("Ungültige Startparameter.");
             return 2;
         }
+
+        var startupLog = args[3];
 
         try
         {
@@ -82,6 +85,11 @@ internal static class Program
         }
         catch (Exception ex)
         {
+            try
+            {
+                File.AppendAllText(startupLog, ex + Environment.NewLine, Encoding.UTF8);
+            }
+            catch { }
             Console.Error.WriteLine(ex);
             return 1;
         }
