@@ -234,7 +234,7 @@ fn worker_loop(
     let mut runtime = HidRuntime::new(latest_report, Arc::clone(&latency_metrics));
 
     loop {
-        match receiver.recv_timeout(Duration::from_millis(3)) {
+        match receiver.recv_timeout(Duration::from_millis(1)) {
             Ok(WorkerCommand::ApplyTriggerPreset { name, reply }) => {
                 let result = runtime.apply_trigger_preset(&name);
                 let _ = reply.send(result);
@@ -507,7 +507,7 @@ impl HidRuntime {
 
             let mut buffer = [0u8; 128];
             device
-                .read_timeout(&mut buffer, 5)
+                .read_timeout(&mut buffer, 1)
                 .map(|count| (count, buffer))
                 .map_err(|error| error.to_string())
         };
