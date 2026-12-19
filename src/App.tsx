@@ -287,9 +287,9 @@ export default function App() {
           if (fiveMDetected && !autoStartedSessionRef.current && !autoStartBusyRef.current) {
             autoStartBusyRef.current = true;
             setFivemMessage("FiveM erkannt. XInput-Modus wird gestartet; bitte eine mögliche Windows-UAC-Abfrage bestätigen …");
+            autoStartedSessionRef.current = true;
             try {
               const result = await invoke<string>("start_fivem_xinput");
-              autoStartedSessionRef.current = true;
               autoManagedSessionRef.current = true;
               if (mounted) { setFivemRunning(true); setFivemMessage("Automatisch gestartet: " + result); }
             } catch (error) {
@@ -380,6 +380,8 @@ export default function App() {
   const stopFiveM = async () => {
     try {
       if (FIVEM_ENABLED) await invoke("stop_fivem_xinput");
+      autoStartedSessionRef.current = false;
+      autoManagedSessionRef.current = false;
       setFivemRunning(false);
       setFivemMessage("FiveM-XInput wurde gestoppt.");
     } catch (e) {
@@ -852,7 +854,7 @@ export default function App() {
               <div className="settings-row"><div><strong>Controller-Verbindung</strong><span>Native DualSense-Erkennung über USB</span></div><b>{connected ? "Verbunden" : "Nicht verbunden"}</b></div>
               <div className="settings-row"><div><strong>Controller-Backend</strong><span>Windows HID Input Engine</span></div><b>{status?.controllerBackend ?? "HID"}</b></div>
               <div className="settings-row"><div><strong>Automatische Updates</strong><span>Signierte Development-Updates</span></div><b>Aktiviert</b></div>
-              {FIVEM_ENABLED && <div className="settings-row"><div><strong>FiveM-Modus automatisch starten</strong><span>Erkennt den FiveM-Spielprozess und startet den XInput-Helfer. Windows kann eine UAC-Bestätigung anzeigen. Beim Beenden von FiveM wird der automatisch gestartete Helfer gestoppt.</span></div><label><input type="checkbox" checked={autoStartFiveM} onChange={(event) => updateAutoStartFiveM(event.target.checked)} /> Aktiviert</label></div>}
+              {FIVEM_ENABLED && <div className="settings-row"><div><strong>FiveM-Modus automatisch starten</strong><span>Erkennt den FiveM-Spielprozess und startet den XInput-Helfer. Windows kann eine UAC-Bestätigung anzeigen. Beim Beenden von FiveM wird der automatisch gestartete Helfer gestoppt.</span></div><label className="profile-toggle-row"><input type="checkbox" checked={autoStartFiveM} onChange={(event) => updateAutoStartFiveM(event.target.checked)} /> Aktiviert</label></div>}
               <div className="settings-row"><div><strong>Version</strong><span>Installierter Entwicklungsstand</span></div><b>{status?.appVersion ?? "0.1.2"}</b></div>
             </div>
           </div>
