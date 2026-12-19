@@ -546,7 +546,7 @@ fn stream_dualsense(
                 }
             }
         }
-        std::thread::sleep(Duration::from_millis(4));
+        std::thread::sleep(Duration::from_millis(1));
     }
 
     let mut neutral = [0u8; 64];
