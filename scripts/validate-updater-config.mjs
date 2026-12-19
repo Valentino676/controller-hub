@@ -22,7 +22,15 @@ function loadConfig(path) {
 const base = loadConfig('src-tauri/tauri.conf.json');
 const dev = loadConfig('src-tauri/tauri.dev.conf.json');
 const release = loadConfig('src-tauri/tauri.release.conf.json');
-const configs = [base, dev, release];
+const fivemTest = loadConfig('src-tauri/tauri.fivem-test.conf.json');
+const configs = [base, dev, release, fivemTest];
+
+if (base.identifier !== 'com.controllerhub.desktop' || dev.identifier !== 'com.controllerhub.desktop.dev' || fivemTest.identifier !== dev.identifier) {
+  fail('stable and development builds must use distinct, explicitly assigned application identifiers.');
+}
+if (base.productName !== 'Controller Hub' || dev.productName !== 'Controller Hub Dev' || fivemTest.productName !== dev.productName) {
+  fail('stable and development builds must have distinct product names.');
+}
 
 for (const [index, config] of configs.entries()) {
   if (config.plugins?.updater?.requireSignedVersion !== true) {
@@ -84,6 +92,15 @@ if (
   !devEndpoints[0].endsWith('/releases/download/dev/latest.json')
 ) {
   fail('development updater endpoint must target the dedicated HTTPS dev release.');
+}
+
+const fivemEndpoints = fivemTest.plugins?.updater?.endpoints ?? [];
+if (
+  fivemEndpoints.length !== 1 ||
+  !fivemEndpoints[0].startsWith('https://') ||
+  !fivemEndpoints[0].endsWith('/releases/download/dev/latest.json')
+) {
+  fail('FiveM test installer must target the dedicated development update channel.');
 }
 
 if (channel === 'release' && (release.plugins.updater.endpoints ?? []).length > 0) {

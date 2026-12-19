@@ -1,0 +1,662 @@
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+};
+use std::thread::JoinHandle;
+
+use super::service::ControllerService;
+
+#[derive(Clone, Default)]
+pub struct VirtualOutputState {
+    session: Arc<Mutex<Option<Session>>>,
+}
+
+struct Session {
+    stop: Arc<AtomicBool>,
+    worker: Option<JoinHandle<()>>,
+    helper_pid: u32,
+}
+
+impl VirtualOutputState {
+    pub fn is_running(&self) -> bool {
+        let owned_session_running = self.session
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .is_some_and(|session| session.worker.as_ref().is_some_and(|worker| !worker.is_finished()));
+        // UI status reads must remain in-memory and non-blocking. Process safety
+        // checks are performed only by explicit start/stop/update operations.
+        owned_session_running
+    }
+
+    pub fn stop(&self) -> Result<(), String> {
+        let mut guard = self.session.lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+        if guard.is_none() {
+            #[cfg(target_os = "windows")]
+            return match helper_process_exists()? {
+                true => Err("Ein verwaister oder fremder XInput-Helfer ist aktiv. Ohne bestätigte Sitzungszuordnung wird er nicht beendet; Schließen und Update bleiben gesperrt.".into()),
+                false => Ok(()),
+            };
+            #[cfg(not(target_os = "windows"))]
+            return Ok(());
+        }
+
+        let session = guard.as_mut().expect("session checked above");
+        // A dead helper no longer owns an XInput device. Permit cleanup even
+        // while FiveM is open; only a live owned helper must be protected.
+        #[cfg(target_os = "windows")]
+        if helper_pid_running(session.helper_pid)? && fivem_process_running()? {
+            return Err("FiveM läuft noch und der XInput-Helfer ist aktiv. Beende zuerst FiveM; danach kann die Sitzung sicher beendet werden.".into());
+        }
+
+        session.stop.store(true, Ordering::SeqCst);
+        if let Some(worker) = session.worker.take() {
+            worker.join().map_err(|_| "Der XInput-Datenstream konnte nicht sauber beendet werden. Die Sitzungszuordnung bleibt erhalten.".to_string())?;
+        }
+
+        #[cfg(target_os = "windows")]
+        wait_for_helper_exit(session.helper_pid, 12)
+            .map_err(|error| format!("{error} Die Sitzungszuordnung bleibt erhalten; bitte FiveM schließen und erneut versuchen."))?;
+
+        // Only release ownership after the exact helper PID is confirmed exited.
+        *guard = None;
+        Ok(())
+    }
+}
+
+fn retain_helper_session(state: &VirtualOutputState, helper_pid: u32) {
+    let mut current = state.session.lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if current.is_none() {
+        *current = Some(Session {
+            stop: Arc::new(AtomicBool::new(true)),
+            worker: None,
+            helper_pid,
+        });
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub fn start(
+    app: tauri::AppHandle,
+    controller: &ControllerService,
+    state: &VirtualOutputState,
+) -> Result<String, String> {
+    use std::{
+        fs::{File, OpenOptions},
+        process::Command,
+        sync::mpsc,
+        time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    };
+    use tauri::Manager;
+
+    // Recover a stale session automatically when its worker has already stopped
+    // and the exact helper process is confirmed gone. Never discard ownership of
+    // a live helper: it may still be providing input to FiveM.
+    let stale_session = {
+        let mut current = state
+            .session
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match current.as_ref() {
+            Some(session) if session.worker.as_ref().is_some_and(|worker| !worker.is_finished()) => {
+                return Ok("FiveM-XInput läuft bereits.".into());
+            }
+            Some(_) => current.take(),
+            None => None,
+        }
+    };
+    if let Some(mut session) = stale_session {
+        match helper_pid_running(session.helper_pid) {
+            Ok(false) => {
+                session.stop.store(true, Ordering::SeqCst);
+                if let Some(worker) = session.worker.take() {
+                    let _ = worker.join();
+                }
+                if let Err(error) = wait_for_helper_exit(session.helper_pid, 12) {
+                    let mut current = state.session.lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    *current = Some(session);
+                    return Err(format!("Die alte Helfersitzung konnte nicht vollständig bereinigt werden: {error}"));
+                }
+            }
+            Ok(true) => {
+                let mut current = state.session.lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                *current = Some(session);
+                return Err("Der vorherige XInput-Helfer läuft noch. Die Sitzung bleibt aus Sicherheitsgründen erhalten; bitte FiveM schließen und danach Stoppen drücken.".into());
+            }
+            Err(error) => {
+                let mut current = state.session.lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                *current = Some(session);
+                return Err(format!("Der Status der vorherigen XInput-Sitzung konnte nicht sicher geprüft werden: {error}"));
+            }
+        }
+    }
+    if helper_process_exists()? {
+        return Err("Ein vorhandener XInput-Helfer wurde erkannt. Er wird nicht automatisch beendet. Prüfe zuerst, ob FiveM noch läuft.".into());
+    }
+
+    if !controller.state()?.devices.iter().any(|device| {
+        device.vendor_id == 0x054c
+            && (device.product_id == 0x0ce6 || device.product_id == 0x0df2)
+    }) {
+        return Err("Bitte verbinde zuerst deinen DualSense per USB.".into());
+    }
+
+    // Resolve the exact resource-relative path declared in tauri.dev.conf.json.
+    // Tauri preserves "resources/" from the configured source path inside $RESOURCE.
+    let bundled_helper = app.path()
+        .resolve("resources/controller-hub-xinput-helper.exe", tauri::path::BaseDirectory::Resource)
+        .map_err(|error| format!("Der gebündelte FiveM-XInput-Helferpfad konnte nicht aufgelöst werden: {error}"))?;
+    let bundled_helper = if bundled_helper.is_file() {
+        bundled_helper
+    } else {
+        // Compatibility fallback for older package layouts that flattened resources.
+        let flattened = app.path().resolve(
+            "controller-hub-xinput-helper.exe",
+            tauri::path::BaseDirectory::Resource,
+        ).map_err(|error| format!("Alternativer Helper-Pfad konnte nicht aufgelöst werden: {error}"))?;
+        if flattened.is_file() {
+            flattened
+        } else {
+            return Err(format!(
+                "Der FiveM-XInput-Helfer fehlt im installierten Paket. Erwartet: {}. Zusätzlich geprüft: {}",
+                bundled_helper.display(),
+                flattened.display()
+            ));
+        }
+    };
+
+    // Never execute the helper from the installation's resources directory:
+    // Windows keeps a running EXE image locked, which prevents NSIS from
+    // replacing it during an in-app update. Run a versioned copy in AppData
+    // instead, so updates can replace bundled resources without touching the
+    // executable currently used by an elevated helper process.
+    let helper_runtime_dir = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|error| format!("Helper-Laufzeitverzeichnis konnte nicht ermittelt werden: {error}"))?
+        .join("helper-runtime")
+        .join(app.package_info().version.to_string());
+    std::fs::create_dir_all(&helper_runtime_dir)
+        .map_err(|error| format!("Helper-Laufzeitverzeichnis konnte nicht erstellt werden: {error}"))?;
+    let helper = helper_runtime_dir.join("controller-hub-xinput-helper.exe");
+    // Refresh on every launch: app version strings can stay unchanged between dev builds.
+    // [publish-dev] Include elevated helper startup stdout/stderr in connection failures.
+    std::fs::copy(&bundled_helper, &helper)
+        .map_err(|error| format!(
+            "XInput-Helfer konnte nicht aus {} nach {} kopiert werden: {error}",
+            bundled_helper.display(),
+            helper.display()
+        ))?;
+    let copied_metadata = std::fs::metadata(&helper)
+        .map_err(|error| format!("Kopierter XInput-Helfer ist nicht lesbar ({}): {error}", helper.display()))?;
+    if !copied_metadata.is_file() || copied_metadata.len() == 0 {
+        return Err(format!("Der kopierte XInput-Helfer ist leer oder keine Datei: {}", helper.display()));
+    }
+
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let pipe_name = format!("controllerhub-xinput-{}-{nonce}", std::process::id());
+    let startup_log = helper_runtime_dir.join("helper-startup.log");
+    // Remove previous output so a failed launch can never display stale diagnostics.
+    let _ = std::fs::remove_file(&startup_log);
+    let escaped_helper = helper.to_string_lossy().replace('\'', "''");
+    let escaped_startup_log = startup_log.to_string_lossy().replace('\'', "''");
+    // Start-Process -Verb RunAs uses the ShellExecute parameter set and cannot
+    // be combined with RedirectStandardOutput/RedirectStandardError. The
+    // elevated helper writes pre-pipe startup exceptions to its own log instead.
+    let script = format!(
+        "$ErrorActionPreference = 'Stop'; try {{ $p = Start-Process -FilePath '{escaped_helper}' -ArgumentList @('--pipe','{pipe_name}','--startup-log','\"{escaped_startup_log}\"') -WindowStyle Hidden -Verb RunAs -PassThru; [Console]::Out.WriteLine('PID:' + $p.Id) }} catch {{ [Console]::Error.WriteLine('START_ERROR: ' + $_.Exception.Message); exit 23 }}"
+    );
+
+    let powershell = powershell_executable()?;
+    let launch = Command::new(&powershell)
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .output()
+        .map_err(|error| format!("UAC-Helfer konnte nicht gestartet werden: {error}"))?;
+    if !launch.status.success() {
+        let detail = String::from_utf8_lossy(&launch.stderr).trim().to_string();
+        return Err(if detail.is_empty() {
+            "Die Administratorfreigabe wurde abgebrochen oder der Helfer konnte nicht gestartet werden.".into()
+        } else {
+            format!("Der Helfer konnte nicht gestartet werden: {detail}")
+        });
+    }
+    let launch_stdout = String::from_utf8_lossy(&launch.stdout);
+    let launched_pid: u32 = match launch_stdout.trim().strip_prefix("PID:").and_then(|value| value.trim().parse().ok()) {
+        Some(pid) if pid > 0 => pid,
+        _ => return Err(format!(
+            "Windows hat keine verlässliche Prozess-ID für den erhöhten Helper zurückgegeben. Ausgabe: {}. Der Prozess wird nicht beendet; Start/Update bleiben bis zur manuellen Prüfung gesperrt.",
+            launch_stdout.trim()
+        )),
+    };
+    let pipe_path = format!(r"\\.\pipe\{pipe_name}");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut pipe: Option<File> = None;
+    let mut last_error = String::new();
+    while Instant::now() < deadline {
+        match OpenOptions::new().read(true).write(true).open(&pipe_path) {
+            Ok(file) => {
+                pipe = Some(file);
+                break;
+            }
+            Err(error) => {
+                last_error = error.to_string();
+                std::thread::sleep(Duration::from_millis(150));
+            }
+        }
+    }
+    let mut pipe = match pipe {
+        Some(pipe) => pipe,
+        None => {
+            if let Err(cleanup_error) = wait_for_helper_exit(launched_pid, 12) {
+                retain_helper_session(state, launched_pid);
+                return Err(format!("Keine Verbindung zum erhöhten XInput-Helfer. {last_error} Helper-Ende nicht bestätigt: {cleanup_error}"));
+            }
+            let diagnostic = std::fs::read_to_string(&startup_log)
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            return Err(if diagnostic.is_empty() {
+                format!("Keine Verbindung zum erhöhten XInput-Helfer. {last_error} Prozess-ID: {launched_pid}. Keine Startdiagnose des Helfers vorhanden.")
+            } else {
+                format!("Keine Verbindung zum erhöhten XInput-Helfer. {last_error} Helfer-Diagnose: {diagnostic}")
+            });
+        }
+    };
+
+    let hello = match read_pipe_line(&mut pipe) {
+        Ok(hello) => hello,
+        Err(error) => {
+            drop(pipe);
+            if let Err(cleanup_error) = wait_for_helper_exit(launched_pid, 12) {
+                retain_helper_session(state, launched_pid);
+                return Err(format!("Keine Prozessbestätigung vom XInput-Helfer: {error}. Helper-Ende nicht bestätigt: {cleanup_error}"));
+            }
+            return Err(format!("Keine Prozessbestätigung vom XInput-Helfer: {error}"));
+        }
+    };
+    let helper_pid: u32 = match hello.strip_prefix("HELLO:")
+        .and_then(|value| value.parse().ok())
+        .filter(|pid| *pid > 0) {
+            Some(pid) => pid,
+            None => {
+                drop(pipe);
+                if let Err(cleanup_error) = wait_for_helper_exit(launched_pid, 12) {
+                    retain_helper_session(state, launched_pid);
+                    return Err(format!("Ungültige Prozessbestätigung vom XInput-Helfer: {hello}. Helper-Ende nicht bestätigt: {cleanup_error}"));
+                }
+                return Err(format!("Ungültige Prozessbestätigung vom XInput-Helfer: {hello}"));
+            }
+        };
+
+    if helper_pid != launched_pid {
+        drop(pipe);
+        if let Err(cleanup_error) = wait_for_helper_exit(launched_pid, 12) {
+            retain_helper_session(state, launched_pid);
+            return Err(format!("Die Prozess-ID des Helper-Pipes stimmt nicht mit dem gestarteten Prozess überein. Verbindung wurde verworfen. Helper-Ende nicht bestätigt: {cleanup_error}"));
+        }
+        return Err("Die Prozess-ID des Helper-Pipes stimmt nicht mit dem gestarteten Prozess überein. Verbindung wurde verworfen.".into());
+    }
+
+    let response = match read_pipe_line(&mut pipe) {
+        Ok(response) => response,
+        Err(error) => {
+            drop(pipe);
+            if let Err(cleanup_error) = wait_for_helper_exit(helper_pid, 12) {
+                retain_helper_session(state, helper_pid);
+                return Err(format!("Keine Rückmeldung vom XInput-Helfer: {error}. Helper-Ende nicht bestätigt: {cleanup_error}"));
+            }
+            return Err(format!("Keine Rückmeldung vom XInput-Helfer: {error}"));
+        }
+    };
+    let Some(driver_outcome) = response.strip_prefix("READY:") else {
+        drop(pipe);
+        if let Err(cleanup_error) = wait_for_helper_exit(helper_pid, 12) {
+            retain_helper_session(state, helper_pid);
+            return Err(format!("XInput-Helfer konnte nicht gestartet werden: {response}. Helper-Ende nicht bestätigt: {cleanup_error}"));
+        }
+        return Err(format!("XInput-Helfer konnte nicht gestartet werden: {response}"));
+    };
+    if driver_outcome.is_empty() {
+        drop(pipe);
+        if let Err(cleanup_error) = wait_for_helper_exit(helper_pid, 12) {
+            retain_helper_session(state, helper_pid);
+            return Err(format!("HIDMaestro hat keinen Treiberstatus zurückgegeben. Helper-Ende nicht bestätigt: {cleanup_error}"));
+        }
+        return Err("HIDMaestro hat keinen Treiberstatus zurückgegeben.".into());
+    }
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let worker_stop = Arc::clone(&stop);
+    let controller = controller.clone();
+    let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(), String>>(1);
+    let worker = std::thread::spawn(move || {
+        stream_dualsense(pipe, controller, worker_stop, ready_tx);
+    });
+
+    match ready_rx.recv_timeout(Duration::from_secs(5)) {
+        Ok(Ok(())) => {
+            let mut current = state
+                .session
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *current = Some(Session { stop, worker: Some(worker), helper_pid });
+            Ok(format!("XInput-Bridge gestartet. HIDMaestro-Treiberstatus: {driver_outcome}. Bitte den virtuellen Controller in Windows und anschließend in FiveM prüfen."))
+        }
+        Ok(Err(error)) => {
+            stop.store(true, Ordering::SeqCst);
+            let _ = worker.join();
+            let shutdown = wait_for_helper_exit(helper_pid, 12);
+            if let Err(shutdown_error) = shutdown {
+                retain_helper_session(state, helper_pid);
+                return Err(format!("{error} Helper-Ende nicht bestätigt: {shutdown_error}"));
+            }
+            Err(error)
+        }
+        Err(error) => {
+            stop.store(true, Ordering::SeqCst);
+            let _ = worker.join();
+            let shutdown = wait_for_helper_exit(helper_pid, 12);
+            let detail = match shutdown {
+                Ok(()) => String::new(),
+                Err(shutdown_error) => {
+                    retain_helper_session(state, helper_pid);
+                    format!(" Helper-Ende nicht bestätigt: {shutdown_error}")
+                }
+            };
+            Err(format!("DualSense-Eingabedaten konnten nicht an XInput übertragen werden: {error}.{detail}"))
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn powershell_executable() -> Result<std::path::PathBuf, String> {
+    let system_root = std::env::var_os("SystemRoot")
+        .ok_or_else(|| "Die Windows-Systemvariable SystemRoot fehlt; PowerShell kann nicht sicher gestartet werden.".to_string())?;
+    let executable = std::path::PathBuf::from(system_root)
+        .join("System32")
+        .join("WindowsPowerShell")
+        .join("v1.0")
+        .join("powershell.exe");
+    if !executable.is_file() {
+        return Err(format!(
+            "Windows PowerShell wurde am erwarteten Systempfad nicht gefunden: {}",
+            executable.display()
+        ));
+    }
+    Ok(executable)
+}
+
+#[cfg(target_os = "windows")]
+fn process_query(script: &str, process_label: &str) -> Result<bool, String> {
+    use std::process::Command;
+    let powershell = powershell_executable()?;
+    let output = Command::new(&powershell)
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .output()
+        .map_err(|error| format!("{process_label}-Status konnte nicht geprüft werden: {error}"))?;
+    match output.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(format!("{process_label}-Status ist unbekannt. PowerShell-Abfrage fehlgeschlagen; sicherheitsrelevante Aktion wurde blockiert.")),
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn fivem_process_running() -> Result<bool, String> {
+    process_query(
+        "$p = @(Get-Process -Name FiveM,FiveM_GTAProcess -ErrorAction SilentlyContinue); if ($p.Count -gt 0) { exit 0 } else { exit 1 }",
+        "FiveM-Prozess",
+    )
+}
+
+#[cfg(target_os = "windows")]
+fn helper_process_exists() -> Result<bool, String> {
+    process_query(
+        "$p = @(Get-Process -Name controller-hub-xinput-helper -ErrorAction SilentlyContinue); if ($p.Count -gt 0) { exit 0 } else { exit 1 }",
+        "XInput-Helfer",
+    )
+}
+
+#[cfg(target_os = "windows")]
+fn helper_pid_running(pid: u32) -> Result<bool, String> {
+    // A PID can be reused after a crash. Confirm both the PID and executable
+    // identity before treating a process as our still-running elevated helper.
+    process_query(
+        &format!("$p = Get-Process -Id {pid} -ErrorAction SilentlyContinue; if ($null -ne $p -and $p.ProcessName -eq 'controller-hub-xinput-helper') {{ exit 0 }} else {{ exit 1 }}"),
+        "Zugeordneter XInput-Helfer",
+    )
+}
+
+#[cfg(not(target_os = "windows"))]
+fn helper_process_exists() -> Result<bool, String> { Ok(false) }
+
+#[cfg(target_os = "windows")]
+fn read_pipe_line(reader: &mut impl std::io::Read) -> Result<String, String> {
+    use std::io::Read;
+    let mut response = Vec::new();
+    loop {
+        let mut byte = [0u8; 1];
+        reader.read_exact(&mut byte).map_err(|error| error.to_string())?;
+        if byte[0] == b'\n' {
+            return Ok(String::from_utf8_lossy(&response).trim().to_string());
+        }
+        if response.len() >= 2048 {
+            return Err("Ungültige Rückmeldung vom XInput-Helfer.".into());
+        }
+        response.push(byte[0]);
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn wait_for_helper_exit(pid: u32, timeout_seconds: u32) -> Result<(), String> {
+    use std::process::Command;
+    let script = format!(
+        "$p = Get-Process -Id {pid} -ErrorAction SilentlyContinue; if ($null -ne $p -and $p.ProcessName -eq 'controller-hub-xinput-helper') {{ Wait-Process -Id {pid} -Timeout {timeout_seconds} -ErrorAction SilentlyContinue }}; $p = Get-Process -Id {pid} -ErrorAction SilentlyContinue; if ($null -ne $p -and $p.ProcessName -eq 'controller-hub-xinput-helper') {{ exit 1 }} else {{ exit 0 }}"
+    );
+    let powershell = powershell_executable()?;
+    let result = Command::new(&powershell)
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .output()
+        .map_err(|error| format!("Helper-Prozessstatus konnte nicht geprüft werden: {error}"))?;
+    match result.status.code() {
+        Some(0) => Ok(()),
+        Some(1) => Err("Der XInput-Helfer hat sein Prozessende nicht innerhalb des Zeitlimits bestätigt.".into()),
+        _ => Err("Der Prozessstatus des XInput-Helfers ist unbekannt; das Ende konnte nicht bestätigt werden.".into()),
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn stream_dualsense(
+    mut pipe: std::fs::File,
+    controller: ControllerService,
+    stop: Arc<AtomicBool>,
+    ready: std::sync::mpsc::SyncSender<Result<(), String>>,
+) {
+    use std::{io::Write, time::Duration};
+
+    let mut ready_sender = Some(ready);
+    let mut last_report: Option<[u8; 64]> = None;
+    let mut last_forward_at: Option<std::time::Instant> = None;
+    let mut neutral_sent = false;
+    let first_report_deadline = std::time::Instant::now() + Duration::from_secs(4);
+
+    while !stop.load(Ordering::SeqCst) {
+        match controller.latest_input_report_with_age() {
+            Some((report, report_age_us)) => {
+                // Forward unchanged state periodically as a pipe liveness probe.
+                // Without this, a helper crash while the controller is idle could
+                // remain invisible indefinitely because no further writes occur.
+                let now = std::time::Instant::now();
+                let changed = last_report != Some(report);
+                let heartbeat_due = last_forward_at
+                    .is_none_or(|last| now.duration_since(last) >= Duration::from_millis(500));
+                if changed || heartbeat_due {
+                    let write_started = std::time::Instant::now();
+                    if pipe.write_all(&report).is_err() {
+                        if let Some(sender) = ready_sender.take() {
+                            let _ = sender.send(Err("Die Verbindung zum XInput-Helfer wurde getrennt.".into()));
+                        }
+                        break;
+                    }
+                    let write_us = write_started.elapsed().as_micros().min(u64::MAX as u128) as u64;
+                    controller.record_output_forward(report_age_us, write_us);
+                    last_report = Some(report);
+                    last_forward_at = Some(now);
+                }
+                neutral_sent = false;
+                if let Some(sender) = ready_sender.take() {
+                    let _ = sender.send(Ok(()));
+                }
+            }
+            None => {
+                // Keep the helper pipe alive even before the first HID report or
+                // while USB is disconnected. A one-shot neutral report cannot
+                // reveal a helper crash that happens later during idle time.
+                let now = std::time::Instant::now();
+                let heartbeat_due = last_forward_at
+                    .is_none_or(|last| now.duration_since(last) >= Duration::from_millis(500));
+                if !neutral_sent || heartbeat_due {
+                    let mut neutral = [0u8; 64];
+                    neutral[0] = 0x01;
+                    neutral[1..5].fill(128);
+                    neutral[8] = 0x08;
+                    if pipe.write_all(&neutral).is_err() {
+                        break;
+                    }
+                    neutral_sent = true;
+                    last_report = None;
+                    last_forward_at = Some(now);
+                }
+                if ready_sender.is_some() && now >= first_report_deadline {
+                    if let Some(sender) = ready_sender.take() {
+                        let _ = sender.send(Err(
+                            "Der DualSense hat innerhalb von vier Sekunden keine USB-Eingabedaten geliefert.".into()
+                        ));
+                    }
+                    break;
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+
+    let mut neutral = [0u8; 64];
+    neutral[0] = 0x01;
+    neutral[1..5].fill(128);
+    neutral[8] = 0x08;
+    let _ = pipe.write_all(&neutral);
+}
+
+#[cfg(target_os = "windows")]
+pub fn install_driver(app: tauri::AppHandle) -> Result<String, String> {
+    use std::process::Command;
+    use tauri::Manager;
+
+    let resource_dir = app.path().resource_dir().map_err(|error| error.to_string())?;
+    let candidates = [
+        resource_dir.join("controller-hub-xinput-helper.exe"),
+        resource_dir.join("resources").join("controller-hub-xinput-helper.exe"),
+    ];
+    let bundled = candidates.iter().find(|path| path.is_file()).cloned().ok_or_else(|| {
+        format!("Der Treiber-Installer wurde nicht gefunden. Geprüft: {}", candidates.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("; "))
+    })?;
+    let runtime_dir = app.path().app_local_data_dir().map_err(|error| error.to_string())?.join("driver-installer");
+    std::fs::create_dir_all(&runtime_dir).map_err(|error| format!("Installationsverzeichnis konnte nicht erstellt werden: {error}"))?;
+    let helper = runtime_dir.join("controller-hub-xinput-helper.exe");
+    std::fs::copy(&bundled, &helper).map_err(|error| format!("Treiber-Installer konnte nicht vorbereitet werden: {error}"))?;
+
+    let escaped = helper.to_string_lossy().replace('\'', "''");
+    let script = format!("$p = Start-Process -FilePath '{escaped}' -ArgumentList '--install-driver' -Verb RunAs -Wait -PassThru; exit $p.ExitCode");
+    let powershell = powershell_executable()?;
+    let output = Command::new(&powershell).args(["-NoProfile", "-NonInteractive", "-Command", &script]).output()
+        .map_err(|error| format!("Windows-UAC konnte nicht gestartet werden: {error}"))?;
+    if !output.status.success() {
+        let detail = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(if detail.is_empty() {
+            "Die Treiberinstallation wurde abgebrochen oder ist fehlgeschlagen. Prüfe die Windows-UAC-Abfrage.".into()
+        } else { format!("HIDMaestro-Installation fehlgeschlagen: {detail}") });
+    }
+    let detail = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    Ok(if detail.is_empty() { "HIDMaestro-Treiberinstallation wurde erfolgreich abgeschlossen.".into() }
+       else { format!("HIDMaestro-Treiberinstallation erfolgreich: {detail}") })
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn install_driver(_app: tauri::AppHandle) -> Result<String, String> {
+    Err("Die HIDMaestro-Treiberinstallation ist nur unter Windows verfügbar.".into())
+}
+
+#[cfg(target_os = "windows")]
+pub fn uninstall(
+    app: tauri::AppHandle,
+    state: &VirtualOutputState,
+) -> Result<(), String> {
+    use std::process::Command;
+    use tauri::Manager;
+
+    state.stop()?;
+
+    let resource_dir = app.path().resource_dir().map_err(|error| error.to_string())?;
+    let uninstaller_candidates = [
+        resource_dir.join("HIDMaestroUninstall.exe"),
+        resource_dir.join("resources").join("HIDMaestroUninstall.exe"),
+    ];
+    let uninstaller = uninstaller_candidates
+        .iter()
+        .find(|candidate| candidate.is_file())
+        .cloned()
+        .ok_or_else(|| {
+            format!(
+                "Der HIDMaestro-Uninstaller wurde an keinem erwarteten Speicherort gefunden. Geprüft: {}",
+                uninstaller_candidates
+                    .iter()
+                    .map(|path| path.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            )
+        })?;
+
+    let escaped_path = uninstaller.to_string_lossy().replace('\'', "''");
+    let script = format!("Start-Process -FilePath '{escaped_path}' -Verb RunAs");
+    let powershell = powershell_executable()?;
+    let launch = Command::new(&powershell)
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .output()
+        .map_err(|error| format!("Uninstaller konnte nicht gestartet werden: {error}"))?;
+    if !launch.status.success() {
+        let detail = String::from_utf8_lossy(&launch.stderr).trim().to_string();
+        return Err(if detail.is_empty() {
+            "Die Administratorfreigabe wurde abgebrochen oder der Uninstaller konnte nicht gestartet werden.".into()
+        } else {
+            format!("Uninstaller konnte nicht gestartet werden: {detail}")
+        });
+    }
+
+    Ok(())
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn uninstall(
+    _app: tauri::AppHandle,
+    _state: &VirtualOutputState,
+) -> Result<(), String> {
+    Err("Die HIDMaestro-Treiberverwaltung ist nur unter Windows verfügbar.".into())
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn start(
+    _app: tauri::AppHandle,
+    _controller: &ControllerService,
+    _state: &VirtualOutputState,
+) -> Result<String, String> {
+    Err("Der FiveM-XInput-Modus ist nur unter Windows verfügbar.".into())
+}

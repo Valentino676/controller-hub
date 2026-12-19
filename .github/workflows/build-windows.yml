@@ -3,7 +3,9 @@ name: Windows 11 validation
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [dev, main]
+  pull_request:
+    branches: [dev, main]
 
 permissions:
   contents: read
@@ -21,6 +23,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Build and verify the pinned HIDMaestro XInput helper
+        if: github.ref_name == 'dev' || github.base_ref == 'dev'
+        uses: ./.github/actions/build-fivem-helper
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -30,14 +39,52 @@ jobs:
       - name: Test updater and version preflight scripts
         run: node --test scripts/prepare-dev-version.test.mjs scripts/workflow-preflight.test.mjs
 
-      - name: Validate updater configuration
+      - name: Validate stable updater configuration
+        if: github.ref_name == 'main' || github.base_ref == 'main'
+        run: node scripts/validate-updater-config.mjs release
+
+      - name: Validate development updater configuration
+        if: github.ref_name == 'dev' || github.base_ref == 'dev'
         run: node scripts/validate-updater-config.mjs dev
 
       - name: Install frontend dependencies
         run: npm ci
 
-      - name: Build frontend
+      - name: Build frontend for selected channel
         run: npm run build
+        env:
+          VITE_FIVEM_ENABLED: ${{ github.ref_name == 'dev' && 'true' || 'false' }}
 
-      - name: Run Rust tests
-        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+      - name: Run Rust tests for both feature sets
+        run: |
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --features fivem-xinput
+
+      # PR validation has no access to signing secrets. Build the installer with
+      # the base config (updater artifacts disabled); the release workflow performs
+      # the signed updater build after merge using the protected repository secrets.
+      - name: Build stable Windows NSIS installer (unsigned validation build)
+        if: github.ref_name == 'main' || github.base_ref == 'main'
+        run: npm run tauri build -- --config src-tauri/tauri.conf.json --bundles nsis
+
+      - name: Build development FiveM test installer
+        if: github.ref_name == 'dev' || github.base_ref == 'dev'
+        run: npm run tauri build -- --config src-tauri/tauri.fivem-test.conf.json --features fivem-xinput --bundles nsis
+
+      - name: Upload stable Windows installer
+        if: github.ref_name == 'main' || github.base_ref == 'main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: controller-hub-stable-windows-x64
+          path: src-tauri/target/release/bundle/nsis/*.exe
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload development FiveM test installer
+        if: github.ref_name == 'dev' || github.base_ref == 'dev'
+        uses: actions/upload-artifact@v4
+        with:
+          name: controller-hub-dev-fivem-windows-x64
+          path: src-tauri/target/release/bundle/nsis/*.exe
+          if-no-files-found: error
+          retention-days: 14

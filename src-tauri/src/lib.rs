@@ -1,8 +1,13 @@
+// Keep updater shutdown and helper lifecycle changes in the signed development release path.
+// Installer hook updates are included in the development release workflow path filter.
 mod controller;
+mod diagnostics;
 mod games;
 
 use serde::Serialize;
 use tauri::{Manager, State};
+#[cfg(feature = "fivem-xinput")]
+use tauri::Emitter;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -12,6 +17,11 @@ struct RuntimeStatus {
     controller_backend: String,
     controller_connected: bool,
     implementation_stage: &'static str,
+}
+
+#[tauri::command]
+fn write_startup_diagnostic(component: String, message: String) {
+    diagnostics::record(&component, &message);
 }
 
 #[tauri::command]
@@ -45,6 +55,18 @@ async fn get_controller_state(
     tauri::async_runtime::spawn_blocking(move || service.state())
         .await
         .map_err(|error| format!("Controller-Status konnte nicht abgerufen werden: {error}"))?
+}
+
+#[tauri::command]
+fn get_hid_latency_metrics(
+    service: State<'_, controller::ControllerService>,
+) -> controller::HidLatencyMetrics {
+    service.latency_metrics()
+}
+
+#[tauri::command]
+fn reset_hid_latency_metrics(service: State<'_, controller::ControllerService>) {
+    service.reset_latency_metrics();
 }
 
 #[tauri::command]
@@ -102,6 +124,56 @@ async fn test_controller_rumble(
         .map_err(|error| format!("Rumble-Test konnte nicht ausgeführt werden: {error}"))?
 }
 
+
+#[cfg(feature = "fivem-xinput")]
+use controller::virtual_output::VirtualOutputState;
+
+#[cfg(feature = "fivem-xinput")]
+#[tauri::command]
+// Run helper/driver initialization away from Tauri's main UI thread.
+async fn start_fivem_xinput(
+    app: tauri::AppHandle,
+    controller: State<'_, controller::ControllerService>,
+    output: State<'_, VirtualOutputState>,
+) -> Result<String, String> {
+    let controller = controller.inner().clone();
+    let output = output.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        controller::virtual_output::start(app, &controller, &output)
+    })
+    .await
+    .map_err(|error| format!("FiveM-XInput-Start konnte nicht ausgeführt werden: {error}"))?
+}
+
+#[cfg(feature = "fivem-xinput")]
+#[tauri::command]
+async fn install_fivem_driver(app: tauri::AppHandle) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || controller::virtual_output::install_driver(app))
+        .await
+        .map_err(|error| format!("Treiberinstallation konnte nicht ausgeführt werden: {error}"))?
+}
+
+#[cfg(feature = "fivem-xinput")]
+#[tauri::command]
+fn stop_fivem_xinput(output: State<'_, VirtualOutputState>) -> Result<(), String> {
+    output.stop()
+}
+
+#[cfg(feature = "fivem-xinput")]
+#[tauri::command]
+fn remove_fivem_driver(
+    app: tauri::AppHandle,
+    output: State<'_, VirtualOutputState>,
+) -> Result<(), String> {
+    controller::virtual_output::uninstall(app, output.inner())
+}
+
+#[cfg(feature = "fivem-xinput")]
+#[tauri::command]
+fn get_fivem_xinput_status(output: State<'_, VirtualOutputState>) -> bool {
+    output.is_running()
+}
+
 #[tauri::command]
 async fn get_game_profiles(
     app: tauri::AppHandle,
@@ -120,6 +192,18 @@ async fn get_game_profiles(
     )
     .await
     .map_err(|error| format!("Spielprofile konnten nicht geladen werden: {error}"))?
+}
+
+#[tauri::command]
+async fn get_running_game_profile(
+    app: tauri::AppHandle,
+) -> Result<Option<games::profile::GameProfile>, String> {
+    let profiles = get_game_profiles(app).await?;
+    tauri::async_runtime::spawn_blocking(move || {
+        games::detection::detect_running_profile(&profiles)
+    })
+    .await
+    .map_err(|error| format!("Spielerkennung konnte nicht abgeschlossen werden: {error}"))?
 }
 
 #[tauri::command]
@@ -157,24 +241,83 @@ async fn save_game_profile(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    diagnostics::record("native", "run_entered");
     let controller_service = controller::ControllerService::new()
         .expect("HID-Controller-Dienst konnte nicht initialisiert werden");
 
-    tauri::Builder::default()
+    diagnostics::record("native", "controller_service_created");
+    let builder = tauri::Builder::default()
         .manage(controller_service)
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .plugin(tauri_plugin_process::init())
-        .invoke_handler(tauri::generate_handler![
-            get_runtime_status,
-            get_controller_state,
-            get_controller_snapshot,
-            get_detected_controllers,
-            get_controller_input,
-            apply_trigger_preset,
-            test_controller_rumble,
-            get_game_profiles,
-            save_game_profile
-        ])
-        .run(tauri::generate_context!())
+        .plugin(tauri_plugin_process::init());
+
+    #[cfg(feature = "fivem-xinput")]
+    let builder = builder
+        .manage(VirtualOutputState::default())
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                // Never terminate the helper while FiveM is active.
+                api.prevent_close();
+                let output = window.state::<VirtualOutputState>().inner().clone();
+                let app = window.app_handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let result = tauri::async_runtime::spawn_blocking(move || output.stop()).await;
+                    match result {
+                        Ok(Ok(())) => app.exit(0),
+                        Ok(Err(message)) => {
+                            let _ = app.emit("helper-shutdown-blocked", message);
+                        }
+                        Err(error) => {
+                            let _ = app.emit(
+                                "helper-shutdown-blocked",
+                                format!("Sicheres Beenden fehlgeschlagen: {error}"),
+                            );
+                        }
+                    }
+                });
+            }
+        });
+
+    #[cfg(feature = "fivem-xinput")]
+    let builder = builder.invoke_handler(tauri::generate_handler![
+        write_startup_diagnostic,
+        get_runtime_status,
+        get_controller_state,
+        get_hid_latency_metrics,
+        reset_hid_latency_metrics,
+        get_controller_snapshot,
+        get_detected_controllers,
+        get_controller_input,
+        apply_trigger_preset,
+        test_controller_rumble,
+        start_fivem_xinput,
+        install_fivem_driver,
+        stop_fivem_xinput,
+        remove_fivem_driver,
+        get_fivem_xinput_status,
+        get_game_profiles,
+        get_running_game_profile,
+        save_game_profile
+    ]);
+
+    #[cfg(not(feature = "fivem-xinput"))]
+    let builder = builder.invoke_handler(tauri::generate_handler![
+        write_startup_diagnostic,
+        get_runtime_status,
+        get_controller_state,
+        get_hid_latency_metrics,
+        reset_hid_latency_metrics,
+        get_controller_snapshot,
+        get_detected_controllers,
+        get_controller_input,
+        apply_trigger_preset,
+        test_controller_rumble,
+        get_game_profiles,
+        get_running_game_profile,
+        save_game_profile
+    ]);
+
+    diagnostics::record("native", "builder_configured_before_run");
+    builder.run(tauri::generate_context!())
         .expect("error while running Controller Hub");
 }

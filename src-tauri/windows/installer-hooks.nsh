@@ -1,39 +1,25 @@
 ; Controller Hub NSIS installer hook.
-; Tauri's updater launches the NSIS installer and exits the app immediately.
-; On Windows the installer can race the old process while it is still releasing
-; its executable image, resulting in "Failed to kill Controller Hub".
-; During in-app updates only, wait briefly for the installed executable to be
-; released. Tauri's normal Restart Manager check still runs afterwards and
-; remains responsible for closing a genuinely running app.
-;
-; Maximum wait: 80 x 250 ms = 20 seconds. Manual installs are unaffected.
+; The application must request a graceful helper shutdown before starting an update.
+; NSIS is a final safety gate only: it never force-terminates the elevated helper.
+; If the helper is still running, abort so an active/unknown FiveM session is preserved.
 
 !macro NSIS_HOOK_PREINSTALL
-  Push $R8
-  Push $R9
-
-  StrCmp $UpdateMode "1" 0 ctrlhub_wait_done
+  StrCmp $UpdateMode "1" 0 ctrlhub_update_wait_done
 
   StrCpy $R9 0
-  ctrlhub_wait_for_exit:
-    IfFileExists "$INSTDIR\${MAINBINARYNAME}.exe" 0 ctrlhub_wait_done
-
-    ClearErrors
-    ; Append mode does not modify the executable. Windows refuses this open
-    ; while the running process still holds the image for execution.
-    FileOpen $R8 "$INSTDIR\${MAINBINARYNAME}.exe" a
-    IfErrors ctrlhub_executable_still_locked
-
-    FileClose $R8
-    Goto ctrlhub_wait_done
-
-  ctrlhub_executable_still_locked:
+  ctrlhub_graceful_wait:
+    nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "if (Get-Process -Name controller-hub-xinput-helper -ErrorAction SilentlyContinue) { exit 1 } else { exit 0 }"'
+    Pop $R8
+    Pop $R7
+    StrCmp $R8 "0" ctrlhub_update_wait_done
     IntOp $R9 $R9 + 1
-    IntCmp $R9 80 ctrlhub_wait_done
-    Sleep 250
-    Goto ctrlhub_wait_for_exit
+    IntCmp $R9 40 ctrlhub_helper_timeout
+    Sleep 500
+    Goto ctrlhub_graceful_wait
 
-  ctrlhub_wait_done:
-  Pop $R9
-  Pop $R8
+  ctrlhub_helper_timeout:
+    MessageBox MB_ICONSTOP|MB_OK "Controller Hub kann das Update nicht sicher fortsetzen: Der XInput-Helfer ist noch aktiv oder sein Status ist unklar. Es wurde nichts zwangsweise beendet. Beende FiveM und stoppe den FiveM-Modus in Controller Hub. Starte das Update danach erneut."
+    Abort
+
+  ctrlhub_update_wait_done:
 !macroend

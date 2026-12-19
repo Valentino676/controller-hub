@@ -4,16 +4,105 @@ use super::model::{
 };
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use std::collections::VecDeque;
+use super::model::HidLatencyMetrics;
 
 #[cfg(target_os = "windows")]
 use std::ffi::CString;
-#[cfg(target_os = "windows")]
-use std::time::Instant;
+
 
 #[derive(Clone)]
 pub struct ControllerService {
     worker: Arc<WorkerHandle>,
+    latest_report: Arc<Mutex<Option<([u8; 64], std::time::Instant)>>>,
+    state_cache: Arc<Mutex<ControllerState>>,
+    latency_metrics: Arc<Mutex<LatencyAccumulator>>,
+}
+
+#[derive(Default)]
+struct LatencyAccumulator {
+    last_report_at: Option<Instant>,
+    intervals_us: VecDeque<u64>,
+    report_count: u64,
+    delayed_report_intervals: u64,
+    forward_count: u64,
+    forward_age_total_us: u128,
+    maximum_forward_age_us: u64,
+    pipe_write_total_us: u128,
+    maximum_pipe_write_us: u64,
+}
+
+impl LatencyAccumulator {
+    const MAX_INTERVALS: usize = 4096;
+
+    fn record_report(&mut self, received_at: Instant) {
+        self.report_count = self.report_count.saturating_add(1);
+        if let Some(previous) = self.last_report_at {
+            let interval = received_at.duration_since(previous).as_micros().min(u64::MAX as u128) as u64;
+            let mut baseline: Vec<u64> = self.intervals_us.iter().copied().collect();
+            baseline.push(interval);
+            baseline.sort_unstable();
+            let median = baseline[baseline.len() / 2];
+            if median > 0 && interval > median.saturating_mul(3) / 2 {
+                self.delayed_report_intervals = self.delayed_report_intervals.saturating_add(1);
+            }
+            self.intervals_us.push_back(interval);
+            if self.intervals_us.len() > Self::MAX_INTERVALS {
+                self.intervals_us.pop_front();
+            }
+        }
+        self.last_report_at = Some(received_at);
+    }
+
+    fn snapshot(&self) -> HidLatencyMetrics {
+        let mut sorted: Vec<u64> = self.intervals_us.iter().copied().collect();
+        sorted.sort_unstable();
+        let count = sorted.len();
+        let average = if count == 0 { None } else {
+            Some(sorted.iter().map(|v| *v as f64).sum::<f64>() / count as f64)
+        };
+        let percentile = |p: f64| -> Option<u64> {
+            if count == 0 { None } else {
+                Some(sorted[((count as f64 * p).ceil() as usize).saturating_sub(1).min(count - 1)])
+            }
+        };
+        let jitter = average.map(|mean| {
+            let variance = sorted.iter().map(|v| (*v as f64 - mean).powi(2)).sum::<f64>() / count as f64;
+            variance.sqrt()
+        });
+        HidLatencyMetrics {
+            connected: self.last_report_at.is_some(),
+            report_count: self.report_count,
+            interval_samples: count,
+            average_interval_us: average,
+            median_interval_us: percentile(0.50).map(|v| v as f64),
+            p95_interval_us: percentile(0.95).map(|v| v as f64),
+            p99_interval_us: percentile(0.99).map(|v| v as f64),
+            maximum_interval_us: sorted.last().copied(),
+            jitter_us: jitter,
+            last_interval_us: self.intervals_us.back().copied(),
+            last_report_age_us: self.last_report_at.map(|t| t.elapsed().as_micros().min(u64::MAX as u128) as u64),
+            delayed_report_intervals: self.delayed_report_intervals,
+            forward_count: self.forward_count,
+            average_forward_age_us: (self.forward_count > 0).then(|| self.forward_age_total_us as f64 / self.forward_count as f64),
+            maximum_forward_age_us: (self.forward_count > 0).then_some(self.maximum_forward_age_us),
+            average_pipe_write_us: (self.forward_count > 0).then(|| self.pipe_write_total_us as f64 / self.forward_count as f64),
+            maximum_pipe_write_us: (self.forward_count > 0).then_some(self.maximum_pipe_write_us),
+        }
+    }
+
+    fn record_forward(&mut self, report_age_us: u64, pipe_write_us: u64) {
+        self.forward_count = self.forward_count.saturating_add(1);
+        self.forward_age_total_us = self.forward_age_total_us.saturating_add(report_age_us as u128);
+        self.maximum_forward_age_us = self.maximum_forward_age_us.max(report_age_us);
+        self.pipe_write_total_us = self.pipe_write_total_us.saturating_add(pipe_write_us as u128);
+        self.maximum_pipe_write_us = self.maximum_pipe_write_us.max(pipe_write_us);
+    }
+
+    fn reset_connection(&mut self) {
+        *self = Self::default();
+    }
 }
 
 struct WorkerHandle {
@@ -22,7 +111,6 @@ struct WorkerHandle {
 }
 
 enum WorkerCommand {
-    GetState(mpsc::SyncSender<ControllerState>),
     ApplyTriggerPreset {
         name: String,
         reply: mpsc::SyncSender<Result<(), String>>,
@@ -34,12 +122,22 @@ enum WorkerCommand {
 impl ControllerService {
     pub fn new() -> Result<Self, String> {
         let (sender, receiver) = mpsc::channel();
+        let latest_report: Arc<Mutex<Option<([u8; 64], std::time::Instant)>>> =
+            Arc::new(Mutex::new(None));
+        let worker_report = Arc::clone(&latest_report);
+        let state_cache = Arc::new(Mutex::new(ControllerState { devices: Vec::new(), input: None, last_error: None }));
+        let worker_state_cache = Arc::clone(&state_cache);
+        let latency_metrics = Arc::new(Mutex::new(LatencyAccumulator::default()));
+        let worker_latency_metrics = Arc::clone(&latency_metrics);
         let join = thread::Builder::new()
             .name("controller-hub-hid".into())
-            .spawn(move || worker_loop(receiver))
+            .spawn(move || worker_loop(receiver, worker_report, worker_state_cache, worker_latency_metrics))
             .map_err(|error| format!("HID-Controller-Dienst konnte nicht gestartet werden: {error}"))?;
 
         Ok(Self {
+            latest_report,
+            state_cache,
+            latency_metrics,
             worker: Arc::new(WorkerHandle {
                 sender,
                 join: Mutex::new(Some(join)),
@@ -47,15 +145,44 @@ impl ControllerService {
         })
     }
 
+    pub fn latest_input_report(&self) -> Option<[u8; 64]> {
+        self.latest_report
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .and_then(|(report, received_at)| {
+                (received_at.elapsed() <= Duration::from_millis(250)).then_some(*report)
+            })
+    }
+
+    pub fn latest_input_report_with_age(&self) -> Option<([u8; 64], u64)> {
+        self.latest_report.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref().and_then(|(report, received_at)| {
+                let age = received_at.elapsed();
+                (age <= Duration::from_millis(250)).then_some((*report, age.as_micros().min(u64::MAX as u128) as u64))
+            })
+    }
+
+    pub fn record_output_forward(&self, report_age_us: u64, pipe_write_us: u64) {
+        self.latency_metrics.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+            .record_forward(report_age_us, pipe_write_us);
+    }
+
     pub fn state(&self) -> Result<ControllerState, String> {
-        let (reply, response) = mpsc::sync_channel(1);
-        self.worker
-            .sender
-            .send(WorkerCommand::GetState(reply))
-            .map_err(|error| format!("HID-Controller-Dienst ist nicht erreichbar: {error}"))?;
-        response
-            .recv_timeout(Duration::from_secs(2))
-            .map_err(|error| format!("Zeitüberschreitung beim Abrufen des Controller-Status: {error}"))
+        // UI polling reads an immutable snapshot. It never waits behind HID discovery,
+        // device I/O or output-report operations on the worker thread.
+        Ok(self.state_cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone())
+    }
+
+    pub fn latency_metrics(&self) -> HidLatencyMetrics {
+        let connected = !self.state_cache.lock().unwrap_or_else(|p| p.into_inner()).devices.is_empty();
+        let mut snapshot = self.latency_metrics.lock().unwrap_or_else(|p| p.into_inner()).snapshot();
+        snapshot.connected = connected && snapshot.last_report_age_us.is_some_and(|age| age <= 250_000);
+        snapshot
+    }
+
+    pub fn reset_latency_metrics(&self) {
+        *self.latency_metrics.lock().unwrap_or_else(|p| p.into_inner()) = LatencyAccumulator::default();
     }
 
     pub fn snapshot(&self) -> Result<ControllerSnapshot, String> {
@@ -97,14 +224,17 @@ impl Drop for WorkerHandle {
     }
 }
 
-fn worker_loop(receiver: mpsc::Receiver<WorkerCommand>) {
-    let mut runtime = HidRuntime::new();
+fn worker_loop(
+    receiver: mpsc::Receiver<WorkerCommand>,
+    latest_report: Arc<Mutex<Option<([u8; 64], std::time::Instant)>>>,
+    state_cache: Arc<Mutex<ControllerState>>,
+    latency_metrics: Arc<Mutex<LatencyAccumulator>>,
+) {
+    crate::diagnostics::record("hid", "worker_started");
+    let mut runtime = HidRuntime::new(latest_report, Arc::clone(&latency_metrics));
 
     loop {
-        match receiver.recv_timeout(Duration::from_millis(3)) {
-            Ok(WorkerCommand::GetState(reply)) => {
-                let _ = reply.send(runtime.state());
-            }
+        match receiver.recv_timeout(Duration::from_millis(1)) {
             Ok(WorkerCommand::ApplyTriggerPreset { name, reply }) => {
                 let result = runtime.apply_trigger_preset(&name);
                 let _ = reply.send(result);
@@ -120,6 +250,7 @@ fn worker_loop(receiver: mpsc::Receiver<WorkerCommand>) {
 
         // All discovery, input reads and output writes happen on this one thread.
         runtime.tick();
+        *state_cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = runtime.state();
     }
 }
 
@@ -140,10 +271,15 @@ struct HidRuntime {
     next_scan: Instant,
     #[cfg(target_os = "windows")]
     rumble_stop_at: Option<Instant>,
+    latest_report: Arc<Mutex<Option<([u8; 64], std::time::Instant)>>>,
+    latency_metrics: Arc<Mutex<LatencyAccumulator>>,
 }
 
 impl HidRuntime {
-    fn new() -> Self {
+    fn new(
+        latest_report: Arc<Mutex<Option<([u8; 64], std::time::Instant)>>>,
+        latency_metrics: Arc<Mutex<LatencyAccumulator>>,
+    ) -> Self {
         Self {
             devices: Vec::new(),
             input: None,
@@ -157,9 +293,13 @@ impl HidRuntime {
             #[cfg(target_os = "windows")]
             active_product_id: None,
             #[cfg(target_os = "windows")]
-            next_scan: Instant::now(),
+            // Let the Tauri window finish initializing before touching Windows HID APIs.
+            // Some USB/HID drivers can stall during enumeration or device open.
+            next_scan: Instant::now() + Duration::from_secs(3),
             #[cfg(target_os = "windows")]
             rumble_stop_at: None,
+            latest_report,
+            latency_metrics,
         }
     }
 
@@ -216,6 +356,8 @@ impl HidRuntime {
 
     #[cfg(target_os = "windows")]
     fn scan_devices(&mut self) {
+        let scan_started = Instant::now();
+        crate::diagnostics::record("hid", "device_scan_started");
         self.next_scan = Instant::now() + Duration::from_secs(1);
 
         if self.api.is_none() {
@@ -223,6 +365,7 @@ impl HidRuntime {
                 Ok(api) => self.api = Some(api),
                 Err(error) => {
                     self.last_error = Some(format!("HIDAPI konnte nicht initialisiert werden: {error}"));
+                    crate::diagnostics::record("hid", &format!("hidapi_init_failed: {error}"));
                     return;
                 }
             }
@@ -283,6 +426,10 @@ impl HidRuntime {
         let (found, selected) = match scan_result {
             Ok(result) => result,
             Err(error) => {
+                crate::diagnostics::record("hid", &format!("device_scan_failed: {error}"));
+                // Do not keep reporting a stale device as connected after enumeration fails.
+                self.devices.clear();
+                self.clear_active_device();
                 self.last_error = Some(format!("USB-Controller-Erkennung fehlgeschlagen: {error}"));
                 return;
             }
@@ -290,6 +437,10 @@ impl HidRuntime {
 
         self.devices = found;
         self.last_error = None;
+        crate::diagnostics::record(
+            "hid",
+            &format!("device_scan_completed elapsed_ms={} devices={}", scan_started.elapsed().as_millis(), self.devices.len()),
+        );
 
         let Some((path, product_id)) = selected else {
             self.clear_active_device();
@@ -306,6 +457,7 @@ impl HidRuntime {
 
         self.clear_active_device();
 
+        crate::diagnostics::record("hid", "open_device_started");
         let open_result = self
             .api
             .as_ref()
@@ -318,6 +470,7 @@ impl HidRuntime {
                 self.active_product_id = Some(product_id);
                 self.active_device = Some(device);
                 self.input = None;
+                crate::diagnostics::record("hid", "open_device_succeeded");
 
                 // The DualSense USB lightbar is off by default. Reset its LED
                 // ownership first, then apply our blue lightbar/player LED state.
@@ -330,6 +483,10 @@ impl HidRuntime {
                 }
             }
             Err(error) => {
+                crate::diagnostics::record("hid", &format!("open_device_failed: {error}"));
+                // A listed HID interface is not a usable controller until open_path succeeds.
+                self.devices.clear();
+                self.clear_active_device();
                 self.last_error = Some(format!("DualSense konnte nicht geöffnet werden: {error}"));
             }
         }
@@ -350,7 +507,7 @@ impl HidRuntime {
 
             let mut buffer = [0u8; 128];
             device
-                .read_timeout(&mut buffer, 5)
+                .read_timeout(&mut buffer, 1)
                 .map(|count| (count, buffer))
                 .map_err(|error| error.to_string())
         };
@@ -358,6 +515,13 @@ impl HidRuntime {
         match read_result {
             Ok((0, _)) => {}
             Ok((count, buffer)) => {
+                if count >= 64 && buffer[0] == 0x01 {
+                    let mut report = [0u8; 64];
+                    report.copy_from_slice(&buffer[..64]);
+                    let received_at = std::time::Instant::now();
+                    *self.latest_report.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((report, received_at));
+                    self.latency_metrics.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).record_report(received_at);
+                }
                 if let Some(parsed) = parse_input_report(&buffer[..count], hidapi::BusType::Usb) {
                     self.input = Some(parsed);
                     self.last_error = None;
@@ -428,6 +592,8 @@ impl HidRuntime {
         self.active_product_id = None;
         self.input = None;
         self.rumble_stop_at = None;
+        *self.latest_report.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        self.latency_metrics.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).reset_connection();
     }
 }
 

@@ -342,7 +342,7 @@ dependencies = [
 
 [[package]]
 name = "controller-hub"
-version = "0.1.2"
+version = "0.3.0"
 dependencies = [
  "minisign-verify",
  "hidapi",

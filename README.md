@@ -1,61 +1,70 @@
 # Controller Hub
 
-Windows 11 DualSense companion for USB-first controller support, game profiles and an experimental FiveM XInput bridge.
+**Dein DualSense. Dein PC. Eine zentrale Steuerung.**
 
-> **Status: Experimental development build.** The current application includes a native USB HID service and a bundled elevated XInput helper. Real-world DualSense, virtual-controller and FiveM gameplay behavior still requires validation on Windows hardware. A successful CI build is not proof of runtime compatibility.
+Controller Hub ist eine Windows-Anwendung für die Nutzung und Verwaltung deines PlayStation-DualSense-Controllers am PC. Verbinde deinen Controller per USB, prüfe Eingaben und Akkustatus und verwalte Spielprofile an einem Ort.
 
-## Current implementation
+> **Version 0.3.0 Alpha** – Diese Alpha-Version ist für Tests gedacht. Einzelne Funktionen und die Kompatibilität mit Spielen werden laufend verbessert.
 
-- Tauri 2 desktop application with React/TypeScript UI and Rust backend.
-- USB detection and input-report handling for DualSense and DualSense Edge.
-- Controller input state, battery parsing, profile storage and experimental output-report commands.
-- Experimental FiveM XInput bridge using a bundled, self-contained HIDMaestro helper.
-- Versioned helper runtime copy in the per-user AppData directory to avoid replacing an executable loaded from the installation directory.
-- Separate signed development and stable updater feeds.
-- Windows CI checks for frontend compilation, Rust tests, helper self-tests and signed NSIS updater packaging.
+## Was Controller Hub kann
 
-## Known limitations
+### Controller verbinden und überwachen
+- Erkennt Sony DualSense und DualSense Edge über USB.
+- Zeigt den Verbindungsstatus und verfügbare Controller-Informationen.
+- Stellt Tasten, Sticks und Trigger im Controller-Tester dar.
+- Liest den vom Controller gemeldeten Akkustatus aus.
 
-- The FiveM bridge is experimental and is not yet confirmed as reliable in live FiveM gameplay on all systems.
-- USB is required for the current FiveM bridge. Bluetooth support is not implemented for that path.
-- The elevated helper and named-pipe lifecycle require further Windows runtime validation, especially across app shutdown, interrupted startup and updates.
-- Adaptive-trigger effects and rumble output are experimental; hardware behavior has not been fully validated.
-- Automatic game detection and profile switching are not implemented.
-- The bundled helper is a development component and is not Authenticode-signed. Do not treat this development integration as production-ready.
-- Driver installation is system-wide and requires explicit user consent and Windows elevation.
+### Spielprofile verwalten
+- Speichert Profile mit Spielnamen und zugehörigen Programmprozessen.
+- Ermöglicht individuelle Deadzones und Achseneinstellungen.
+- Erkennt konfigurierte laufende Spiele und hebt das passende Profil hervor.
 
-## Updates
+### Kompatibilität und Zusatzfunktionen
+- Enthält eine optionale, getrennte XInput-Kompatibilitätskomponente für die FiveM-Entwicklung.
+- Unterstützt experimentelle Controller-Ausgabefunktionen wie Vibration und Adaptive-Trigger-Befehle, soweit vom Gerät unterstützt.
+- Die Verfügbarkeit dieser Funktionen hängt vom jeweiligen Build ab. Nicht jede Funktion ist Bestandteil der öffentlichen Alpha.
 
-Controller Hub uses separate signed update feeds:
+### Updates
+- Prüft direkt im Programm auf neue Versionen.
+- Lädt signierte Windows-Updates herunter und installiert sie.
+- Zeigt den Installationsfortschritt an.
+- Öffentliche Alpha-Updates werden getrennt von internen Entwicklungs-Builds veröffentlicht.
 
-- **Development:** the `dev` prerelease feed, intended for development installations.
-- **Stable:** the latest published stable release feed.
+## Systemvoraussetzungen
 
-After a development-channel installation has been bootstrapped, compatible signed updates can be checked and installed from inside Controller Hub. The development publishing workflow is intentionally separate from ordinary source validation. Updates must not interrupt an active FiveM session; if the helper cannot be confirmed stopped and its resources released, the update must be blocked.
+- Windows 11, 64-Bit
+- Sony DualSense oder DualSense Edge
+- USB-Verbindung für die derzeit unterstützten Controller-Funktionen
 
-See [Secure Updates](docs/SECURE-UPDATES.md) for signing, channels and publishing details.
+Bluetooth-Unterstützung für den aktuellen FiveM-Kompatibilitätspfad ist nicht enthalten.
 
-## Development requirements
+## Installation und Updates
 
-- Windows 11 x64
-- Node.js (see the repository's package configuration)
-- Rust stable with the MSVC toolchain
-- .NET 10 SDK for the FiveM helper
-- Tauri 2 Windows prerequisites
+Installiere Controller Hub über den Windows-Installer aus den [GitHub Releases](https://github.com/Valentino676/controller-hub/releases). Neue öffentliche Alpha-Versionen können anschließend über **Controller Hub → Updates → Updates prüfen** installiert werden.
 
-```powershell
-npm install
-npm run tauri dev
-```
+Interne Entwicklungs-Builds werden separat bereitgestellt und sind nicht Teil des öffentlichen Alpha-Updatekanals.
 
-The signed development installer is produced by the dedicated GitHub Actions workflow. Normal pushes to `main` validate source code; they do not automatically publish a development installer.
+## Versionshistorie
 
-## Safety
+Die Änderungen jeder veröffentlichten Version stehen in [CHANGELOG.md](CHANGELOG.md). Dort werden neue Funktionen, Verbesserungen und Fehlerbehebungen pro Update dokumentiert.
 
-- Controller Hub must not disable Secure Boot, Windows driver-signature enforcement or other Windows security protections.
-- Never silently install or update a system driver. Explain the component and obtain explicit consent before elevation.
-- Driver installation and removal must use a verified, pinned package and provide a clear rollback/uninstall path.
-- Never forcibly terminate the elevated helper while a FiveM session may be active. If session state or helper shutdown is uncertain, preserve the process and block the update.
-- Do not use the development helper as a production driver distribution mechanism.
+## Sicherheit und Hinweise
 
-See [Driver Strategy](docs/DRIVER-STRATEGY.md) and [Secure Updates](docs/SECURE-UPDATES.md).
+- Controller Hub deaktiviert weder Secure Boot noch die Windows-Treibersignaturprüfung.
+- Systemweite Treiberinstallationen benötigen eine ausdrückliche Bestätigung und Windows-Administratorrechte.
+- Updates dürfen keine aktive FiveM-Sitzung unterbrechen.
+- Ein erfolgreicher automatisierter Build ersetzt keinen Test auf einem echten Windows-PC mit Controller und den jeweiligen Spielen.
+
+## Fehler melden
+
+Wenn etwas nicht funktioniert, füge bitte diese Informationen bei:
+- Controller-Hub-Version und Updatekanal
+- Windows-Version
+- DualSense- oder DualSense-Edge-Modell
+- USB- oder Bluetooth-Verbindung
+- Schritte, mit denen sich der Fehler reproduzieren lässt
+- Relevante Fehlermeldung oder Diagnoseausgabe (ohne persönliche Daten)
+
+## Projekt
+
+[Quellcode und Releases auf GitHub](https://github.com/Valentino676/controller-hub)

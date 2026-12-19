@@ -28,10 +28,17 @@ function createConfigFixture() {
   const updater = { pubkey: publicKey, requireSignedVersion: true };
   const installer = { windows: { nsis: { installerHooks: './windows/installer-hooks.nsh' } } };
   writeJson(join(directory, 'src-tauri/tauri.conf.json'), {
+    productName: 'Controller Hub', identifier: 'com.controllerhub.desktop',
     bundle: installer,
     plugins: { updater: { ...updater, endpoints: ['https://github.com/example/controller-hub/releases/latest/download/latest.json'] } },
   });
   writeJson(join(directory, 'src-tauri/tauri.dev.conf.json'), {
+    productName: 'Controller Hub Dev', identifier: 'com.controllerhub.desktop.dev',
+    bundle: installer,
+    plugins: { updater: { ...updater, endpoints: ['https://github.com/example/controller-hub/releases/download/dev/latest.json'] } },
+  });
+  writeJson(join(directory, 'src-tauri/tauri.fivem-test.conf.json'), {
+    productName: 'Controller Hub Dev', identifier: 'com.controllerhub.desktop.dev',
     bundle: installer,
     plugins: { updater: { ...updater, endpoints: ['https://github.com/example/controller-hub/releases/download/dev/latest.json'] } },
   });
@@ -100,4 +107,45 @@ test('accepts stable tag only when every manifest and lockfile agrees', () => {
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
+});
+
+test('development update path filter covers all Tauri, frontend, helper and generator inputs', () => {
+  const workflow = readFileSync(resolve('.github/workflows/dev-update.yml'), 'utf8');
+  for (const required of [
+    '"src/**"',
+    '"src-tauri/**"',
+    '"package.json"',
+    '"package-lock.json"',
+    '"scripts/**"',
+    '"tools/**"',
+    '".github/actions/**"',
+    '".github/workflows/**"',
+  ]) {
+    assert.ok(workflow.includes(required), 'missing dev-update path filter: ' + required);
+  }
+});
+
+test('development publish workflow ends cleanly after recording its version tag', () => {
+  const workflow = readFileSync(resolve('.github/workflows/dev-update.yml'), 'utf8').trimEnd();
+  assert.ok(workflow.endsWith('git push origin $tag'), 'workflow must end after pushing the version tag');
+});
+
+test('stable updater build cannot invoke the FiveM-only shutdown command', () => {
+  const app = readFileSync(resolve('src/App.tsx'), 'utf8');
+  const updaterStart = app.indexOf('const installAvailableUpdate = async () => {');
+  const updaterEnd = app.indexOf('const connected =', updaterStart);
+  assert.ok(updaterStart >= 0 && updaterEnd > updaterStart, 'updater handler must exist');
+  const updater = app.slice(updaterStart, updaterEnd);
+  assert.match(updater, /if \(FIVEM_ENABLED\)\s*\{\s*await invoke\("stop_fivem_xinput"\);\s*\}/);
+  const release = readFileSync(resolve('.github/workflows/release.yml'), 'utf8');
+  assert.match(release, /VITE_FIVEM_ENABLED:\s*"false"/);
+  assert.doesNotMatch(release, /--features fivem-xinput/);
+});
+
+test('game process detection does not flash a console window and titlebar supports explicit dragging', () => {
+  const detection = readFileSync(resolve('src-tauri/src/games/detection.rs'), 'utf8');
+  assert.match(detection, /CREATE_NO_WINDOW/);
+  assert.match(detection, /creation_flags\(CREATE_NO_WINDOW\)/);
+  const app = readFileSync(resolve('src/App.tsx'), 'utf8');
+  assert.match(app, /appWindow\.startDragging\(\)/);
 });

@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { check } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { listen } from "@tauri-apps/api/event";
 import {
   Activity, Battery, ChevronRight, Download, Gamepad2, Home, Layers3,
   RefreshCw, Settings, ShieldCheck, SlidersHorizontal, Usb, Zap, Minus, Square, X
@@ -34,6 +35,19 @@ type ControllerState = {
   input: ControllerInput | null;
   lastError: string | null;
 };
+type HidLatencyMetrics = {
+  connected: boolean; reportCount: number; intervalSamples: number;
+  averageIntervalUs: number | null; medianIntervalUs: number | null;
+  p95IntervalUs: number | null; p99IntervalUs: number | null;
+  maximumIntervalUs: number | null; jitterUs: number | null;
+  lastIntervalUs: number | null; lastReportAgeUs: number | null;
+  delayedReportIntervals: number;
+  forwardCount: number;
+  averageForwardAgeUs: number | null;
+  maximumForwardAgeUs: number | null;
+  averagePipeWriteUs: number | null;
+  maximumPipeWriteUs: number | null;
+};
 type GameProfile = {
   id: string; displayName: string; executableNames: string[];
   preferredStrategy: string; deadzoneLeft: number; deadzoneRight: number;
@@ -41,10 +55,12 @@ type GameProfile = {
 };
 
 const UPDATER_ENABLED = import.meta.env.VITE_UPDATER_ENABLED === "true";
+const FIVEM_ENABLED = import.meta.env.VITE_FIVEM_ENABLED === "true";
 
 const nav = [
   { id: "overview", label: "Übersicht", Icon: Home },
   { id: "controller", label: "Controller", Icon: Gamepad2 },
+  ...(FIVEM_ENABLED ? [{ id: "latency", label: "Latency Lab", Icon: Activity }] : []),
   { id: "games", label: "Spiele", Icon: Gamepad2 },
   { id: "profiles", label: "Profile", Icon: SlidersHorizontal },
   { id: "updates", label: "Updates", Icon: Download },
@@ -107,22 +123,71 @@ export default function App() {
   const [devices, setDevices] = useState<Device[]>([]);
   const [input, setInput] = useState<ControllerInput | null>(null);
   const [profiles, setProfiles] = useState<GameProfile[]>([]);
+  const [activeGameProfile, setActiveGameProfile] = useState<GameProfile | null>(null);
+  const [editingProfile, setEditingProfile] = useState<GameProfile | null>(null);
   const [runtimeError, setRuntimeError] = useState("");
   const [hardwareMessage, setHardwareMessage] = useState("");
+  const [fivemRunning, setFivemRunning] = useState(false);
+  const [fivemMessage, setFivemMessage] = useState("");
   const [profileError, setProfileError] = useState("");
   const [availableUpdate, setAvailableUpdate] = useState<Awaited<ReturnType<typeof check>>>(null);
   const [updateState, setUpdateState] = useState<"idle" | "disabled" | "checking" | "current" | "available" | "installing" | "restarting" | "error">("idle");
   const [updateMessage, setUpdateMessage] = useState("");
   const [updateProgress, setUpdateProgress] = useState(0);
+  const [driverBusy, setDriverBusy] = useState(false);
+  const [driverMessage, setDriverMessage] = useState("");
+  const [latencyRunning, setLatencyRunning] = useState(false);
+  const latencyRunningRef = useRef(false);
+  const [hidLatency, setHidLatency] = useState<HidLatencyMetrics | null>(null);
+  const [latencyStats, setLatencyStats] = useState({ samples: 0, average: 0, p95: 0, maximum: 0, jitter: 0, changes: 0, lastInterval: 0 });
+  const [latencySessions, setLatencySessions] = useState<Array<{ date: string; samples: number; average: number; p95: number; maximum: number; jitter: number; changes: number; usbAverage?: number | null; usbP95?: number | null; usbP99?: number | null; usbJitter?: number | null; usbDelayed?: number; forwardCount?: number; forwardAge?: number | null; pipeWrite?: number | null }>>(() => {
+    try { return JSON.parse(localStorage.getItem("controllerHubLatencySessions") ?? "[]"); } catch { return []; }
+  });
+  const latencyRef = useRef({ lastAt: 0, intervals: [] as number[], lastInput: "", changes: 0 });
 
   useEffect(() => {
     let mounted = true;
+    const diagnostic = (component: string, message: string) => {
+      void invoke("write_startup_diagnostic", { component, message }).catch(() => {
+        // Diagnostics must never interfere with normal application startup.
+      });
+    };
+    const onWindowError = (event: ErrorEvent) => {
+      diagnostic("webview", `window_error message=${event.message} source=${event.filename} line=${event.lineno} column=${event.colno}`);
+    };
+    const onUnhandledRejection = (event: PromiseRejectionEvent) => {
+      diagnostic("webview", `unhandled_rejection reason=${String(event.reason)}`);
+    };
+    window.addEventListener("error", onWindowError);
+    window.addEventListener("unhandledrejection", onUnhandledRejection);
+    diagnostic("frontend", "app_effect_mounted");
+    diagnostic("frontend", "initial_ipc_requests_starting");
     let refreshing = false;
+    let lastLatencyMetricsAt = 0;
+    let unlistenShutdownBlocked: (() => void) | undefined;
+
+    void listen<string>("helper-shutdown-blocked", (event) => {
+      if (mounted) {
+        setFivemMessage(event.payload);
+        setRuntimeError(event.payload);
+      }
+    }).then((unlisten) => {
+      unlistenShutdownBlocked = unlisten;
+      if (!mounted) unlisten();
+    }).catch((error) => {
+      if (mounted) setRuntimeError("Fenster-Schließschutz konnte nicht initialisiert werden: " + String(error));
+    });
 
     // Runtime metadata does not change while the app is running.
     void invoke<RuntimeStatus>("get_runtime_status")
-      .then((runtime) => { if (mounted) setStatus(runtime); })
-      .catch((e) => { if (mounted) setRuntimeError(String(e)); });
+      .then((runtime) => {
+        diagnostic("frontend", "get_runtime_status_resolved");
+        if (mounted) setStatus(runtime);
+      })
+      .catch((e) => {
+        diagnostic("frontend", `get_runtime_status_rejected error=${String(e)}`);
+        if (mounted) setRuntimeError(String(e));
+      });
 
     const refresh = async () => {
       // State reads are served from the central HID worker's cache. The guard
@@ -133,10 +198,46 @@ export default function App() {
       try {
         const state = await invoke<ControllerState>("get_controller_state");
         if (!mounted) return;
+        if (performance.now() - lastLatencyMetricsAt >= 250) {
+          lastLatencyMetricsAt = performance.now();
+          void invoke<HidLatencyMetrics>("get_hid_latency_metrics")
+            .then((metrics) => { if (mounted) setHidLatency(metrics); })
+            .catch(() => { if (mounted) setHidLatency(null); });
+        }
+        if (latencyRunningRef.current) {
+          const now = performance.now();
+          const tracker = latencyRef.current;
+          if (tracker.lastAt > 0) {
+            tracker.intervals.push(now - tracker.lastAt);
+            if (tracker.intervals.length > 6000) tracker.intervals.shift();
+          }
+          tracker.lastAt = now;
+          // Count only actual controls. reportAgeMs and battery metadata can change
+          // between polls without the user touching the controller.
+          const currentInput = state.input;
+          const fingerprint = currentInput ? JSON.stringify([
+            currentInput.leftStickX, currentInput.leftStickY,
+            currentInput.rightStickX, currentInput.rightStickY,
+            currentInput.leftTrigger, currentInput.rightTrigger, currentInput.dpad,
+            currentInput.cross, currentInput.circle, currentInput.square, currentInput.triangle,
+            currentInput.l1, currentInput.r1, currentInput.l2Pressed, currentInput.r2Pressed,
+            currentInput.create, currentInput.options, currentInput.l3, currentInput.r3,
+            currentInput.ps, currentInput.touchpadClick, currentInput.mute,
+          ]) : "disconnected";
+          if (tracker.lastInput && fingerprint !== tracker.lastInput) tracker.changes += 1;
+          tracker.lastInput = fingerprint;
+          const sorted = [...tracker.intervals].sort((a, b) => a - b);
+          const average = sorted.length ? sorted.reduce((sum, value) => sum + value, 0) / sorted.length : 0;
+          const p95 = sorted.length ? sorted[Math.min(sorted.length - 1, Math.ceil(sorted.length * 0.95) - 1)] : 0;
+          const maximum = sorted.length ? sorted[sorted.length - 1] : 0;
+          const variance = sorted.length ? sorted.reduce((sum, value) => sum + (value - average) ** 2, 0) / sorted.length : 0;
+          setLatencyStats({ samples: sorted.length, average, p95, maximum, jitter: Math.sqrt(variance), changes: tracker.changes, lastInterval: tracker.intervals[tracker.intervals.length - 1] ?? 0 });
+        }
         setDevices(state.devices);
         setInput(state.input);
         setRuntimeError(state.lastError ?? "");
       } catch (e) {
+        diagnostic("frontend", `get_controller_state_rejected error=${String(e)}`);
         if (mounted) setRuntimeError(String(e));
       } finally {
         refreshing = false;
@@ -144,22 +245,54 @@ export default function App() {
     };
 
     void refresh();
-    // The HID worker samples the physical device continuously; this only
-    // refreshes the UI from its in-memory state cache.
-    const timer = window.setInterval(() => { void refresh(); }, 100);
+    // The HID worker samples continuously; refresh the cached state at 60 Hz so
+    // button, trigger and stick feedback feels immediate in the controller tester.
+    // The in-flight guard prevents overlapping Tauri IPC requests under load.
+    const timer = window.setInterval(() => { void refresh(); }, 16);
 
     void invoke<GameProfile[]>("get_game_profiles")
       .then((saved) => {
         if (mounted) {
+          diagnostic("frontend", "get_game_profiles_resolved");
           setProfiles(saved);
           setProfileError("");
         }
       })
       .catch((e) => {
+        diagnostic("frontend", `get_game_profiles_rejected error=${String(e)}`);
         if (mounted) setProfileError(String(e));
       });
 
-    return () => { mounted = false; window.clearInterval(timer); };
+    let gameDetectionBusy = false;
+    const refreshActiveGame = async () => {
+      if (gameDetectionBusy) return;
+      gameDetectionBusy = true;
+      try {
+        const profile = await invoke<GameProfile | null>("get_running_game_profile");
+        if (mounted) setActiveGameProfile(profile);
+      } catch {
+        if (mounted) setActiveGameProfile(null);
+      } finally {
+        gameDetectionBusy = false;
+      }
+    };
+    // Do not launch tasklist while the WebView and native window are starting.
+    const gameDetectionStartup = window.setTimeout(() => {
+      void refreshActiveGame();
+    }, 3000);
+    const gameDetectionTimer = window.setInterval(() => { void refreshActiveGame(); }, 15000);
+
+
+    return () => {
+      diagnostic("frontend", "app_effect_cleanup");
+      mounted = false;
+      window.removeEventListener("error", onWindowError);
+      window.removeEventListener("unhandledrejection", onUnhandledRejection);
+      unlistenShutdownBlocked?.();
+      window.clearInterval(timer);
+      window.clearTimeout(gameDetectionStartup);
+      window.clearInterval(gameDetectionTimer);
+    };
   }, []);
 
   const runHardwareTest = async (command: string, args?: Record<string, unknown>) => {
@@ -169,6 +302,74 @@ export default function App() {
     } catch (e) {
       setHardwareMessage(String(e));
     }
+  };
+
+  const saveProfile = async () => {
+    if (!editingProfile) return;
+    try {
+      await invoke("save_game_profile", { profile: editingProfile });
+      setProfiles((current) => current.map((profile) =>
+        profile.id === editingProfile.id ? editingProfile : profile
+      ));
+      setEditingProfile(null);
+      setProfileError("");
+    } catch (error) {
+      setProfileError("Profil konnte nicht gespeichert werden: " + String(error));
+    }
+  };
+
+
+  const startFiveM = async () => {
+    const accepted = window.confirm(
+      "FiveM-XInput-Modus starten?\n\nDafür muss der HIDMaestro-Treiber bereits über Updates geprüft und bei Bedarf installiert worden sein. Windows zeigt für den erhöhten XInput-Helfer eine UAC-Abfrage an. Der Helfer ist in dieser Entwicklungsversion nicht Authenticode-signiert und kann als unbekannter Herausgeber angezeigt werden. Secure Boot und die Windows-Treibersignaturprüfung bleiben aktiviert.\n\nNur fortfahren, wenn du den Start des Helfers ausdrücklich erlaubst."
+    );
+    if (!accepted) return;
+    setFivemMessage("FiveM-XInput wird gestartet. Bitte eine mögliche Windows-UAC-Abfrage prüfen …");
+    try {
+      const result = await invoke<string>("start_fivem_xinput");
+      setFivemRunning(true);
+      setFivemMessage(result);
+    } catch (e) {
+      setFivemRunning(false);
+      setFivemMessage(String(e));
+    }
+  };
+
+  const stopFiveM = async () => {
+    try {
+      if (FIVEM_ENABLED) await invoke("stop_fivem_xinput");
+      setFivemRunning(false);
+      setFivemMessage("FiveM-XInput wurde gestoppt.");
+    } catch (e) {
+      setFivemMessage(String(e));
+    }
+  };
+
+  const removeFiveMDriver = async () => {
+    const accepted = window.confirm(
+      "HIDMaestro-Treiber entfernen? Das kann auch andere Programme beeinträchtigen, die HIDMaestro verwenden. Der offizielle Uninstaller zeigt vor dem Entfernen eine Vorschau. Fortfahren?"
+    );
+    if (!accepted) return;
+    try {
+      await invoke("remove_fivem_driver");
+      setFivemRunning(false);
+      setFivemMessage("Der HIDMaestro-Uninstaller wurde mit Windows-UAC geöffnet. Bitte seine Vorschau prüfen.");
+    } catch (e) {
+      setFivemMessage(String(e));
+    }
+  };
+
+  const installDriver = async () => {
+    const accepted = window.confirm("HIDMaestro-Treiber jetzt installieren? Dafür wird Windows-Administratorzugriff benötigt. Der Treiber wird systemweit installiert. Secure Boot und die Windows-Treibersignaturprüfung bleiben aktiviert. Fortfahren?");
+    if (!accepted) return;
+    setDriverBusy(true);
+    setDriverMessage("Treiberinstallation wird gestartet. Bitte die Windows-UAC-Abfrage bestätigen …");
+    try {
+      const result = await invoke<string>("install_fivem_driver");
+      setDriverMessage(result);
+    } catch (e) {
+      setDriverMessage("Treiberinstallation fehlgeschlagen: " + String(e));
+    } finally { setDriverBusy(false); }
   };
 
   const checkForUpdates = async () => {
@@ -197,12 +398,25 @@ export default function App() {
 
   const installAvailableUpdate = async () => {
     if (!availableUpdate) return;
+    // Never interrupt a running FiveM session just because an update is available.
+    // The user must explicitly stop the bridge first; NSIS independently blocks
+    // installation if the elevated helper process is still present.
+    if (FIVEM_ENABLED && fivemRunning) {
+      setUpdateState("error");
+      setUpdateMessage("Update blockiert: Beende zuerst FiveM und stoppe den FiveM-Modus. Eine aktive Sitzung wird nicht unterbrochen.");
+      return;
+    }
     setUpdateState("installing");
     setUpdateProgress(0);
     setUpdateMessage("Update wird sicher heruntergeladen …");
     let downloaded = 0;
     let total = 0;
     try {
+      // Close the XInput pipe and wait for the elevated helper to release
+      // HIDMaestro and its executable before NSIS replaces bundled files.
+      if (FIVEM_ENABLED) {
+        await invoke("stop_fivem_xinput");
+      }
       await availableUpdate.downloadAndInstall((event) => {
         if (event.event === "Started") {
           total = event.data.contentLength ?? 0;
@@ -247,6 +461,9 @@ export default function App() {
           className="window-drag-region"
           data-tauri-drag-region="true"
           role="presentation"
+          onMouseDown={(event) => {
+            if (event.button === 0) runWindowAction(() => appWindow.startDragging());
+          }}
           onDoubleClick={() => runWindowAction(() => appWindow.toggleMaximize())}
         />
         <div className="window-controls">
@@ -273,8 +490,19 @@ export default function App() {
             aria-label="Schließen"
             title="Schließen"
             className="window-close"
-            onClick={(event) => {
+            onClick={async (event) => {
               event.stopPropagation();
+              if (FIVEM_ENABLED && fivemRunning) {
+                const accepted = window.confirm("Der FiveM-XInput-Modus ist noch aktiv. Vor dem Schließen wird versucht, ihn sauber zu stoppen. Fortfahren?");
+                if (!accepted) return;
+                try {
+                  await invoke("stop_fivem_xinput");
+                  setFivemRunning(false);
+                } catch (error) {
+                  setFivemMessage("Controller Hub bleibt geöffnet, weil der XInput-Helfer nicht sauber gestoppt werden konnte: " + String(error));
+                  return;
+                }
+              }
               runWindowAction(() => appWindow.close());
             }}
           ><X size={16} strokeWidth={1.8} /></button>
@@ -295,7 +523,7 @@ export default function App() {
         <div className="sidebar-footer">
           <span className={"sidebar-connection-dot " + (connected ? "online" : "")} />
           <span>{connected ? "Controller verbunden" : "Controller getrennt"}</span>
-          <small>VERSION {status?.appVersion ?? "0.1.2"}</small>
+          <small>VERSION {status?.appVersion ?? "0.3.0"}</small>
         </div>
       </aside>
 
@@ -405,18 +633,132 @@ export default function App() {
               </div>
               {hardwareMessage && <p className="output-feedback">{hardwareMessage}</p>}
             </section>
+
+          </div>
+        ) : active === "latency" && FIVEM_ENABLED ? (
+          <div className="console-page latency-page">
+            <div className="console-page-heading"><div className="console-eyebrow">CONTROLLER HUB / PERFORMANCE</div><h1>Latency Lab</h1><p>Echtzeitmessung, Auswertung und Vergleich deiner DualSense-Eingaben.</p></div>
+            <section className="latency-status-card">
+              <div className="latency-status-copy"><span className={"latency-live-dot " + (latencyRunning ? "active" : "")} /><div><strong>{latencyRunning ? "Messung läuft" : "Messung pausiert"}</strong><small>{connected ? "DualSense über USB erkannt" : "Controller verbinden, um Eingaben zu messen"}</small></div></div>
+              <button className="console-primary-button" disabled={!connected && !latencyRunning} onClick={() => {
+                if (latencyRunning) {
+                  latencyRunningRef.current = false;
+                  setLatencyRunning(false);
+                  const session = {
+                    date: new Date().toLocaleString("de-DE"),
+                    samples: latencyStats.samples,
+                    average: latencyStats.average,
+                    p95: latencyStats.p95,
+                    maximum: latencyStats.maximum,
+                    jitter: latencyStats.jitter,
+                    changes: latencyStats.changes,
+                    usbAverage: hidLatency?.averageIntervalUs != null ? hidLatency.averageIntervalUs / 1000 : null,
+                    usbP95: hidLatency?.p95IntervalUs != null ? hidLatency.p95IntervalUs / 1000 : null,
+                    usbP99: hidLatency?.p99IntervalUs != null ? hidLatency.p99IntervalUs / 1000 : null,
+                    usbJitter: hidLatency?.jitterUs != null ? hidLatency.jitterUs / 1000 : null,
+                    usbDelayed: hidLatency?.delayedReportIntervals ?? 0,
+                    forwardCount: hidLatency?.forwardCount ?? 0,
+                    forwardAge: hidLatency?.averageForwardAgeUs != null ? hidLatency.averageForwardAgeUs / 1000 : null,
+                    pipeWrite: hidLatency?.averagePipeWriteUs != null ? hidLatency.averagePipeWriteUs / 1000 : null,
+                  };
+                  setLatencySessions((current) => {
+                    const next = [session, ...current].slice(0, 20);
+                    try { localStorage.setItem("controllerHubLatencySessions", JSON.stringify(next)); } catch { /* Storage is optional. */ }
+                    return next;
+                  });
+                } else {
+                  void invoke("reset_hid_latency_metrics").catch((error) => setRuntimeError("USB-Messung konnte nicht zurückgesetzt werden: " + String(error)));
+                  latencyRef.current = { lastAt: 0, intervals: [], lastInput: "", changes: 0 };
+                  latencyRunningRef.current = true;
+                  setLatencyStats({ samples: 0, average: 0, p95: 0, maximum: 0, jitter: 0, changes: 0, lastInterval: 0 });
+                  setLatencyRunning(true);
+                }
+              }}>{latencyRunning ? "Messung beenden & speichern" : "Messung starten"}</button>
+            </section>
+            <section className="tester-card latency-explainer">
+              <div className="tester-card-heading"><div><div className="console-eyebrow">NATIVE USB-HID-TELEMETRIE</div><h2>Empfang der Controller-Reports</h2></div><span className="tester-output-tag">{hidLatency?.connected ? "LIVE" : "WARTET"}</span></div>
+              <div className="latency-metric-grid">
+                <article className="latency-metric-card"><span>Ø REPORT-ABSTAND</span><strong>{hidLatency?.averageIntervalUs != null ? (hidLatency.averageIntervalUs / 1000).toFixed(2) : "—"} <small>ms</small></strong><em>Monotone Zeitstempel direkt nach HID-Report-Empfang</em></article>
+                <article className="latency-metric-card"><span>MEDIAN</span><strong>{hidLatency?.medianIntervalUs != null ? (hidLatency.medianIntervalUs / 1000).toFixed(2) : "—"} <small>ms</small></strong><em>50. Perzentil der Report-Abstände</em></article>
+                <article className="latency-metric-card"><span>P95 / P99</span><strong>{hidLatency?.p95IntervalUs != null ? (hidLatency.p95IntervalUs / 1000).toFixed(2) : "—"} <small>/ {hidLatency?.p99IntervalUs != null ? (hidLatency.p99IntervalUs / 1000).toFixed(2) : "—"} ms</small></strong><em>Hohe Perzentile der Empfangsabstände</em></article>
+                <article className="latency-metric-card"><span>MAXIMALER ABSTAND</span><strong>{hidLatency?.maximumIntervalUs != null ? (hidLatency.maximumIntervalUs / 1000).toFixed(2) : "—"} <small>ms</small></strong><em>Größter Abstand im rollierenden Fenster</em></article>
+                <article className="latency-metric-card"><span>JITTER</span><strong>{hidLatency?.jitterUs != null ? (hidLatency.jitterUs / 1000).toFixed(2) : "—"} <small>ms</small></strong><em>Standardabweichung der Report-Abstände</em></article>
+                <article className="latency-metric-card"><span>LETZTER REPORT</span><strong>{hidLatency?.lastReportAgeUs != null ? (hidLatency.lastReportAgeUs / 1000).toFixed(2) : "—"} <small>ms alt</small></strong><em>{hidLatency?.reportCount.toLocaleString("de-DE") ?? "0"} Reports empfangen</em></article>
+                <article className="latency-metric-card"><span>VERSPÄTETE REPORT-ABSTÄNDE</span><strong>{hidLatency?.delayedReportIntervals.toLocaleString("de-DE") ?? "—"}</strong><em>Abstände über dem 1,5-fachen des beobachteten Medians</em></article>
+                <article className="latency-metric-card"><span>USB-REPORT-INTERVALLE</span><strong>{hidLatency?.intervalSamples.toLocaleString("de-DE") ?? "—"}</strong><em>Bis zu 4.096 letzte Intervalle in der Statistik</em></article>
+                <article className="latency-metric-card"><span>REPORT-ALTER BEIM WEITERLEITEN</span><strong>{hidLatency?.averageForwardAgeUs != null ? (hidLatency.averageForwardAgeUs / 1000).toFixed(2) : "—"} <small>ms Ø</small></strong><em>{hidLatency?.forwardCount.toLocaleString("de-DE") ?? "0"} Reports im FiveM-XInput-Pfad weitergeleitet</em></article>
+                <article className="latency-metric-card"><span>PIPE-SCHREIBDAUER</span><strong>{hidLatency?.averagePipeWriteUs != null ? (hidLatency.averagePipeWriteUs / 1000).toFixed(3) : "—"} <small>ms Ø</small></strong><em>Gemessene Dauer von write_all zum XInput-Helfer</em></article>
+                <article className="latency-metric-card"><span>LETZTES INTERVALL</span><strong>{hidLatency?.lastIntervalUs != null ? (hidLatency.lastIntervalUs / 1000).toFixed(2) : "—"} <small>ms</small></strong><em>Abstand zwischen den zwei letzten Reports</em></article>
+              </div>
+            </section>
+            <div className="latency-metric-grid">
+              <article className="latency-metric-card"><span>Ø APP-ABFRAGE</span><strong>{latencyStats.average.toFixed(2)} <small>ms</small></strong><em>Separater Abstand erfolgreicher UI-Abfragen</em></article>
+              <article className="latency-metric-card"><span>P95 APP-ABFRAGE</span><strong>{latencyStats.p95.toFixed(2)} <small>ms</small></strong><em>95 % der UI-Abfrageabstände liegen darunter</em></article>
+              <article className="latency-metric-card"><span>ERKANNTE ZUSTANDSÄNDERUNGEN</span><strong>{latencyStats.changes.toLocaleString("de-DE")}</strong><em>In der Oberfläche beobachtete Eingabeänderungen</em></article>
+            </div>
+            <section className="tester-card latency-explainer"><div className="tester-card-heading"><div><div className="console-eyebrow">MESSGRENZEN</div><h2>Was diese Messung aussagt</h2></div><span className="tester-output-tag">SOFTWAREMESSUNG</span></div><p>Die nativen Werte werden direkt nach dem erfolgreichen USB-HID-Report-Empfang mit einer monotonen Hochleistungsuhr erfasst. Angezeigt werden die Abstände zwischen empfangenen Reports – nicht die elektrische Bus-Pollingrate und nicht die physische Taste-zu-Report-Latenz. Die App-Abfragewerte sind davon getrennt.</p><p>Die Report-Statistik wertet ein rollierendes Fenster der letzten 4.096 Intervalle aus. Verspätete Report-Abstände werden relativ zum beobachteten Median (über 1,5×) gezählt. Im FiveM-XInput-Pfad messen wir zusätzlich das Alter des Reports beim Weiterleiten und die Dauer des Named-Pipe-Schreibvorgangs. Windows-Treiber, virtuelle Geräteverarbeitung und die Reaktion des Spiels liegen außerhalb dieser Messgrenze.</p></section>
+            <section className="tester-card latency-history-card"><div className="tester-card-heading"><div><div className="console-eyebrow">VERLAUF</div><h2>Gespeicherte Messsitzungen</h2></div><button className="profile-cancel-button" onClick={() => { setLatencySessions([]); try { localStorage.removeItem("controllerHubLatencySessions"); } catch { /* Storage is optional. */ } }}>Verlauf löschen</button></div>{latencySessions.length ? <div className="latency-history-list">{latencySessions.map((session, index) => <div className="latency-history-row" key={session.date + index}><div><strong>{session.date}</strong><small>{session.samples.toLocaleString("de-DE")} Intervalle · {session.changes.toLocaleString("de-DE")} Änderungen</small></div><span>Ø {session.average.toFixed(2)} ms</span><span>P95 {session.p95.toFixed(2)} ms</span><span>Jitter {session.jitter.toFixed(2)} ms</span>{session.usbAverage != null && <span>USB Ø {session.usbAverage.toFixed(2)} ms</span>}{session.usbP95 != null && <span>USB P95 {session.usbP95.toFixed(2)} ms</span>}{session.usbP99 != null && <span>USB P99 {session.usbP99.toFixed(2)} ms</span>}{session.usbDelayed != null && <span>Verspätete Abstände {session.usbDelayed}</span>}{session.forwardCount != null && <span>Weiterleitungen {session.forwardCount}</span>}{session.forwardAge != null && <span>Weiterleitungsalter Ø {session.forwardAge.toFixed(2)} ms</span>}{session.pipeWrite != null && <span>Pipe Ø {session.pipeWrite.toFixed(3)} ms</span>}</div>)}</div> : <p className="tester-footnote">Noch keine gespeicherten Messungen. Starte eine Messung und beende sie, um eine Sitzung abzulegen.</p>}</section>
           </div>
         ) : active === "profiles" ? (
           <div className="console-page">
             <div className="console-page-heading"><div className="console-eyebrow">CONTROLLER HUB / PROFILE</div><h1>Profile</h1><p>Deine gespeicherten Controller-Konfigurationen.</p></div>
             {profileError && <p className="profile-error">{profileError}</p>}
+            {FIVEM_ENABLED && <section className="tester-card tester-output-card profile-fivem-card">
+              <div className="tester-card-heading">
+                <div><div className="console-eyebrow">KOMPATIBILITÄTSPROFIL</div><h2>FiveM · XInput</h2></div>
+                <span className={"tester-output-tag " + (fivemRunning ? "channel-state" : "")}>{fivemRunning ? "AKTIV" : "GESTOPPT"}</span>
+              </div>
+              <p className="tester-footnote tester-output-warning">
+                Stellt deinen DualSense als virtuellen Xbox-Controller für FiveM bereit. Verbinde den Controller per USB und prüfe den HIDMaestro-Treiber zuvor unter Updates. Beim Start wird der erhöhte XInput-Helfer per Windows-UAC freigegeben.
+              </p>
+              <div className="output-actions">
+                <button className="test-action" disabled={!connected || fivemRunning} onClick={() => void startFiveM()}>FiveM-Modus starten</button>
+                <button className="test-action" disabled={!fivemRunning} onClick={() => void stopFiveM()}>FiveM-Modus stoppen</button>
+                <button className="test-action" onClick={() => void removeFiveMDriver()}>Treiber entfernen …</button>
+              </div>
+              {fivemMessage && <p className="output-feedback">{fivemMessage}</p>}
+            </section>}
+            {editingProfile && (
+              <section className="profile-editor">
+                <div className="tester-card-heading">
+                  <div><div className="console-eyebrow">PROFILEINSTELLUNGEN</div><h2>{editingProfile.displayName}</h2></div>
+                  <button className="profile-cancel-button" onClick={() => setEditingProfile(null)}>Abbrechen</button>
+                </div>
+                <label className="profile-field">Profilname
+                  <input value={editingProfile.displayName} onChange={(event) => setEditingProfile({ ...editingProfile, displayName: event.target.value })} />
+                </label>
+                <label className="profile-field">Spielprozesse (.exe, durch Komma getrennt)
+                  <input value={editingProfile.executableNames.join(", ")} onChange={(event) => setEditingProfile({ ...editingProfile, executableNames: event.target.value.split(",").map((name) => name.trim()).filter(Boolean) })} />
+                </label>
+                <label className="profile-field">Bevorzugte Eingabestrategie
+                  <select value={editingProfile.preferredStrategy} onChange={(event) => setEditingProfile({ ...editingProfile, preferredStrategy: event.target.value })}>
+                    <option value="native_first">Native Unterstützung bevorzugen</option>
+                    <option value="compatibility">Kompatibilitätsmodus bevorzugen</option>
+                  </select>
+                </label>
+                <div className="profile-editor-grid">
+                  <label className="profile-field">Linke Deadzone
+                    <input type="number" min="0" max="0.95" step="0.01" value={editingProfile.deadzoneLeft} onChange={(event) => setEditingProfile({ ...editingProfile, deadzoneLeft: Number(event.target.value) })} />
+                  </label>
+                  <label className="profile-field">Rechte Deadzone
+                    <input type="number" min="0" max="0.95" step="0.01" value={editingProfile.deadzoneRight} onChange={(event) => setEditingProfile({ ...editingProfile, deadzoneRight: Number(event.target.value) })} />
+                  </label>
+                </div>
+                <div className="profile-toggle-row">
+                  <label><input type="checkbox" checked={editingProfile.invertX} onChange={(event) => setEditingProfile({ ...editingProfile, invertX: event.target.checked })} /> X-Achse invertieren</label>
+                  <label><input type="checkbox" checked={editingProfile.invertY} onChange={(event) => setEditingProfile({ ...editingProfile, invertY: event.target.checked })} /> Y-Achse invertieren</label>
+                </div>
+                <button className="console-primary-button" onClick={() => void saveProfile()}>Profil speichern</button>
+              </section>
+            )}
             <div className="profile-list">
               {profiles.map((profile) => (
-                <article className="profile-row" key={profile.id}>
+                <article className={"profile-row " + (activeGameProfile?.id === profile.id ? "active-profile" : "")} key={profile.id}>
                   <div className="profile-avatar"><Gamepad2 size={22} /></div>
                   <div className="profile-main"><strong>{profile.displayName}</strong><span>{profile.executableNames.join(" · ")}</span></div>
                   <div className="profile-meta"><span>DEADZONE</span><strong>{Math.round(profile.deadzoneLeft * 100)}%</strong></div>
-                  <span className="profile-native">NATIVE FIRST</span>
+                  <span className="profile-native">{activeGameProfile?.id === profile.id ? "AKTIV" : profile.preferredStrategy === "native_first" ? "NATIVE FIRST" : "KOMPATIBILITÄT"}</span>
+                  <button className="profile-edit-button" onClick={() => setEditingProfile({ ...profile, executableNames: [...profile.executableNames] })}>Bearbeiten</button>
                 </article>
               ))}
             </div>
@@ -424,11 +766,11 @@ export default function App() {
           </div>
         ) : active === "games" ? (
           <div className="console-page">
-            <div className="console-page-heading"><div className="console-eyebrow">CONTROLLER HUB / SPIELE</div><h1>Spiele</h1><p>Controller Hub erkennt später automatisch, welches Spiel du gerade spielst.</p></div>
+            <div className="console-page-heading"><div className="console-eyebrow">CONTROLLER HUB / SPIELE</div><h1>Spiele</h1><p>Controller Hub überwacht laufende Prozesse und wählt das passende gespeicherte Profil.</p></div>
             <div className="games-feature-card">
               <div className="games-feature-icon"><Gamepad2 size={42}/></div>
-              <div><div className="console-eyebrow">AUTOMATISCHE SPIELERKENNUNG</div><h2>Deine Spiele. Dein Controller.</h2><p>Die automatische Erkennung und ereignisabhängige Trigger-Unterstützung werden schrittweise ergänzt.</p></div>
-              <span className="coming-label">IN VORBEREITUNG</span>
+              <div><div className="console-eyebrow">AUTOMATISCHE SPIELERKENNUNG</div><h2>{activeGameProfile ? activeGameProfile.displayName : "Kein unterstütztes Spiel erkannt"}</h2><p>{activeGameProfile ? "Aktives Profil · " + activeGameProfile.executableNames.join(", ") : "Sobald ein Spiel aus deinen Profilen gestartet wird, erscheint es hier automatisch."}</p></div>
+              <span className={activeGameProfile ? "channel-state" : "coming-label"}>{activeGameProfile ? "AKTIV" : "BEREIT"}</span>
             </div>
           </div>
         ) : active === "updates" ? (
@@ -438,8 +780,8 @@ export default function App() {
               <div className="update-console-icon"><Download size={30}/></div>
               <div className="update-console-copy">
                 <div className="console-eyebrow">SOFTWARE-UPDATER</div>
-                <h2>Controller Hub {status?.appVersion ?? "0.1.2"}</h2>
-                <p>{updateMessage || "Prüfe, ob eine neue Development-Version verfügbar ist."}</p>
+                <h2>Controller Hub {status?.appVersion ?? "0.3.0"}</h2>
+                <p>{updateMessage || "Prüfe, ob eine neue Alpha-Version verfügbar ist."}</p>
                 {updateState === "installing" && <div className="update-progress"><span style={{ width: updateProgress + "%" }}/></div>}
               </div>
               <button className="console-primary-button" onClick={() => void checkForUpdates()} disabled={updateState === "checking" || updateState === "installing" || updateState === "restarting"}>
@@ -448,7 +790,18 @@ export default function App() {
               </button>
               {updateState === "available" && <button className="console-install-button" onClick={() => void installAvailableUpdate()}>Jetzt installieren</button>}
             </section>
-            <section className="update-channel-card"><div><strong>Development Channel</strong><span>Signierte Entwicklungsversionen und neue Funktionen vor dem öffentlichen Release.</span></div><span className="channel-state">AKTIV</span></section>
+            {FIVEM_ENABLED && <section className="update-console-card driver-console-card">
+              <div className="update-console-icon"><ShieldCheck size={30}/></div>
+              <div className="update-console-copy">
+                <div className="console-eyebrow">VIRTUAL-CONTROLLER-TREIBER</div>
+                <h2>HIDMaestro</h2>
+                <p>{driverMessage || "Prüft den installierten HIDMaestro-Treiber und vergleicht seine Version mit dem mitgelieferten SDK. Installiert, aktualisiert oder behält eine neuere Version; Windows-Administratorrechte sind erforderlich."}</p>
+              </div>
+              <button className="console-primary-button" onClick={() => void installDriver()} disabled={driverBusy || fivemRunning}>
+                <ShieldCheck size={17}/>{driverBusy ? "Prüfe / aktualisiere …" : "Treiber prüfen / aktualisieren"}
+              </button>
+            </section>}
+            <section className="update-channel-card"><div><strong>Public Alpha Channel</strong><span>Signierte Alpha-Updates mit Verbesserungen und Fehlerbehebungen für Controller Hub.</span></div><span className="channel-state">AKTIV</span></section>
           </div>
         ) : (
           <div className="console-page">
@@ -456,8 +809,8 @@ export default function App() {
             <div className="settings-list">
               <div className="settings-row"><div><strong>Controller-Verbindung</strong><span>Native DualSense-Erkennung über USB</span></div><b>{connected ? "Verbunden" : "Nicht verbunden"}</b></div>
               <div className="settings-row"><div><strong>Controller-Backend</strong><span>Windows HID Input Engine</span></div><b>{status?.controllerBackend ?? "HID"}</b></div>
-              <div className="settings-row"><div><strong>Automatische Updates</strong><span>Signierte Development-Updates</span></div><b>Aktiviert</b></div>
-              <div className="settings-row"><div><strong>Version</strong><span>Installierter Entwicklungsstand</span></div><b>{status?.appVersion ?? "0.1.2"}</b></div>
+              <div className="settings-row"><div><strong>Automatische Updates</strong><span>Signierte Alpha-Updates</span></div><b>Aktiviert</b></div>
+              <div className="settings-row"><div><strong>Version</strong><span>Installierte Alpha-Version</span></div><b>{status?.appVersion ?? "0.3.0"}</b></div>
             </div>
           </div>
         )}

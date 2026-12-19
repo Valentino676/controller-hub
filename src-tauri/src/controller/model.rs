@@ -133,3 +133,28 @@ impl ControllerInput {
         }
     }
 }
+
+
+/// Rolling USB HID receive telemetry. Intervals are measured with a monotonic clock
+/// at the point where hidapi returns a complete DualSense input report.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HidLatencyMetrics {
+    pub connected: bool,
+    pub report_count: u64,
+    pub interval_samples: usize,
+    pub average_interval_us: Option<f64>,
+    pub median_interval_us: Option<f64>,
+    pub p95_interval_us: Option<f64>,
+    pub p99_interval_us: Option<f64>,
+    pub maximum_interval_us: Option<u64>,
+    pub jitter_us: Option<f64>,
+    pub last_interval_us: Option<u64>,
+    pub last_report_age_us: Option<u64>,
+    pub delayed_report_intervals: u64,
+    pub forward_count: u64,
+    pub average_forward_age_us: Option<f64>,
+    pub maximum_forward_age_us: Option<u64>,
+    pub average_pipe_write_us: Option<f64>,
+    pub maximum_pipe_write_us: Option<u64>,
+}
