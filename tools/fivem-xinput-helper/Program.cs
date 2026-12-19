@@ -182,13 +182,12 @@ internal static class Program
         };
     }
 
-    private static float NormalizeStick(byte raw, bool invert = false)
+    private static float NormalizeStick(byte raw)
     {
         var value = (raw - 127.5f) / 127.5f;
         const float deadzone = 0.08f;
         var magnitude = Math.Abs(value);
         value = magnitude <= deadzone ? 0 : Math.Sign(value) * ((magnitude - deadzone) / (1.0f - deadzone));
-        if (invert) value = -value;
         return Math.Clamp((value + 1.0f) * 0.5f, 0.0f, 1.0f);
     }
 
