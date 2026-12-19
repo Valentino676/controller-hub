@@ -111,27 +111,29 @@ pub fn start(
         return Err("Bitte verbinde zuerst deinen DualSense per USB.".into());
     }
 
-    let resource_dir = app.path().resource_dir().map_err(|error| error.to_string())?;
-    // Tauri bundles resources with their relative directory structure on Windows.
-    // Keep the root-level fallback for older development/package layouts; publish this fix.
-    let helper_candidates = [
-        resource_dir.join("controller-hub-xinput-helper.exe"),
-        resource_dir.join("resources").join("controller-hub-xinput-helper.exe"),
-    ];
-    let bundled_helper = helper_candidates
-        .iter()
-        .find(|candidate| candidate.is_file())
-        .cloned()
-        .ok_or_else(|| {
-            format!(
-                "Der FiveM-XInput-Helfer wurde an keinem erwarteten Speicherort gefunden. Geprüft: {}",
-                helper_candidates
-                    .iter()
-                    .map(|path| path.display().to_string())
-                    .collect::<Vec<_>>()
-                    .join("; ")
-            )
-        })?;
+    // Resolve the exact resource-relative path declared in tauri.dev.conf.json.
+    // Tauri preserves "resources/" from the configured source path inside $RESOURCE.
+    let bundled_helper = app.path()
+        .resolve("resources/controller-hub-xinput-helper.exe", tauri::path::BaseDirectory::Resource)
+        .map_err(|error| format!("Der gebündelte FiveM-XInput-Helferpfad konnte nicht aufgelöst werden: {error}"))?;
+    let bundled_helper = if bundled_helper.is_file() {
+        bundled_helper
+    } else {
+        // Compatibility fallback for older package layouts that flattened resources.
+        let flattened = app.path().resolve(
+            "controller-hub-xinput-helper.exe",
+            tauri::path::BaseDirectory::Resource,
+        ).map_err(|error| format!("Alternativer Helper-Pfad konnte nicht aufgelöst werden: {error}"))?;
+        if flattened.is_file() {
+            flattened
+        } else {
+            return Err(format!(
+                "Der FiveM-XInput-Helfer fehlt im installierten Paket. Erwartet: {}. Zusätzlich geprüft: {}",
+                bundled_helper.display(),
+                flattened.display()
+            ));
+        }
+    };
 
     // Never execute the helper from the installation's resources directory:
     // Windows keeps a running EXE image locked, which prevents NSIS from
@@ -149,7 +151,16 @@ pub fn start(
     let helper = helper_runtime_dir.join("controller-hub-xinput-helper.exe");
     // Refresh on every launch: app version strings can stay unchanged between dev builds.
     std::fs::copy(&bundled_helper, &helper)
-        .map_err(|error| format!("Aktueller XInput-Helfer konnte nicht nach AppData kopiert werden: {error}"))?;
+        .map_err(|error| format!(
+            "XInput-Helfer konnte nicht aus {} nach {} kopiert werden: {error}",
+            bundled_helper.display(),
+            helper.display()
+        ))?;
+    let copied_metadata = std::fs::metadata(&helper)
+        .map_err(|error| format!("Kopierter XInput-Helfer ist nicht lesbar ({}): {error}", helper.display()))?;
+    if !copied_metadata.is_file() || copied_metadata.len() == 0 {
+        return Err(format!("Der kopierte XInput-Helfer ist leer oder keine Datei: {}", helper.display()));
+    }
 
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
