@@ -158,10 +158,11 @@ pub fn start(
     let pipe_name = format!("controllerhub-xinput-{}-{nonce}", std::process::id());
     let escaped_helper = helper.to_string_lossy().replace('\'', "''");
     let script = format!(
-        "$p = Start-Process -FilePath '{escaped_helper}' -ArgumentList @('--pipe','{pipe_name}') -WindowStyle Hidden -Verb RunAs -PassThru; $p.Id"
+        "$ErrorActionPreference = 'Stop'; try {{ $p = Start-Process -FilePath '{escaped_helper}' -ArgumentList @('--pipe','{pipe_name}') -WindowStyle Hidden -Verb RunAs -PassThru; [Console]::Out.WriteLine('PID:' + $p.Id) }} catch {{ [Console]::Error.WriteLine('START_ERROR: ' + $_.Exception.Message); exit 23 }}"
     );
 
-    let launch = Command::new("powershell.exe")
+    let powershell = powershell_executable()?;
+    let launch = Command::new(&powershell)
         .args(["-NoProfile", "-NonInteractive", "-Command", &script])
         .output()
         .map_err(|error| format!("UAC-Helfer konnte nicht gestartet werden: {error}"))?;
@@ -173,9 +174,13 @@ pub fn start(
             format!("Der Helfer konnte nicht gestartet werden: {detail}")
         });
     }
-    let launched_pid: u32 = match String::from_utf8_lossy(&launch.stdout).trim().parse() {
-        Ok(pid) if pid > 0 => pid,
-        _ => return Err("Windows hat keine verlässliche Prozess-ID für den erhöhten Helper zurückgegeben. Der Prozess wird nicht beendet; Start/Update bleiben bis zur manuellen Prüfung gesperrt.".into()),
+    let launch_stdout = String::from_utf8_lossy(&launch.stdout);
+    let launched_pid: u32 = match launch_stdout.trim().strip_prefix("PID:").and_then(|value| value.trim().parse().ok()) {
+        Some(pid) if pid > 0 => pid,
+        _ => return Err(format!(
+            "Windows hat keine verlässliche Prozess-ID für den erhöhten Helper zurückgegeben. Ausgabe: {}. Der Prozess wird nicht beendet; Start/Update bleiben bis zur manuellen Prüfung gesperrt.",
+            launch_stdout.trim()
+        )),
     };
     let pipe_path = format!(r"\\.\pipe\{pipe_name}");
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -310,9 +315,28 @@ pub fn start(
 }
 
 #[cfg(target_os = "windows")]
+fn powershell_executable() -> Result<std::path::PathBuf, String> {
+    let system_root = std::env::var_os("SystemRoot")
+        .ok_or_else(|| "Die Windows-Systemvariable SystemRoot fehlt; PowerShell kann nicht sicher gestartet werden.".to_string())?;
+    let executable = std::path::PathBuf::from(system_root)
+        .join("System32")
+        .join("WindowsPowerShell")
+        .join("v1.0")
+        .join("powershell.exe");
+    if !executable.is_file() {
+        return Err(format!(
+            "Windows PowerShell wurde am erwarteten Systempfad nicht gefunden: {}",
+            executable.display()
+        ));
+    }
+    Ok(executable)
+}
+
+#[cfg(target_os = "windows")]
 fn process_query(script: &str, process_label: &str) -> Result<bool, String> {
     use std::process::Command;
-    let output = Command::new("powershell.exe")
+    let powershell = powershell_executable()?;
+    let output = Command::new(&powershell)
         .args(["-NoProfile", "-NonInteractive", "-Command", script])
         .output()
         .map_err(|error| format!("{process_label}-Status konnte nicht geprüft werden: {error}"))?;
@@ -365,7 +389,8 @@ fn wait_for_helper_exit(pid: u32, timeout_seconds: u32) -> Result<(), String> {
     let script = format!(
         "Wait-Process -Id {pid} -Timeout {timeout_seconds} -ErrorAction SilentlyContinue; if (Get-Process -Id {pid} -ErrorAction SilentlyContinue) {{ exit 1 }} else {{ exit 0 }}"
     );
-    let result = Command::new("powershell.exe")
+    let powershell = powershell_executable()?;
+    let result = Command::new(&powershell)
         .args(["-NoProfile", "-NonInteractive", "-Command", &script])
         .output()
         .map_err(|error| format!("Helper-Prozessstatus konnte nicht geprüft werden: {error}"))?;
@@ -462,7 +487,8 @@ pub fn install_driver(app: tauri::AppHandle) -> Result<String, String> {
 
     let escaped = helper.to_string_lossy().replace('\'', "''");
     let script = format!("$p = Start-Process -FilePath '{escaped}' -ArgumentList '--install-driver' -Verb RunAs -Wait -PassThru; exit $p.ExitCode");
-    let output = Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", &script]).output()
+    let powershell = powershell_executable()?;
+    let output = Command::new(&powershell).args(["-NoProfile", "-NonInteractive", "-Command", &script]).output()
         .map_err(|error| format!("Windows-UAC konnte nicht gestartet werden: {error}"))?;
     if !output.status.success() {
         let detail = String::from_utf8_lossy(&output.stderr).trim().to_string();
@@ -512,7 +538,8 @@ pub fn uninstall(
 
     let escaped_path = uninstaller.to_string_lossy().replace('\'', "''");
     let script = format!("Start-Process -FilePath '{escaped_path}' -Verb RunAs");
-    let launch = Command::new("powershell.exe")
+    let powershell = powershell_executable()?;
+    let launch = Command::new(&powershell)
         .args(["-NoProfile", "-NonInteractive", "-Command", &script])
         .output()
         .map_err(|error| format!("Uninstaller konnte nicht gestartet werden: {error}"))?;
