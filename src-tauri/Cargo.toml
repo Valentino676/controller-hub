@@ -1,7 +1,7 @@
 [package]
 name = "controller-hub"
-version = "0.1.2"
-description = "PlayStation-first controller companion for Windows"
+version = "0.3.0"
+description = "DualSense controller companion for Windows"
 authors = ["Controller Hub"]
 edition = "2021"
 
