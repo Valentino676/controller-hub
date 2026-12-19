@@ -484,7 +484,13 @@ fn stream_dualsense(
                 }
             }
             None => {
-                if last_report.is_some() && !neutral_sent {
+                // Keep the helper pipe alive even before the first HID report or
+                // while USB is disconnected. A one-shot neutral report cannot
+                // reveal a helper crash that happens later during idle time.
+                let now = std::time::Instant::now();
+                let heartbeat_due = last_forward_at
+                    .is_none_or(|last| now.duration_since(last) >= Duration::from_millis(500));
+                if !neutral_sent || heartbeat_due {
                     let mut neutral = [0u8; 64];
                     neutral[0] = 0x01;
                     neutral[1..5].fill(128);
@@ -494,9 +500,9 @@ fn stream_dualsense(
                     }
                     neutral_sent = true;
                     last_report = None;
-                    last_forward_at = None;
+                    last_forward_at = Some(now);
                 }
-                if ready_sender.is_some() && std::time::Instant::now() >= first_report_deadline {
+                if ready_sender.is_some() && now >= first_report_deadline {
                     if let Some(sender) = ready_sender.take() {
                         let _ = sender.send(Err(
                             "Der DualSense hat innerhalb von vier Sekunden keine USB-Eingabedaten geliefert.".into()
