@@ -34,8 +34,11 @@ internal static class Program
             var pipeSecurity = new PipeSecurity();
             pipeSecurity.SetAccessRule(new PipeAccessRule(
                 userSid, PipeAccessRights.ReadWrite, AccessControlType.Allow));
-            // Apply the complete SDDL (including the medium-integrity mandatory label).
-            pipeSecurity.SetSecurityDescriptorSddlForm("S:(ML;;NW;;;ME)", AccessControlSections.Audit);
+            // Keep the explicit per-user DACL above. Do not write a mandatory-label
+            // SACL here: creating a named pipe with a custom SACL can require the
+            // SeSecurityPrivilege, which is not guaranteed in an elevated UAC token.
+            // The default named-pipe integrity label is sufficient for the medium-
+            // integrity Controller Hub client; the DACL still limits access to this SID.
             using var pipe = NamedPipeServerStreamAcl.Create(
                 args[1], PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
                 PipeOptions.None, 4096, 4096, pipeSecurity);
