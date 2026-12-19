@@ -115,7 +115,12 @@ pub fn start(
                 if let Some(worker) = session.worker.take() {
                     let _ = worker.join();
                 }
-                wait_for_helper_exit(session.helper_pid, 12)?;
+                if let Err(error) = wait_for_helper_exit(session.helper_pid, 12) {
+                    let mut current = state.session.lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    *current = Some(session);
+                    return Err(format!("Die alte Helfersitzung konnte nicht vollständig bereinigt werden: {error}"));
+                }
             }
             Ok(true) => {
                 let mut current = state.session.lock()
@@ -455,7 +460,7 @@ fn read_pipe_line(reader: &mut impl std::io::Read) -> Result<String, String> {
 fn wait_for_helper_exit(pid: u32, timeout_seconds: u32) -> Result<(), String> {
     use std::process::Command;
     let script = format!(
-        "Wait-Process -Id {pid} -Timeout {timeout_seconds} -ErrorAction SilentlyContinue; if (Get-Process -Id {pid} -ErrorAction SilentlyContinue) {{ exit 1 }} else {{ exit 0 }}"
+        "$p = Get-Process -Id {pid} -ErrorAction SilentlyContinue; if ($null -ne $p -and $p.ProcessName -eq 'controller-hub-xinput-helper') {{ Wait-Process -Id {pid} -Timeout {timeout_seconds} -ErrorAction SilentlyContinue }}; $p = Get-Process -Id {pid} -ErrorAction SilentlyContinue; if ($null -ne $p -and $p.ProcessName -eq 'controller-hub-xinput-helper') {{ exit 1 }} else {{ exit 0 }}"
     );
     let powershell = powershell_executable()?;
     let result = Command::new(&powershell)
