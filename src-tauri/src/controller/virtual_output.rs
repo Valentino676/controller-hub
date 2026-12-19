@@ -150,6 +150,7 @@ pub fn start(
         .map_err(|error| format!("Helper-Laufzeitverzeichnis konnte nicht erstellt werden: {error}"))?;
     let helper = helper_runtime_dir.join("controller-hub-xinput-helper.exe");
     // Refresh on every launch: app version strings can stay unchanged between dev builds.
+    // [publish-dev] Include elevated helper startup stdout/stderr in connection failures.
     std::fs::copy(&bundled_helper, &helper)
         .map_err(|error| format!(
             "XInput-Helfer konnte nicht aus {} nach {} kopiert werden: {error}",
