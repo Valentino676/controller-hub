@@ -1259,3 +1259,103 @@ body { background: var(--hub-bg); }
   .dashboard-welcome::before { right:-28%; width:82%; opacity:.55; }
   .dashboard-welcome::after { right:2%; width:62px; height:62px; top:-76px; }
 }
+
+
+/* Final reference artwork refinement */
+.dashboard-page.dashboard-reference { overflow: visible; }
+.dashboard-welcome {
+  min-height: 82px;
+  position: relative;
+  overflow: visible;
+}
+.dashboard-welcome::before {
+  top: -88px;
+  right: 3%;
+  width: 73%;
+  height: 150px;
+  border: 0;
+  border-bottom: 2px solid rgba(0,157,255,.92);
+  border-radius: 0 0 58% 42%;
+  transform: rotate(5deg);
+  box-shadow:
+    0 5px 8px -5px rgba(0,170,255,.95),
+    0 11px 22px -13px rgba(0,123,255,.95),
+    0 19px 35px -24px rgba(38,77,255,.9);
+  background:
+    linear-gradient(168deg,transparent 58%,rgba(0,137,255,.16) 64%,transparent 71%),
+    linear-gradient(174deg,transparent 65%,rgba(39,93,255,.12) 70%,transparent 76%);
+}
+.dashboard-welcome::after {
+  top: -75px;
+  right: 8%;
+  width: 88px;
+  height: 88px;
+  background-image: url("/playstation-mark.png");
+  background-position:center;
+  background-repeat:no-repeat;
+  background-size:contain;
+  filter:
+    drop-shadow(0 0 7px rgba(0,166,255,.98))
+    drop-shadow(0 0 18px rgba(0,105,255,.86))
+    drop-shadow(0 0 34px rgba(54,63,255,.48));
+}
+.dashboard-reference::before {
+  height: 240px;
+  background:
+    radial-gradient(ellipse at 68% 0%,rgba(0,143,255,.32),transparent 48%),
+    linear-gradient(166deg,transparent 0 48%,rgba(0,124,255,.12) 49%,transparent 50%),
+    linear-gradient(171deg,transparent 0 55%,rgba(0,92,255,.09) 56%,transparent 57%);
+}
+.dashboard-reference::after {
+  left: -20px;
+  bottom: -16px;
+  width: 335px;
+  height: 300px;
+  opacity: .9;
+  border-top: 2px solid rgba(0,151,255,.58);
+  border-right: 1px solid rgba(0,118,255,.18);
+  border-top-right-radius: 100%;
+  background:
+    radial-gradient(ellipse at 0% 100%,rgba(0,124,255,.42),transparent 61%),
+    linear-gradient(18deg,transparent 0 42%,rgba(0,153,255,.2) 43%,rgba(0,102,255,.06) 46%,transparent 49%);
+  box-shadow:
+    0 -7px 22px -17px rgba(0,149,255,.95),
+    inset 0 2px 0 rgba(0,146,255,.35);
+}
+.sidebar:after {
+  left: 25px;
+  bottom: 52px;
+  font-family: "Segoe UI Symbol","Arial",sans-serif;
+  font-size: 30px;
+  letter-spacing: 8px;
+  color: #43b9ff;
+  text-shadow:
+    0 0 7px rgba(0,153,255,.95),
+    0 0 17px rgba(0,112,255,.85),
+    0 0 30px rgba(94,57,255,.45);
+}
+.reference-panel {
+  backdrop-filter: blur(8px);
+}
+.reference-controller,
+.reference-profile,
+.reference-quick,
+.reference-games,
+.reference-bottom-grid .reference-panel {
+  box-shadow:
+    0 13px 34px rgba(0,0,0,.26),
+    0 0 0 1px rgba(52,130,220,.035),
+    inset 0 1px rgba(255,255,255,.05);
+}
+.reference-profile {
+  border-color: rgba(112,91,224,.42);
+  box-shadow:
+    0 13px 34px rgba(0,0,0,.27),
+    0 0 25px rgba(90,57,224,.1),
+    inset 0 1px rgba(255,255,255,.055);
+}
+@media (max-width:760px) {
+  .dashboard-welcome::before { right:-12%; width:86%; opacity:.7; }
+  .dashboard-welcome::after { right:1%; width:62px; height:62px; top:-68px; }
+  .dashboard-reference::after { width:210px; height:210px; }
+}
