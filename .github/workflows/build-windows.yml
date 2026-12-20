@@ -53,16 +53,19 @@ jobs:
       - name: Build frontend for selected channel
         run: npm run build
         env:
-          VITE_FIVEM_ENABLED: ${{ github.ref_name == 'dev' && 'true' || 'false' }}
+          VITE_FIVEM_ENABLED: ${{ (github.ref_name == 'dev' || github.base_ref == 'dev') && 'true' || 'false' }}
 
       - name: Run Rust tests for both feature sets
         run: |
           cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features
           cargo test --locked --manifest-path src-tauri/Cargo.toml --features fivem-xinput
 
-      - name: Build stable Windows NSIS installer
+      # PR validation has no access to signing secrets. Build the installer with
+      # the base config (updater artifacts disabled); the release workflow performs
+      # the signed updater build after merge using the protected repository secrets.
+      - name: Build stable Windows NSIS installer (unsigned validation build)
         if: github.ref_name == 'main' || github.base_ref == 'main'
-        run: npm run tauri build -- --config src-tauri/tauri.release.conf.json --bundles nsis
+        run: npm run tauri build -- --config src-tauri/tauri.conf.json --bundles nsis
 
       - name: Build development FiveM test installer
         if: github.ref_name == 'dev' || github.base_ref == 'dev'

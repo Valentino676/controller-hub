@@ -60,9 +60,9 @@ const FIVEM_ENABLED = import.meta.env.VITE_FIVEM_ENABLED === "true";
 const nav = [
   { id: "overview", label: "Übersicht", Icon: Home },
   { id: "profiles", label: "Profile", Icon: SlidersHorizontal },
-  { id: "controller", label: "Controller", Icon: Gamepad2 },
   { id: "games", label: "Spiele", Icon: Gamepad2 },
-  { id: "latency", label: "Latency Lab", Icon: Gauge },
+  { id: "controller", label: "Controller", Icon: Gamepad2 },
+  ...(FIVEM_ENABLED ? [{ id: "latency", label: "Latency Lab", Icon: Activity }] : []),
   { id: "updates", label: "Updates", Icon: Download },
   { id: "settings", label: "Einstellungen", Icon: Settings },
 ];
@@ -498,7 +498,7 @@ export default function App() {
             if (event.button === 0) runWindowAction(() => appWindow.startDragging());
           }}
           onDoubleClick={() => runWindowAction(() => appWindow.toggleMaximize())}
-        ><div className="window-app-brand" data-tauri-drag-region="true"><img src="/controller-hub-icon.png" alt="" /><span>Controller Hub</span></div></div>
+        ><div className="window-app-brand" data-tauri-drag-region="true"><PlaystationMark/><span className="window-brand-copy"><strong>Controller Hub</strong><small>DualSense für PC</small></span><span className="window-version-pill">v{status?.appVersion ?? "0.3.1-dev.1"}</span></div></div>
         <div className="window-controls">
           <button
             type="button"
@@ -556,40 +556,76 @@ export default function App() {
         <div className="sidebar-footer">
           <span className={"sidebar-connection-dot " + (connected ? "online" : "")} />
           <span>{connected ? "Controller verbunden" : "Controller getrennt"}</span>
-          <small>VERSION {status?.appVersion ?? "0.1.2"}</small>
+          <small>VERSION {status?.appVersion ?? "0.3.1-dev.1"}</small>
         </div>
       </aside>
 
       <section className="main-area">
         {active === "overview" ? (
-          <div className="dashboard-page">
-            <header className="dashboard-heading">
-              <div><div className="console-eyebrow">CONTROLLER HUB / CONTROL CENTER</div><h1>Dein Setup. Deine Kontrolle.</h1><p>Alle wichtigen Informationen zu deinem Controller auf einen Blick.</p></div>
-              <div className={"dashboard-connection-pill " + (connected ? "online" : "")}><i />{connected ? "Controller verbunden" : "Controller nicht verbunden"}</div>
+          <div className="dashboard-page dashboard-reference">
+            <header className="dashboard-welcome">
+              <div><h1>Willkommen zurück</h1><p>Dein Controller. Deine Spiele. Volle Kontrolle.</p></div>
             </header>
-            <section className="dashboard-top-grid">
-              <article className="dashboard-device-panel">
-                <div className="dashboard-panel-topline"><div><span className="dashboard-kicker">DEIN CONTROLLER</span><h2>{device?.model ?? "DualSense Wireless Controller"}</h2></div><span className={"dashboard-live-tag " + (connected ? "online" : "")}><i />{connected ? "LIVE" : "OFFLINE"}</span></div>
-                <div className="dashboard-controller-stage"><div className="dashboard-controller-glow" /><img className="dashboard-controller-image" src="/dualsense-controller.webp" alt="DualSense Wireless Controller" /></div>
-                <div className="dashboard-device-footer">
-                  <div><span>VERBINDUNG</span><strong>{connected ? (device?.transport ?? "USB") : "Getrennt"}</strong></div>
-                  <div><span>AKKUSTAND</span><strong>{input?.batteryPercent != null ? input.batteryPercent + " %" : "Nicht verfügbar"}</strong></div>
-                  <button onClick={() => setActive("controller")}>Controller öffnen <ChevronRight size={16} /></button>
+            <div className="reference-top-grid">
+              <section className="reference-panel reference-controller">
+                <div className="reference-controller-visual"><img src="/dualsense-controller.webp" alt="DualSense Wireless Controller" /></div>
+                <div className="reference-controller-info">
+                  <h2>{device?.model ?? "DualSense™ Wireless Controller"}</h2>
+                  <span className={"reference-usb-pill " + (connected ? "online" : "")}><Usb size={16}/>{connected ? "Verbunden (USB)" : "Nicht verbunden"}</span>
+                  <div className="reference-status-line"><Battery size={18}/><span>Akku</span><strong>{input?.batteryPercent != null ? input.batteryPercent + " %" : "—"}</strong></div>
+                  <div className="reference-battery-track"><i style={{width:(input?.batteryPercent ?? 0)+"%"}} /></div>
+                  <div className="reference-status-line"><Activity size={18}/><span>Rumble (Vibration)</span><strong>Hardwaretest</strong></div>
+                  <div className="reference-status-line"><Gamepad2 size={18}/><span>Adaptive Trigger</span><strong>Hardwaretest</strong></div>
+                  <div className="reference-status-line"><Zap size={18}/><span>LED / Licht</span><strong>Controller</strong></div>
                 </div>
-              </article>
-              <div className="dashboard-metrics-column">
-                <article className="dashboard-metric-card"><div className="dashboard-metric-icon"><Usb size={20} /></div><div className="dashboard-metric-copy"><span>VERBINDUNG</span><strong>{connected ? "USB verbunden" : "Nicht verbunden"}</strong><small>{connected ? "Direkte Controller-Verbindung" : "Verbinde deinen DualSense per USB"}</small></div><i className={"dashboard-metric-state " + (connected ? "online" : "")} /></article>
-                <article className="dashboard-metric-card"><div className="dashboard-metric-icon"><Battery size={20} /></div><div className="dashboard-metric-copy"><span>AKKUSTAND</span><strong>{input?.batteryPercent != null ? input.batteryPercent + " %" : "—"}</strong><small>{input?.charging ? "Wird geladen" : "Akkustatus des Controllers"}</small></div></article>
-                <article className="dashboard-metric-card"><div className="dashboard-metric-icon"><Activity size={20} /></div><div className="dashboard-metric-copy"><span>USB-REPORT-INTERVALL</span><strong>{hidLatency?.averageIntervalUs != null ? (hidLatency.averageIntervalUs / 1000).toFixed(2) + " ms" : "—"}</strong><small>Abstand eingehender USB-Reports</small></div></article>
-                <article className="dashboard-metric-card"><div className="dashboard-metric-icon"><ShieldCheck size={20} /></div><div className="dashboard-metric-copy"><span>CONTROLLER-MODUS</span><strong>PlayStation nativ</strong><small>Keine Emulation im nativen Modus</small></div></article>
-              </div>
-            </section>
-            <section className="dashboard-quick-grid">
-              <button className="dashboard-quick-card" onClick={() => setActive("profiles")}><div className="dashboard-quick-icon"><SlidersHorizontal size={21} /></div><div><span>PERSONALISIEREN</span><strong>Deine Profile</strong><small>{profiles.length ? profiles.length + " gespeicherte Profile" : "Steuerung für deine Spiele anpassen"}</small></div><ChevronRight size={18} /></button>
-              <button className="dashboard-quick-card" onClick={() => setActive("games")}><div className="dashboard-quick-icon"><Gamepad2 size={21} /></div><div><span>KOMPATIBILITÄT</span><strong>Spiele & Integrationen</strong><small>Spielbezogene Modi und Unterstützung</small></div><ChevronRight size={18} /></button>
-              <button className="dashboard-quick-card" onClick={() => setActive("updates")}><div className="dashboard-quick-icon"><Download size={21} /></div><div><span>SYSTEM</span><strong>Updates & Treiber</strong><small>Version, Updates und Treiberverwaltung</small></div><ChevronRight size={18} /></button>
-              <button className="dashboard-quick-card" onClick={() => setActive("latency")}><div className="dashboard-quick-icon"><Gauge size={21} /></div><div><span>PERFORMANCE</span><strong>Latency Lab</strong><small>Eingabeintervalle und Messwerte prüfen</small></div><ChevronRight size={18} /></button>
-            </section>
+              </section>
+              <section className="reference-panel reference-profile">
+                <div className="reference-panel-heading"><Layers3 size={25}/><h2>Aktives Profil</h2></div>
+                <button className="reference-profile-current" onClick={()=>setActive("profiles")}><Gamepad2 size={28}/><strong>{activeGameProfile?.displayName ?? "Standard (Allgemein)"}</strong><ChevronRight size={22}/></button>
+                <div className="reference-profile-actions"><button onClick={()=>setActive("profiles")}><RefreshCw size={17}/>Profil wechseln</button><button onClick={()=>setActive("profiles")}><SlidersHorizontal size={17}/>Bearbeiten</button><button onClick={()=>setActive("profiles")}><span className="reference-plus">+</span>Neu</button></div>
+              </section>
+            </div>
+            <div className="reference-middle-grid">
+              <section className="reference-panel reference-quick">
+                <div className="reference-panel-heading"><Zap size={25}/><h2>Schnellaktionen</h2></div>
+                <div className="reference-action-grid">
+                  <button onClick={()=>setActive("games")}><Gamepad2 size={28}/><span>Spiele<br/>verwalten</span></button>
+                  <button onClick={()=>setActive("profiles")}><SlidersHorizontal size={28}/><span>Profil-<br/>Einstellungen</span></button>
+                  <button onClick={()=>setActive("updates")}><Layers3 size={28}/><span>Treiber<br/>verwalten</span></button>
+                  <button onClick={()=>void checkForUpdates()}><Download size={28}/><span>Updates<br/>prüfen</span></button>
+                </div>
+              </section>
+              <section className="reference-panel reference-games">
+                <button className="reference-games-heading" onClick={()=>setActive("games")}><Gamepad2 size={28}/><span><strong>Spiele</strong><small>Verwalte deine Spiele und Profile</small></span><ChevronRight size={22}/></button>
+                <div className="reference-game-grid">
+                  {FIVEM_ENABLED ? <button onClick={()=>setActive("games")}><strong className="reference-game-mark fivem">F</strong><span>FiveM<small>(GTA RP)</small></span></button> : <button onClick={()=>setActive("games")}><Gamepad2 size={30}/><span>Spiele<small>Integrationen</small></span></button>}
+                  <button onClick={()=>setActive("games")}><strong className="reference-game-mark gtav">V</strong><span>GTA V<small>Profil öffnen</small></span></button>
+                  <button onClick={()=>setActive("games")}><Gamepad2 size={30}/><span>Weitere Spiele<small>(global)</small></span></button>
+                  <button onClick={()=>setActive("games")}><span className="reference-plus">+</span><span>Spiel<small>hinzufügen</small></span></button>
+                </div>
+              </section>
+            </div>
+            <div className="reference-bottom-grid">
+              <button className="reference-panel reference-latency" onClick={()=>setActive("latency")}>
+                <div className="reference-panel-heading"><Gauge size={25}/><h2>Latenz / Performance</h2></div>
+                <div className="reference-latency-visual">
+                  <strong className="reference-latency-value">{hidLatency?.averageIntervalUs != null ? "Ø "+(hidLatency.averageIntervalUs/1000).toFixed(1)+" ms" : "Ø —"}</strong>
+                  <svg className="reference-latency-chart" viewBox="0 0 190 44" role="img" aria-label="Dekorative Verlaufsgrafik"><defs><linearGradient id="latencyFill" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stopColor="#00e78c" stopOpacity=".32"/><stop offset="1" stopColor="#00e78c" stopOpacity="0"/></linearGradient></defs><path d="M2 34 C14 31 16 15 29 21 S48 35 61 19 S81 26 94 17 S113 23 126 12 S145 21 158 10 S177 14 188 5 L188 44 L2 44Z" fill="url(#latencyFill)"/><path d="M2 34 C14 31 16 15 29 21 S48 35 61 19 S81 26 94 17 S113 23 126 12 S145 21 158 10 S177 14 188 5" fill="none" stroke="#00e78c" strokeWidth="2.5" strokeLinecap="round"/></svg>
+                </div>
+                <div className="reference-latency-footer"><span>P95: {hidLatency?.p95IntervalUs != null ? (hidLatency.p95IntervalUs/1000).toFixed(1)+" ms" : "—"} <i>•</i> Jitter: {hidLatency?.jitterUs != null ? (hidLatency.jitterUs/1000).toFixed(1)+" ms" : "—"}</span><strong><i/> USB-Intervall</strong></div>
+              </button>
+              <section className="reference-panel reference-driver">
+                <div className="reference-panel-heading"><Layers3 size={25}/><h2>Treiber <small>(HIDMaestro)</small></h2></div>
+                <p className="reference-driver-status"><i/> {driverMessage || "Treiberstatus unter Updates prüfen."}</p>
+                <button onClick={()=>setActive("updates")}><RefreshCw size={16}/>Treiber verwalten</button>
+              </section>
+              <section className="reference-panel reference-updates">
+                <div className="reference-panel-heading"><Download size={25}/><h2>Updates</h2></div>
+                <p>{updateMessage || "Du nutzt die neueste Dev-Version."}</p>
+                <span className="reference-version-pill"><i/> {status?.appVersion ?? "Dev-Version"}</span>
+                <button onClick={()=>void checkForUpdates()} disabled={updateState==="checking"||updateState==="installing"}><RefreshCw size={16}/>Auf Updates prüfen</button>
+              </section>
+            </div>
           </div>
         ) : active === "controller" ? (
           <div className="console-page controller-page">
@@ -681,7 +717,7 @@ export default function App() {
             </section>
 
           </div>
-        ) : active === "latency" ? (
+        ) : active === "latency" && FIVEM_ENABLED ? (
           <div className="console-page latency-page">
             <div className="console-page-heading"><div className="console-eyebrow">CONTROLLER HUB / PERFORMANCE</div><h1>Latency Lab</h1><p>Echtzeitmessung, Auswertung und Vergleich deiner DualSense-Eingaben.</p></div>
             <section className="latency-status-card">
