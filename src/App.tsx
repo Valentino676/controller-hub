@@ -62,6 +62,7 @@ const nav = [
   { id: "profiles", label: "Profile", Icon: SlidersHorizontal },
   { id: "games", label: "Spiele", Icon: Gamepad2 },
   { id: "controller", label: "Controller", Icon: Gamepad2 },
+  ...(FIVEM_ENABLED ? [{ id: "latency", label: "Latency Lab", Icon: Activity }] : []),
   { id: "updates", label: "Updates", Icon: Download },
   { id: "settings", label: "Einstellungen", Icon: Settings },
 ];
@@ -716,7 +717,7 @@ export default function App() {
             </section>
 
           </div>
-        ) : active === "latency" ? (
+        ) : active === "latency" && FIVEM_ENABLED ? (
           <div className="console-page latency-page">
             <div className="console-page-heading"><div className="console-eyebrow">CONTROLLER HUB / PERFORMANCE</div><h1>Latency Lab</h1><p>Echtzeitmessung, Auswertung und Vergleich deiner DualSense-Eingaben.</p></div>
             <section className="latency-status-card">
