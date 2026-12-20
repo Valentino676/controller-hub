@@ -33,6 +33,15 @@ jobs:
         env:
           RELEASE_TAG: ${{ github.ref_name }}
 
+      - name: Load public release notes
+        shell: pwsh
+        run: |
+          $notes = Get-Content RELEASE_NOTES.md -Raw
+          "body<<RELEASE_NOTES_EOF" >> $env:GITHUB_OUTPUT
+          $notes >> $env:GITHUB_OUTPUT
+          "RELEASE_NOTES_EOF" >> $env:GITHUB_OUTPUT
+        id: release_notes
+
       - name: Install locked frontend dependencies
         run: npm ci
 
@@ -85,8 +94,8 @@ jobs:
         with:
           tagName: ${{ github.ref_name }}
           releaseName: "Controller Hub ${{ github.ref_name }}"
-          releaseBody: "Controller Hub Windows update. Review the release notes and assets before publishing."
-          releaseDraft: true
+          releaseBody: ${{ steps.release_notes.outputs.body }}
+          releaseDraft: false
           prerelease: false
           uploadUpdaterJson: true
           updaterJsonPreferNsis: true
