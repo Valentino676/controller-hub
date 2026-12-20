@@ -53,7 +53,7 @@ jobs:
       - name: Build frontend for selected channel
         run: npm run build
         env:
-          VITE_FIVEM_ENABLED: ${{ github.ref_name == 'dev' && 'true' || 'false' }}
+          VITE_FIVEM_ENABLED: ${{ (github.ref_name == 'dev' || github.base_ref == 'dev') && 'true' || 'false' }}
 
       - name: Run Rust tests for both feature sets
         run: |
