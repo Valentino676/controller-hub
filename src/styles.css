@@ -1022,7 +1022,7 @@ body { background: var(--hub-bg); }
 
 
 /* Premium dashboard refresh */
-.window-titlebar { position: relative; }
+.window-titlebar { position: absolute; }
 .window-app-brand { position:absolute; left:22px; top:50%; transform:translateY(-50%); display:flex; align-items:center; gap:10px; height:30px; color:#dce8f8; font-size:12px; font-weight:650; letter-spacing:.02em; pointer-events:none; }
 .window-app-brand img { width:22px; height:22px; border-radius:6px; box-shadow:0 0 16px rgba(48,137,255,.2); }
 .dashboard-page { width:min(1440px,100%); min-height:100%; margin:0 auto; padding:54px clamp(28px,4.2vw,68px) 42px; display:flex; flex-direction:column; gap:26px; color:#edf4ff; }
