@@ -59,10 +59,10 @@ const FIVEM_ENABLED = import.meta.env.VITE_FIVEM_ENABLED === "true";
 
 const nav = [
   { id: "overview", label: "Übersicht", Icon: Home },
-  { id: "controller", label: "Controller", Icon: Gamepad2 },
-  { id: "latency", label: "Latency Lab", Icon: Gauge },
-  { id: "games", label: "Spiele", Icon: Gamepad2 },
   { id: "profiles", label: "Profile", Icon: SlidersHorizontal },
+  { id: "controller", label: "Controller", Icon: Gamepad2 },
+  { id: "games", label: "Spiele", Icon: Gamepad2 },
+  { id: "latency", label: "Latency Lab", Icon: Gauge },
   { id: "updates", label: "Updates", Icon: Download },
   { id: "settings", label: "Einstellungen", Icon: Settings },
 ];
