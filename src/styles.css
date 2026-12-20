@@ -1359,3 +1359,26 @@ body { background: var(--hub-bg); }
   .dashboard-welcome::after { right:1%; width:62px; height:62px; top:-68px; }
   .dashboard-reference::after { width:210px; height:210px; }
 }
+
+
+/* Screenshot alignment: dashboard metrics and status treatments */
+.reference-top-grid { grid-template-columns:minmax(0,1.3fr) minmax(370px,.78fr); }
+.reference-latency-visual { display:flex; align-items:center; justify-content:space-between; gap:10px; margin:2px 4px 7px 0; }
+.reference-latency-value { margin:0 0 0 28px; white-space:nowrap; }
+.reference-latency-chart { display:block; width: min(44%,190px); height:44px; overflow:visible; }
+.reference-latency-footer { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-left:28px; color:#c2d1e4; font-size:11px; white-space:nowrap; }
+.reference-latency-footer span i { margin:0 5px; color:#8498b5; font-style:normal; }
+.reference-latency-footer strong { display:inline-flex; align-items:center; gap:7px; padding:6px 10px; border-radius:99px; color:#00e78c; background:rgba(0,190,115,.13); font-size:11px; font-weight:600; }
+.reference-latency-footer strong i,.reference-driver-status i,.reference-version-pill i { display:inline-block; width:10px; height:10px; border:2px solid currentColor; border-radius:50%; box-shadow:0 0 8px rgba(0,231,140,.22); }
+.reference-driver .reference-panel-heading h2 small { color:#c2d1e4; font-size:13px; font-weight:450; }
+.reference-driver-status { display:flex; align-items:center; gap:9px; color:#00e78c !important; font-size:13px !important; }
+.reference-driver-status i { width:20px; height:20px; flex:0 0 20px; }
+.reference-driver button { min-width:190px; margin:12px auto 0; }
+.reference-updates p { min-height:20px; margin-bottom:6px; }
+.reference-version-pill { display:inline-flex; align-items:center; gap:8px; margin:0 0 8px 37px; padding:6px 10px; border-radius:99px; color:#e4edfa; background:rgba(36,55,83,.78); font-size:11px; }
+.reference-version-pill i { color:#00e78c; }
+.reference-updates button { min-width:220px; margin:0 auto; }
+@media(max-width:1180px) {
+  .reference-top-grid { grid-template-columns:1fr; }
+  .reference-latency-footer { white-space:normal; }
+}
