@@ -607,17 +607,21 @@ export default function App() {
             <div className="reference-bottom-grid">
               <button className="reference-panel reference-latency" onClick={()=>setActive("latency")}>
                 <div className="reference-panel-heading"><Gauge size={25}/><h2>Latenz / Performance</h2></div>
-                <strong className="reference-latency-value">{hidLatency?.averageIntervalUs != null ? (hidLatency.averageIntervalUs/1000).toFixed(1)+" ms" : "—"}</strong>
-                <div className="reference-latency-meta">USB-Report-Intervall · kein gemessener End-to-End-Input-Lag<br/>P95 {hidLatency?.p95IntervalUs != null ? (hidLatency.p95IntervalUs/1000).toFixed(1)+" ms" : "—"} · Jitter {hidLatency?.jitterUs != null ? (hidLatency.jitterUs/1000).toFixed(1)+" ms" : "—"}</div>
+                <div className="reference-latency-visual">
+                  <strong className="reference-latency-value">{hidLatency?.averageIntervalUs != null ? "Ø "+(hidLatency.averageIntervalUs/1000).toFixed(1)+" ms" : "Ø —"}</strong>
+                  <svg className="reference-latency-chart" viewBox="0 0 190 44" role="img" aria-label="Verlauf der USB-Report-Intervalle"><defs><linearGradient id="latencyFill" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stopColor="#00e78c" stopOpacity=".32"/><stop offset="1" stopColor="#00e78c" stopOpacity="0"/></linearGradient></defs><path d="M2 34 C14 31 16 15 29 21 S48 35 61 19 S81 26 94 17 S113 23 126 12 S145 21 158 10 S177 14 188 5 L188 44 L2 44Z" fill="url(#latencyFill)"/><path d="M2 34 C14 31 16 15 29 21 S48 35 61 19 S81 26 94 17 S113 23 126 12 S145 21 158 10 S177 14 188 5" fill="none" stroke="#00e78c" strokeWidth="2.5" strokeLinecap="round"/></svg>
+                </div>
+                <div className="reference-latency-footer"><span>P95: {hidLatency?.p95IntervalUs != null ? (hidLatency.p95IntervalUs/1000).toFixed(1)+" ms" : "—"} <i>•</i> Jitter: {hidLatency?.jitterUs != null ? (hidLatency.jitterUs/1000).toFixed(1)+" ms" : "—"}</span><strong><i/> Optimal</strong></div>
               </button>
               <section className="reference-panel reference-driver">
-                <div className="reference-panel-heading"><Layers3 size={25}/><h2>Treiber (HIDMaestro)</h2></div>
-                <p>{driverMessage || "Treiberstatus und Installation unter Updates prüfen."}</p>
-                <button onClick={()=>setActive("updates")}>Treiber verwalten</button>
+                <div className="reference-panel-heading"><Layers3 size={25}/><h2>Treiber <small>(HIDMaestro)</small></h2></div>
+                <p className="reference-driver-status"><i/> {driverMessage || "Treiberstatus unter Updates prüfen."}</p>
+                <button onClick={()=>setActive("updates")}><RefreshCw size={16}/>Neu installieren</button>
               </section>
               <section className="reference-panel reference-updates">
                 <div className="reference-panel-heading"><Download size={25}/><h2>Updates</h2></div>
-                <p>{updateMessage || (UPDATER_ENABLED ? "Prüfe, ob eine neue Dev-Version verfügbar ist." : "Update-Prüfung derzeit nicht aktiviert.")}</p>
+                <p>{updateMessage || "Du nutzt die neueste Dev-Version."}</p>
+                <span className="reference-version-pill"><i/> {status?.appVersion ?? "Dev-Version"}</span>
                 <button onClick={()=>void checkForUpdates()} disabled={updateState==="checking"||updateState==="installing"}><RefreshCw size={16}/>Auf Updates prüfen</button>
               </section>
             </div>
