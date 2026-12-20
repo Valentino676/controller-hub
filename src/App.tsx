@@ -562,21 +562,88 @@ export default function App() {
 
       <section className="main-area">
         {active === "overview" ? (
-          <div className="overview-stage">
-            <div className="hero-light-line" aria-hidden="true" />
-            <div className="hero-controller-wrap"><img className="dualsense-hero" src="/dualsense-controller.webp" alt="DualSense Wireless Controller" /></div>
-            <div className="hero-controller-title"><strong>{device?.model ?? "DualSense"}™</strong> Wireless Controller</div>
-            <div className="hero-status-row">
-              <div className="hero-status-item"><i className={"hero-status-dot " + (connected ? "online" : "")} /><span>{connected ? "Verbunden (" + (device?.transport ?? "USB") + ")" : "Nicht verbunden"}</span></div>
-              <span className="hero-status-divider" />
-              <div className="hero-status-item"><Battery size={35} strokeWidth={1.8} /><span>{input?.batteryPercent != null ? input.batteryPercent + " %" : "— %"}</span></div>
+          <div className="dashboard-page">
+            <header className="dashboard-header">
+              <div>
+                <div className="console-eyebrow">CONTROLLER HUB / CONTROL CENTER</div>
+                <h1>Dein Setup.</h1>
+                <p>Alles rund um deinen Controller – übersichtlich an einem Ort.</p>
+              </div>
+              <div className={"dashboard-connection-pill " + (connected ? "is-connected" : "")}>
+                <i /><span>{connected ? "Controller verbunden" : "Controller nicht verbunden"}</span>
+                <small>{connected ? (device?.transport ?? "USB") : "Warte auf Verbindung"}</small>
+              </div>
+            </header>
+
+            <section className="dashboard-hero">
+              <div className="dashboard-hero-copy">
+                <span className="dashboard-kicker"><span className="dashboard-kicker-dot" /> DEIN CONTROLLER</span>
+                <h2>{device?.model ?? "DualSense"}<br /><em>Wireless Controller</em></h2>
+                <p>{connected ? "Dein Controller ist bereit. Verwalte Eingaben, Profile und Spielkompatibilität direkt im Hub." : "Verbinde deinen DualSense per USB, um alle Funktionen und Live-Daten zu nutzen."}</p>
+                <div className="dashboard-hero-actions">
+                  <button className="dashboard-primary-action" onClick={() => setActive("controller")}>Controller öffnen <ChevronRight size={17} /></button>
+                  <span className="dashboard-transport"><Usb size={15} /> USB · {connected ? "Aktiv" : "Nicht verbunden"}</span>
+                </div>
+              </div>
+              <div className="dashboard-hero-art">
+                <div className="dashboard-art-orbit dashboard-art-orbit-one" />
+                <div className="dashboard-art-orbit dashboard-art-orbit-two" />
+                <img src="/dualsense-controller.webp" alt="DualSense Wireless Controller" />
+                <span className="dashboard-art-glow" />
+              </div>
+              <div className="dashboard-hero-footer">
+                <span><i className={connected ? "online" : ""} /> {connected ? "Verbindung stabil" : "Keine aktive Verbindung"}</span>
+                <span><Battery size={16} /> {input?.batteryPercent != null ? input.batteryPercent + " %" : "Akku —"}</span>
+                <span><ShieldCheck size={16} /> PlayStation-Modus · Nativ</span>
+              </div>
+            </section>
+
+            <div className="dashboard-section-heading">
+              <div><span className="console-eyebrow">DEIN SYSTEM</span><h2>Übersicht</h2></div>
+              <span className="dashboard-live-label"><i /> LIVE-STATUS</span>
             </div>
-            <button className="native-mode-card" onClick={() => setActive("controller")}>
-              <div className="native-mode-mark"><PlaystationMark /></div>
-              <div className="native-mode-copy"><strong>PlayStation-Modus (Nativ)</strong><span>Volle Unterstützung – keine Emulation aktiv</span></div>
-              <ChevronRight className="native-mode-arrow" size={32} strokeWidth={1.5} />
-            </button>
-            <div className="page-indicators" aria-label="Seite 1 von 3"><span className="current" /><span /><span /></div>
+            <section className="dashboard-stat-grid">
+              <button className="dashboard-stat-card" onClick={() => setActive("controller")}>
+                <span className="dashboard-stat-icon"><Gamepad2 size={20} /></span>
+                <span className="dashboard-stat-label">CONTROLLER</span>
+                <strong>{connected ? "Verbunden" : "Getrennt"}</strong>
+                <small>{device?.transport ?? "USB-Verbindung"} <ChevronRight size={14} /></small>
+              </button>
+              <button className="dashboard-stat-card" onClick={() => setActive("controller")}>
+                <span className="dashboard-stat-icon"><Battery size={20} /></span>
+                <span className="dashboard-stat-label">AKKUSTAND</span>
+                <strong>{input?.batteryPercent != null ? input.batteryPercent + " %" : "—"}</strong>
+                <small>{input?.charging ? "Wird geladen" : "Controller-Akku"} <ChevronRight size={14} /></small>
+              </button>
+              <button className="dashboard-stat-card" onClick={() => setActive("profiles")}>
+                <span className="dashboard-stat-icon"><SlidersHorizontal size={20} /></span>
+                <span className="dashboard-stat-label">AKTIVES PROFIL</span>
+                <strong>{activeGameProfile?.displayName ?? "Standard"}</strong>
+                <small>{profiles.length} gespeicherte Profile <ChevronRight size={14} /></small>
+              </button>
+            </section>
+
+            <div className="dashboard-section-heading dashboard-quick-heading">
+              <div><span className="console-eyebrow">SCHNELLZUGRIFF</span><h2>Was möchtest du tun?</h2></div>
+            </div>
+            <section className="dashboard-shortcut-grid">
+              <button className="dashboard-shortcut-card" onClick={() => setActive("profiles")}>
+                <span className="dashboard-shortcut-icon"><SlidersHorizontal size={21} /></span>
+                <span><strong>Profile verwalten</strong><small>Steuerung für deine Spiele anpassen</small></span><ChevronRight size={18} />
+              </button>
+              <button className="dashboard-shortcut-card" onClick={() => setActive("games")}>
+                <span className="dashboard-shortcut-icon"><Gamepad2 size={21} /></span>
+                <span><strong>Spiele & Kompatibilität</strong><small>Spielprofile und Modi entdecken</small></span><ChevronRight size={18} />
+              </button>
+              <button className="dashboard-shortcut-card" onClick={() => setActive("latency")}>
+                <span className="dashboard-shortcut-icon"><Gauge size={21} /></span>
+                <span><strong>Latency Lab</strong><small>Eingabeverhalten und USB-Daten prüfen</small></span><ChevronRight size={18} />
+              </button>
+              <button className="dashboard-shortcut-card" onClick={() => setActive("updates")}>
+                <span className="dashboard-shortcut-icon"><Download size={21} /></span>
+                <span><strong>Updates & Treiber</strong><small>Version und Komponenten verwalten</small></span><ChevronRight size={18} />
+              </button>
+            </section>
           </div>
         ) : active === "controller" ? (
           <div className="console-page controller-page">
