@@ -497,7 +497,7 @@ export default function App() {
             if (event.button === 0) runWindowAction(() => appWindow.startDragging());
           }}
           onDoubleClick={() => runWindowAction(() => appWindow.toggleMaximize())}
-        ><div className="window-app-brand" data-tauri-drag-region="true"><PlaystationMark/><span className="window-brand-copy"><strong>Controller Hub</strong><small>DualSense für PC</small></span><span className="window-version-pill">v0.3.1-dev.1</span></div></div>
+        ><div className="window-app-brand" data-tauri-drag-region="true"><PlaystationMark/><span className="window-brand-copy"><strong>Controller Hub</strong><small>DualSense für PC</small></span><span className="window-version-pill">v{status?.appVersion ?? "0.3.1-dev.1"}</span></div></div>
         <div className="window-controls">
           <button
             type="button"
@@ -555,7 +555,7 @@ export default function App() {
         <div className="sidebar-footer">
           <span className={"sidebar-connection-dot " + (connected ? "online" : "")} />
           <span>{connected ? "Controller verbunden" : "Controller getrennt"}</span>
-          <small>VERSION {status?.appVersion ?? "0.1.2"}</small>
+          <small>VERSION {status?.appVersion ?? "0.3.1-dev.1"}</small>
         </div>
       </aside>
 
