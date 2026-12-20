@@ -1382,3 +1382,87 @@ body { background: var(--hub-bg); }
   .reference-top-grid { grid-template-columns:1fr; }
   .reference-latency-footer { white-space:normal; }
 }
+
+
+/* Responsive polish: keep the reference dashboard usable without clipping */
+.app-shell { min-width:760px; }
+.sidebar { min-width:0; overflow:hidden; }
+.main-area { min-width:0; min-height:100vh; overflow-x:hidden; overflow-y:auto; scrollbar-gutter:stable; }
+.dashboard-page.dashboard-reference {
+  width:100%;
+  min-width:0;
+  max-width:1600px;
+  margin-inline:auto;
+  padding-inline:clamp(18px,1.8vw,30px);
+}
+.reference-top-grid,
+.reference-middle-grid,
+.reference-bottom-grid { min-width:0; }
+.reference-panel { min-width:0; }
+.reference-controller-info,
+.reference-profile,
+.reference-quick,
+.reference-games,
+.reference-driver,
+.reference-updates { min-width:0; }
+.reference-profile-actions button { min-width:0; white-space:nowrap; }
+.reference-driver p,
+.reference-updates p { overflow-wrap:anywhere; }
+.reference-action-grid button,
+.reference-game-grid button { min-width:0; }
+.reference-action-grid button span,
+.reference-game-grid button span { overflow-wrap:anywhere; }
+.reference-panel button:focus-visible {
+  outline:2px solid #65baff;
+  outline-offset:3px;
+}
+.reference-profile-current:active,
+.reference-action-grid button:active,
+.reference-game-grid button:active,
+.reference-profile-actions button:active,
+.reference-driver button:active,
+.reference-updates button:active { transform:translateY(1px); }
+.reference-driver button:disabled,
+.reference-updates button:disabled { cursor:wait; opacity:.58; }
+
+@media (max-width:1280px) {
+  .app-shell { grid-template-columns:240px minmax(0,1fr); }
+  .window-app-brand { left:24px; }
+  .reference-top-grid { grid-template-columns:minmax(0,1.2fr) minmax(300px,.8fr); }
+  .reference-controller { grid-template-columns:minmax(0,1fr) minmax(220px,.95fr); }
+  .reference-bottom-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .reference-bottom-grid .reference-latency { grid-column:1/-1; }
+}
+@media (max-width:1040px) {
+  .reference-top-grid,
+  .reference-middle-grid,
+  .reference-bottom-grid { grid-template-columns:minmax(0,1fr); }
+  .reference-bottom-grid .reference-latency { grid-column:auto; }
+  .reference-controller,
+  .reference-profile { min-height:250px; }
+  .reference-quick,
+  .reference-games { min-height:190px; }
+}
+@media (max-width:820px) {
+  .app-shell { grid-template-columns:190px minmax(0,1fr); }
+  .window-app-brand { left:12px; transform:scale(.82); transform-origin:top left; }
+  .sidebar { padding-inline:10px; }
+  .nav-link { gap:12px; padding-inline:12px; font-size:14px; }
+  .dashboard-page.dashboard-reference { padding-inline:14px; }
+  .reference-controller { grid-template-columns:minmax(0,1fr) minmax(0,1fr); padding:15px; }
+  .reference-profile-actions { flex-wrap:wrap; }
+}
+@media (max-width:760px) {
+  .app-shell { grid-template-columns:156px minmax(0,1fr); }
+  .window-brand-copy strong { font-size:20px; }
+  .window-brand-copy small { font-size:12px; }
+  .window-version-pill { font-size:11px; }
+  .nav-link { gap:8px; padding-inline:8px; font-size:12px; }
+  .nav-link svg { width:21px; height:21px; }
+  .reference-controller { grid-template-columns:minmax(0,1fr); }
+  .reference-controller-visual { height:170px; }
+  .reference-controller-visual img { max-height:170px; }
+  .reference-action-grid,
+  .reference-game-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .reference-latency-footer { flex-wrap:wrap; }
+}
