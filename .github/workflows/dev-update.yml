@@ -31,10 +31,10 @@ on:
   workflow_dispatch:
     inputs:
       base_version:
-        description: "Development base version; patch sequence starts at 0.2.1-dev.1.0.0"
+        description: "Development base version; patch sequence starts at 0.3.1-dev.1.0.0"
         required: true
         type: string
-        default: "0.2.1"
+        default: "0.3.1"
 
 permissions:
   contents: write
@@ -126,7 +126,7 @@ jobs:
       - name: Determine next sequential development version
         shell: pwsh
         env:
-          BASE_VERSION: '0.2.1'
+          BASE_VERSION: '0.3.1'
         run: |
           git fetch --force --tags
           $prefix = "dev-version/$($env:BASE_VERSION)-dev.1.0."
@@ -140,7 +140,7 @@ jobs:
         id: version
         shell: pwsh
         env:
-          BASE_VERSION: '0.2.1'
+          BASE_VERSION: '0.3.1'
         run: |
           $version = node scripts/prepare-dev-version.mjs $env:BASE_VERSION
           if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($version)) { throw "Development version preparation failed." }
