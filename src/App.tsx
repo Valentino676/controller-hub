@@ -556,6 +556,12 @@ export default function App() {
         <div className="sidebar-footer">
           <span className={"sidebar-connection-dot " + (connected ? "online" : "")} />
           <span>{connected ? "Controller verbunden" : "Controller getrennt"}</span>
+          <div className="sidebar-playstation-marks" aria-hidden="true">
+            <span className="ps-mark ps-triangle" />
+            <span className="ps-mark ps-circle" />
+            <span className="ps-mark ps-cross"><i /><i /></span>
+            <span className="ps-mark ps-square" />
+          </div>
           <small>VERSION {status?.appVersion ?? "0.3.1-dev.1"}</small>
         </div>
       </aside>
