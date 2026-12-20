@@ -651,3 +651,371 @@ button:focus-visible { outline: 2px solid #60a5ff; outline-offset: 3px; }
 .latency-history-row small { color:#8493a8; font-size:9px; }
 @media (max-width:960px) { .latency-metric-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } }
 @media (max-width:760px) { .latency-history-row { grid-template-columns:1fr 1fr; } }
+
+
+
+/* =========================================================
+   CONTROLLER HUB — FULL VISUAL REDESIGN
+   Premium dark control-center / electric-blue accent system.
+   Presentation-only: existing runtime behavior is untouched.
+   ========================================================= */
+:root {
+  --ps-blue: #4b9cff;
+  --ps-blue-bright: #79b7ff;
+  --ps-muted: #91a0b6;
+  --ps-border: rgba(139, 165, 202, .13);
+  --ps-card: rgba(13, 22, 37, .82);
+  --hub-bg: #070b13;
+  --hub-panel: #0c1421;
+  --hub-panel-raised: #111d2e;
+  --hub-text: #f3f7ff;
+  --hub-subtle: #8190a7;
+}
+html, body, #root { min-width: 760px; background: var(--hub-bg); }
+body { background: var(--hub-bg); }
+.app-shell {
+  grid-template-columns: 252px minmax(0, 1fr);
+  min-height: 100vh;
+  background:
+    radial-gradient(ellipse at 82% 4%, rgba(35, 107, 197, .11), transparent 34%),
+    #070b13;
+}
+.window-titlebar { height: 38px; }
+.window-controls { right: 12px; height: 38px; }
+.window-controls button { width: 48px; height: 38px; color: #aab8ca; }
+.sidebar {
+  min-height: 100vh;
+  padding: 28px 17px 18px;
+  border-right: 1px solid rgba(139,165,202,.12);
+  background: linear-gradient(180deg, #0b1320 0%, #09111d 52%, #080e18 100%);
+}
+.brand {
+  min-height: 56px;
+  gap: 12px;
+  padding: 0 10px;
+  margin: 20px 0 42px;
+}
+.brand-mark {
+  flex: 0 0 42px;
+  width: 42px;
+  height: 42px;
+  border: 1px solid rgba(91,160,255,.28);
+  border-radius: 13px;
+  background: linear-gradient(145deg, rgba(42,112,197,.32), rgba(13,31,54,.9));
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.08), 0 8px 22px rgba(0,0,0,.2);
+}
+.brand-mark img { width: 75%; height: 75%; }
+.brand-name {
+  color: #f4f7fc;
+  font-size: 17px;
+  font-weight: 680;
+  letter-spacing: -.55px;
+}
+.navigation { gap: 6px; }
+.nav-link {
+  height: 48px;
+  gap: 14px;
+  padding: 0 14px;
+  border: 1px solid transparent;
+  border-radius: 11px;
+  color: #98a7bc;
+  font-size: 13px;
+  font-weight: 550;
+  letter-spacing: .05px;
+}
+.nav-link svg { width: 19px; height: 19px; color: #8496ae; }
+.nav-link:hover {
+  color: #eaf3ff;
+  border-color: rgba(102,160,230,.12);
+  background: rgba(53,91,139,.14);
+}
+.nav-link.active {
+  color: #f7fbff;
+  border-color: rgba(91,160,255,.2);
+  background: linear-gradient(100deg, rgba(40,112,195,.26), rgba(29,69,116,.15));
+  box-shadow: inset 3px 0 0 #55a5ff, 0 7px 18px rgba(0,0,0,.13);
+}
+.nav-link.active svg { color: #7bbaff; }
+.sidebar-footer {
+  gap: 8px 9px;
+  padding: 17px 11px 5px;
+  border-top-color: rgba(139,165,202,.12);
+  color: #a0aec1;
+  font-size: 10px;
+}
+.sidebar-footer small { color: #60718a; font-size: 8px; letter-spacing: 1.4px; }
+.main-area {
+  min-height: 100vh;
+  overflow: auto;
+  background:
+    radial-gradient(ellipse at 76% 0%, rgba(30,91,166,.12), transparent 36%),
+    linear-gradient(145deg, #0a111d 0%, #080e18 60%, #070c14 100%);
+}
+.console-page {
+  width: min(100%, 1500px);
+  min-height: 100vh;
+  margin: 0 auto;
+  padding: 76px clamp(28px, 4vw, 64px) 48px;
+}
+.console-page-heading { margin: 0 0 28px; }
+.console-eyebrow {
+  color: #6eaef5;
+  font-size: 9px;
+  font-weight: 750;
+  letter-spacing: 1.7px;
+}
+.console-page-heading h1 {
+  margin: 10px 0 8px;
+  color: #f4f7fc;
+  font-size: clamp(29px, 3vw, 39px);
+  font-weight: 680;
+  letter-spacing: -1.3px;
+}
+.console-page-heading p {
+  max-width: 720px;
+  margin: 0;
+  color: #8e9db2;
+  font-size: 12px;
+  line-height: 1.7;
+}
+.tester-card, .device-summary-card, .latency-status-card,
+.latency-metric-card, .latency-explainer, .latency-history-card,
+.profile-editor, .profile-row, .games-feature-card,
+.update-console-card, .update-channel-card, .settings-row {
+  border: 1px solid rgba(132,158,194,.14);
+  border-radius: 15px;
+  background: linear-gradient(145deg, rgba(17,29,47,.88), rgba(10,18,30,.9));
+  box-shadow: 0 12px 30px rgba(0,0,0,.14), inset 0 1px 0 rgba(255,255,255,.025);
+}
+.device-summary-card {
+  gap: 16px;
+  padding: 17px 19px;
+  margin-bottom: 30px;
+}
+.summary-controller-mark, .games-feature-icon, .update-console-icon {
+  border: 1px solid rgba(91,160,255,.2);
+  border-radius: 12px;
+  color: #9acaff;
+  background: linear-gradient(145deg, rgba(43,111,190,.28), rgba(15,31,51,.88));
+}
+.summary-copy strong { font-size: 14px; }
+.summary-copy span { color: #8191a8; font-size: 10px; }
+.summary-meta span { color: #6e8099; font-size: 8px; letter-spacing: 1.4px; }
+.summary-meta strong { color: #dce8f8; font-size: 10px; }
+.summary-state { color: #a5b4c8; font-size: 9px; }
+.controller-tester-intro { margin-bottom: 13px; }
+.controller-tester-intro h2 { font-size: 19px; font-weight: 650; letter-spacing: -.45px; }
+.live-state { font-size: 9px; }
+.tester-main-grid { grid-template-columns: 1.15fr .85fr; gap: 14px; }
+.tester-card { padding: 19px; }
+.tester-card-heading h2 { color: #edf4ff; font-size: 15px; font-weight: 630; }
+.tester-live-tag, .tester-output-tag, .coming-label, .channel-state {
+  border-radius: 99px;
+  padding: 6px 10px;
+  font-size: 8px;
+  letter-spacing: 1px;
+}
+.tester-stick-visual {
+  border-color: rgba(116,153,197,.32);
+  background: radial-gradient(circle, #1a2a40 0%, #0c1726 72%);
+}
+.tester-stick-dot {
+  background: #64adff;
+  box-shadow: 0 0 0 5px rgba(75,157,255,.13), 0 0 19px rgba(75,157,255,.65);
+}
+.tester-dpad-cell { border-color: #344b67; border-radius: 8px; background: #14243a; }
+.tester-dpad-cell.active { border-color: #68b0ff; background: #174e83; }
+.tester-trigger-track { border-color: #2b405b; background: #091321; }
+.tester-trigger-track span { background: linear-gradient(90deg, #2777d0, #76bcff); }
+.tester-button { border-color: #2a3e57; border-radius: 9px; background: #122137; }
+.tester-button.pressed { border-color: #69b2ff; background: #164879; }
+.test-action, .console-primary-button, .console-install-button {
+  min-height: 38px;
+  padding: 0 15px;
+  border: 1px solid rgba(91,160,255,.28);
+  border-radius: 9px;
+  color: #eaf4ff;
+  background: linear-gradient(110deg, #174577, #123153);
+  font-size: 10px;
+  font-weight: 650;
+}
+.test-action:hover:not(:disabled), .console-primary-button:hover:not(:disabled),
+.console-install-button:hover {
+  border-color: rgba(119,184,255,.72);
+  background: linear-gradient(110deg, #205d98, #17416b);
+}
+.tester-footnote { color: #8495ac; font-size: 10px; line-height: 1.7; }
+.profile-list { gap: 10px; }
+.profile-row { padding: 15px 17px; }
+.profile-avatar { border: 1px solid rgba(91,160,255,.18); background: #142a45; }
+.profile-main strong { font-size: 12px; }
+.profile-main span { color: #8393aa; font-size: 9px; }
+.profile-meta span { color: #71839b; }
+.profile-meta strong { font-size: 10px; }
+.profile-editor { padding: 20px; }
+.profile-field { color: #a8b8ce; font-size: 11px; }
+.profile-field input, .profile-field select {
+  border-color: rgba(132,158,194,.2);
+  border-radius: 9px;
+  background: #091321;
+}
+.profile-edit-button, .profile-cancel-button {
+  min-height: 34px;
+  border-color: rgba(132,158,194,.2);
+  border-radius: 8px;
+  color: #dbeaff;
+  background: #15263c;
+  font-size: 10px;
+}
+.profile-row.active-profile {
+  border-color: rgba(78,157,245,.5);
+  background: linear-gradient(100deg, rgba(32,92,151,.22), rgba(11,21,35,.88));
+}
+.games-feature-card { gap: 20px; padding: 23px; }
+.games-feature-card h2 { color: #f2f7ff; font-size: 18px; font-weight: 650; }
+.games-feature-card p { color: #8c9db4; font-size: 10px; }
+.update-console-card { gap: 18px; padding: 20px; }
+.update-console-copy h2 { color: #f1f6ff; font-size: 16px; }
+.update-console-copy p { color: #8b9bb1; font-size: 10px; }
+.update-channel-card { margin-top: 12px; padding: 16px 18px; }
+.update-channel-card strong, .settings-row strong { color: #eaf2fd; font-size: 11px; }
+.update-channel-card span, .settings-row span { color: #8596ad; font-size: 9px; }
+.settings-list { gap: 10px; }
+.settings-row { padding: 16px 18px; }
+.settings-row b { color: #b7d8ff; font-size: 10px; }
+.latency-status-card { padding: 17px 19px; }
+.latency-metric-grid { gap: 12px; }
+.latency-metric-card { min-height: 118px; padding: 16px; }
+.latency-metric-card strong { color: #f2f7ff; font-size: 27px; }
+.latency-metric-card>span { color: #8294ad; }
+.latency-explainer, .latency-history-card { padding: 18px 20px; }
+.latency-explainer p { color: #8d9db3; font-size: 10px; }
+.latency-history-row { color: #c4d5e9; font-size: 9px; }
+.latency-history-row strong { color: #e8f1fc; }
+.latency-history-row small { color: #8192aa; }
+.runtime-error-banner {
+  right: 22px; bottom: 18px;
+  border-color: rgba(239,111,123,.32);
+  border-radius: 10px;
+  background: rgba(54,24,31,.96);
+}
+.overview-stage {
+  min-height: 100vh;
+  height: auto;
+  padding: 86px clamp(26px, 4vw, 60px) 42px;
+  justify-content: center;
+  background:
+    radial-gradient(ellipse at 50% 37%, rgba(30,94,164,.16), transparent 43%),
+    radial-gradient(ellipse at 50% 100%, rgba(13,43,76,.12), transparent 48%);
+}
+.overview-stage::before {
+  content: "CONTROLLER HUB  /  CONTROL CENTER";
+  position: absolute;
+  top: 72px;
+  left: clamp(26px, 4vw, 60px);
+  color: #6eaef5;
+  font-size: 9px;
+  font-weight: 750;
+  letter-spacing: 1.8px;
+}
+.overview-stage::after {
+  content: "DEIN SETUP. DEINE KONTROLLE.";
+  position: absolute;
+  top: 98px;
+  left: clamp(26px, 4vw, 60px);
+  color: #7f8fa6;
+  font-size: 10px;
+  letter-spacing: .8px;
+}
+.hero-light-line {
+  top: 48%;
+  opacity: .65;
+  filter: blur(.2px);
+}
+.hero-controller-wrap {
+  width: min(58vw, 650px);
+  height: clamp(270px, 40vh, 390px);
+  margin-top: 56px;
+}
+.dualsense-hero { filter: drop-shadow(0 28px 34px rgba(0,0,0,.5)); }
+.hero-controller-title {
+  margin-top: 12px;
+  color: #e8f1fc;
+  font-size: clamp(22px, 2.2vw, 31px);
+  font-weight: 400;
+  letter-spacing: -.8px;
+}
+.hero-controller-title strong { color: #fff; font-weight: 720; }
+.hero-status-row {
+  gap: 18px;
+  margin-top: 22px;
+  padding: 11px 18px;
+  border: 1px solid rgba(132,158,194,.15);
+  border-radius: 99px;
+  color: #b8c7da;
+  background: rgba(11,20,33,.72);
+  font-size: 11px;
+  box-shadow: 0 10px 30px rgba(0,0,0,.15);
+}
+.hero-status-item { gap: 9px; }
+.hero-status-item svg { width: 17px; height: 17px; color: #a9cfff; }
+.hero-status-dot { width: 8px; height: 8px; }
+.hero-status-divider { height: 18px; background: rgba(151,174,207,.2); }
+.native-mode-card {
+  width: min(100%, 590px);
+  min-height: 82px;
+  gap: 15px;
+  margin-top: 28px;
+  padding: 15px 18px;
+  border: 1px solid rgba(99,159,228,.22);
+  border-radius: 14px;
+  background: linear-gradient(110deg, rgba(21,53,88,.78), rgba(11,23,39,.88));
+  box-shadow: 0 15px 38px rgba(0,0,0,.22), inset 0 1px 0 rgba(255,255,255,.04);
+  cursor: pointer;
+}
+.native-mode-card:hover { border-color: rgba(112,181,255,.52); background: linear-gradient(110deg, rgba(27,69,113,.88), rgba(13,29,49,.94)); }
+.native-mode-mark {
+  flex-basis: 43px; width: 43px; height: 43px;
+  border: 1px solid rgba(102,172,248,.22);
+  border-radius: 11px;
+  background: rgba(34,93,153,.22);
+}
+.native-mode-mark img { width: 70%; height: 70%; }
+.native-mode-copy { gap: 5px; }
+.native-mode-copy strong { color: #eef6ff; font-size: 12px; font-weight: 650; }
+.native-mode-copy span { color: #91a9c5; font-size: 9px; }
+.native-mode-arrow { width: 20px; color: #80baff; }
+.page-indicators { display: none; }
+@media (max-width: 1100px) {
+  .app-shell { grid-template-columns: 228px minmax(0,1fr); }
+  .sidebar { padding-left: 13px; padding-right: 13px; }
+  .brand { gap: 10px; }
+  .nav-link { gap: 12px; padding: 0 12px; }
+  .hero-controller-wrap { width: min(62vw,560px); }
+}
+@media (max-width: 960px) {
+  .app-shell { grid-template-columns: 210px minmax(0,1fr); }
+  .console-page { padding: 70px 24px 36px; }
+  .tester-main-grid { grid-template-columns: 1fr 1fr; }
+  .tester-analog-card { grid-row: span 2; }
+}
+@media (max-width: 760px) {
+  html, body, #root { min-width: 0; }
+  .app-shell { grid-template-columns: 176px minmax(0,1fr); }
+  .sidebar { padding: 20px 9px 14px; }
+  .brand { padding: 0 5px; margin: 22px 0 30px; }
+  .brand-name { font-size: 13px; }
+  .brand-mark { flex-basis: 34px; width: 34px; height: 34px; }
+  .nav-link { height: 43px; gap: 8px; padding: 0 8px; font-size: 10px; }
+  .nav-link svg { width: 16px; height: 16px; }
+  .console-page { padding: 65px 15px 28px; }
+  .console-page-heading h1 { font-size: 27px; }
+  .tester-main-grid { grid-template-columns: 1fr; }
+  .tester-analog-card { grid-row: auto; }
+  .tester-button-groups { grid-template-columns: 1fr 1fr; }
+  .overview-stage { padding-left: 16px; padding-right: 16px; }
+  .overview-stage::before, .overview-stage::after { left: 18px; }
+  .hero-controller-wrap { width: 78vw; height: 34vh; }
+  .hero-status-row { gap: 10px; padding: 9px 12px; font-size: 9px; }
+  .native-mode-card { width: 100%; }
+}
