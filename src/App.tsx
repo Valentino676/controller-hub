@@ -563,7 +563,7 @@ export default function App() {
         {active === "overview" ? (
           <div className="dashboard-page dashboard-reference">
             <header className="dashboard-welcome">
-              <div><h1>Willkommen zurück, <span>Valentin</span></h1><p>Dein Controller. Deine Spiele. Volle Kontrolle.</p></div>
+              <div><h1>Willkommen zurück</h1><p>Dein Controller. Deine Spiele. Volle Kontrolle.</p></div>
             </header>
             <div className="reference-top-grid">
               <section className="reference-panel reference-controller">
