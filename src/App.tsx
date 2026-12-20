@@ -498,7 +498,7 @@ export default function App() {
             if (event.button === 0) runWindowAction(() => appWindow.startDragging());
           }}
           onDoubleClick={() => runWindowAction(() => appWindow.toggleMaximize())}
-        />
+        ><div className="window-app-brand" data-tauri-drag-region="true"><img src="/controller-hub-icon.png" alt="" /><span>Controller Hub</span></div></div>
         <div className="window-controls">
           <button
             type="button"
@@ -562,21 +562,34 @@ export default function App() {
 
       <section className="main-area">
         {active === "overview" ? (
-          <div className="overview-stage">
-            <div className="hero-light-line" aria-hidden="true" />
-            <div className="hero-controller-wrap"><img className="dualsense-hero" src="/dualsense-controller.webp" alt="DualSense Wireless Controller" /></div>
-            <div className="hero-controller-title"><strong>{device?.model ?? "DualSense"}™</strong> Wireless Controller</div>
-            <div className="hero-status-row">
-              <div className="hero-status-item"><i className={"hero-status-dot " + (connected ? "online" : "")} /><span>{connected ? "Verbunden (" + (device?.transport ?? "USB") + ")" : "Nicht verbunden"}</span></div>
-              <span className="hero-status-divider" />
-              <div className="hero-status-item"><Battery size={35} strokeWidth={1.8} /><span>{input?.batteryPercent != null ? input.batteryPercent + " %" : "— %"}</span></div>
-            </div>
-            <button className="native-mode-card" onClick={() => setActive("controller")}>
-              <div className="native-mode-mark"><PlaystationMark /></div>
-              <div className="native-mode-copy"><strong>PlayStation-Modus (Nativ)</strong><span>Volle Unterstützung – keine Emulation aktiv</span></div>
-              <ChevronRight className="native-mode-arrow" size={32} strokeWidth={1.5} />
-            </button>
-            <div className="page-indicators" aria-label="Seite 1 von 3"><span className="current" /><span /><span /></div>
+          <div className="dashboard-page">
+            <header className="dashboard-heading">
+              <div><div className="console-eyebrow">CONTROLLER HUB / CONTROL CENTER</div><h1>Dein Setup. Deine Kontrolle.</h1><p>Alle wichtigen Informationen zu deinem Controller auf einen Blick.</p></div>
+              <div className={"dashboard-connection-pill " + (connected ? "online" : "")}><i />{connected ? "Controller verbunden" : "Controller nicht verbunden"}</div>
+            </header>
+            <section className="dashboard-top-grid">
+              <article className="dashboard-device-panel">
+                <div className="dashboard-panel-topline"><div><span className="dashboard-kicker">DEIN CONTROLLER</span><h2>{device?.model ?? "DualSense Wireless Controller"}</h2></div><span className={"dashboard-live-tag " + (connected ? "online" : "")}><i />{connected ? "LIVE" : "OFFLINE"}</span></div>
+                <div className="dashboard-controller-stage"><div className="dashboard-controller-glow" /><img className="dashboard-controller-image" src="/dualsense-controller.webp" alt="DualSense Wireless Controller" /></div>
+                <div className="dashboard-device-footer">
+                  <div><span>VERBINDUNG</span><strong>{connected ? (device?.transport ?? "USB") : "Getrennt"}</strong></div>
+                  <div><span>AKKUSTAND</span><strong>{input?.batteryPercent != null ? input.batteryPercent + " %" : "Nicht verfügbar"}</strong></div>
+                  <button onClick={() => setActive("controller")}>Controller öffnen <ChevronRight size={16} /></button>
+                </div>
+              </article>
+              <div className="dashboard-metrics-column">
+                <article className="dashboard-metric-card"><div className="dashboard-metric-icon"><Usb size={20} /></div><div className="dashboard-metric-copy"><span>VERBINDUNG</span><strong>{connected ? "USB verbunden" : "Nicht verbunden"}</strong><small>{connected ? "Direkte Controller-Verbindung" : "Verbinde deinen DualSense per USB"}</small></div><i className={"dashboard-metric-state " + (connected ? "online" : "")} /></article>
+                <article className="dashboard-metric-card"><div className="dashboard-metric-icon"><Battery size={20} /></div><div className="dashboard-metric-copy"><span>AKKUSTAND</span><strong>{input?.batteryPercent != null ? input.batteryPercent + " %" : "—"}</strong><small>{input?.charging ? "Wird geladen" : "Akkustatus des Controllers"}</small></div></article>
+                <article className="dashboard-metric-card"><div className="dashboard-metric-icon"><Activity size={20} /></div><div className="dashboard-metric-copy"><span>USB-REPORT-INTERVALL</span><strong>{hidLatency?.averageIntervalUs != null ? (hidLatency.averageIntervalUs / 1000).toFixed(2) + " ms" : "—"}</strong><small>Abstand eingehender USB-Reports</small></div></article>
+                <article className="dashboard-metric-card"><div className="dashboard-metric-icon"><ShieldCheck size={20} /></div><div className="dashboard-metric-copy"><span>CONTROLLER-MODUS</span><strong>PlayStation nativ</strong><small>Keine Emulation im nativen Modus</small></div></article>
+              </div>
+            </section>
+            <section className="dashboard-quick-grid">
+              <button className="dashboard-quick-card" onClick={() => setActive("profiles")}><div className="dashboard-quick-icon"><SlidersHorizontal size={21} /></div><div><span>PERSONALISIEREN</span><strong>Deine Profile</strong><small>{profiles.length ? profiles.length + " gespeicherte Profile" : "Steuerung für deine Spiele anpassen"}</small></div><ChevronRight size={18} /></button>
+              <button className="dashboard-quick-card" onClick={() => setActive("games")}><div className="dashboard-quick-icon"><Gamepad2 size={21} /></div><div><span>KOMPATIBILITÄT</span><strong>Spiele & Integrationen</strong><small>Spielbezogene Modi und Unterstützung</small></div><ChevronRight size={18} /></button>
+              <button className="dashboard-quick-card" onClick={() => setActive("updates")}><div className="dashboard-quick-icon"><Download size={21} /></div><div><span>SYSTEM</span><strong>Updates & Treiber</strong><small>Version, Updates und Treiberverwaltung</small></div><ChevronRight size={18} /></button>
+              <button className="dashboard-quick-card" onClick={() => setActive("latency")}><div className="dashboard-quick-icon"><Gauge size={21} /></div><div><span>PERFORMANCE</span><strong>Latency Lab</strong><small>Eingabeintervalle und Messwerte prüfen</small></div><ChevronRight size={18} /></button>
+            </section>
           </div>
         ) : active === "controller" ? (
           <div className="console-page controller-page">
