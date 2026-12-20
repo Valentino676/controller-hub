@@ -314,7 +314,13 @@ impl HidRuntime {
     fn tick(&mut self) {
         #[cfg(target_os = "windows")]
         {
-            if Instant::now() >= self.next_scan {
+            // Device enumeration calls HidApi::refresh_devices(), which can block
+            // while Windows refreshes the HID device list. Never run that discovery
+            // while a controller is actively streaming: it shares this worker with
+            // read_timeout() and would stall every input report during enumeration.
+            // An active device is monitored by read_input_report(); on a read error
+            // it is cleared and next_scan is moved to now for immediate reconnect.
+            if self.active_device.is_none() && Instant::now() >= self.next_scan {
                 self.scan_devices();
             }
             self.read_input_report();
