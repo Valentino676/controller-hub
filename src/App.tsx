@@ -60,9 +60,8 @@ const FIVEM_ENABLED = import.meta.env.VITE_FIVEM_ENABLED === "true";
 const nav = [
   { id: "overview", label: "Übersicht", Icon: Home },
   { id: "profiles", label: "Profile", Icon: SlidersHorizontal },
-  { id: "controller", label: "Controller", Icon: Gamepad2 },
   { id: "games", label: "Spiele", Icon: Gamepad2 },
-  { id: "latency", label: "Latency Lab", Icon: Gauge },
+  { id: "controller", label: "Controller", Icon: Gamepad2 },
   { id: "updates", label: "Updates", Icon: Download },
   { id: "settings", label: "Einstellungen", Icon: Settings },
 ];
@@ -498,7 +497,7 @@ export default function App() {
             if (event.button === 0) runWindowAction(() => appWindow.startDragging());
           }}
           onDoubleClick={() => runWindowAction(() => appWindow.toggleMaximize())}
-        ><div className="window-app-brand" data-tauri-drag-region="true"><img src="/controller-hub-icon.png" alt="" /><span>Controller Hub</span></div></div>
+        ><div className="window-app-brand" data-tauri-drag-region="true"><PlaystationMark/><span className="window-brand-copy"><strong>Controller Hub</strong><small>DualSense für PC</small></span><span className="window-version-pill">v0.3.1-dev.1</span></div></div>
         <div className="window-controls">
           <button
             type="button"
@@ -564,7 +563,7 @@ export default function App() {
         {active === "overview" ? (
           <div className="dashboard-page dashboard-reference">
             <header className="dashboard-welcome">
-              <div><h1>Willkommen zurück</h1><p>Dein Controller. Deine Spiele. Volle Kontrolle.</p></div>
+              <div><h1>Willkommen zurück, <span>Valentin</span></h1><p>Dein Controller. Deine Spiele. Volle Kontrolle.</p></div>
             </header>
             <div className="reference-top-grid">
               <section className="reference-panel reference-controller">
