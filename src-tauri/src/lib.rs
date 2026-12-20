@@ -195,6 +195,12 @@ async fn get_game_profiles(
 }
 
 #[tauri::command]
+async fn is_fivem_running() -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(games::detection::is_fivem_running)
+        .await.map_err(|error| format!("FiveM-Erkennung konnte nicht abgeschlossen werden: {error}"))?
+}
+
+#[tauri::command]
 async fn get_running_game_profile(
     app: tauri::AppHandle,
 ) -> Result<Option<games::profile::GameProfile>, String> {
@@ -297,6 +303,7 @@ pub fn run() {
         get_fivem_xinput_status,
         get_game_profiles,
         get_running_game_profile,
+        is_fivem_running,
         save_game_profile
     ]);
 
