@@ -1466,3 +1466,95 @@ body { background: var(--hub-bg); }
   .reference-game-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
   .reference-latency-footer { flex-wrap:wrap; }
 }
+
+
+/* Unified application-wide PlayStation atmosphere */
+.app-shell {
+  position: relative;
+  isolation: isolate;
+  background: #040b19;
+}
+.app-shell::before {
+  content: "";
+  position: fixed;
+  z-index: 0;
+  inset: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse at 70% -8%, rgba(0,116,255,.25), transparent 43%),
+    radial-gradient(ellipse at 4% 100%, rgba(0,102,255,.19), transparent 38%),
+    radial-gradient(ellipse at 100% 72%, rgba(37,69,180,.12), transparent 34%),
+    linear-gradient(155deg, transparent 0 42%, rgba(0,121,255,.055) 43%, transparent 46%),
+    linear-gradient(166deg, transparent 0 56%, rgba(0,151,255,.075) 57%, transparent 58%),
+    linear-gradient(180deg, #071329 0%, #050e20 48%, #030916 100%);
+}
+.app-shell::after {
+  content: "";
+  position: fixed;
+  z-index: 0;
+  inset: 0;
+  pointer-events: none;
+  opacity: .8;
+  background:
+    radial-gradient(ellipse 75% 22% at 72% -5%, transparent 58%, rgba(0,154,255,.28) 59%, rgba(0,107,255,.08) 60%, transparent 66%),
+    radial-gradient(ellipse 58% 24% at 0% 105%, transparent 60%, rgba(0,151,255,.22) 61%, rgba(0,99,255,.07) 62%, transparent 68%);
+}
+.sidebar {
+  z-index: 2;
+  background: linear-gradient(180deg, rgba(4,12,27,.88), rgba(5,15,32,.78));
+  backdrop-filter: blur(18px);
+}
+.main-area {
+  z-index: 1;
+  background: linear-gradient(135deg, rgba(5,13,28,.54), rgba(3,9,21,.48));
+}
+.dashboard-page.dashboard-reference {
+  background: transparent;
+}
+.dashboard-reference::before,
+.dashboard-reference::after,
+.dashboard-welcome::before,
+.dashboard-welcome::after {
+  content: none !important;
+  display: none !important;
+}
+.sidebar:after { content: none !important; display: none !important; }
+.sidebar-footer { position: relative; }
+.sidebar-playstation-marks {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 17px;
+  min-height: 27px;
+  padding: 3px 0 0 1px;
+  color: #69caff;
+  filter: drop-shadow(0 0 5px rgba(0,145,255,.38));
+}
+.ps-mark { position: relative; display: block; width: 15px; height: 15px; flex: 0 0 15px; }
+.ps-triangle {
+  width: 0; height: 0; flex-basis: 0;
+  border-left: 8px solid transparent;
+  border-right: 8px solid transparent;
+  border-bottom: 15px solid #65c8ff;
+  filter: drop-shadow(0 0 3px rgba(0,151,255,.65));
+}
+.ps-triangle::after {
+  content: "";
+  position: absolute;
+  left: -5px; top: 4px;
+  width: 0; height: 0;
+  border-left: 5px solid transparent;
+  border-right: 5px solid transparent;
+  border-bottom: 9px solid #071329;
+}
+.ps-circle { border: 2px solid #65c8ff; border-radius: 50%; box-shadow: inset 0 0 4px rgba(0,145,255,.25); }
+.ps-cross i {
+  position: absolute; left: 6px; top: -1px;
+  width: 3px; height: 17px; border-radius: 2px; background: #65c8ff;
+}
+.ps-cross i:first-child { transform: rotate(45deg); }
+.ps-cross i:last-child { transform: rotate(-45deg); }
+.ps-square { border: 2px solid #65c8ff; border-radius: 1px; }
+@media (prefers-reduced-transparency: reduce) {
+  .sidebar, .main-area { backdrop-filter: none; }
+}
