@@ -609,7 +609,7 @@ export default function App() {
               <button className="reference-panel reference-latency" onClick={()=>setActive("latency")}>
                 <div className="reference-panel-heading"><Gauge size={25}/><h2>Latenz / Performance</h2></div>
                 <strong className="reference-latency-value">{hidLatency?.averageIntervalUs != null ? (hidLatency.averageIntervalUs/1000).toFixed(1)+" ms" : "—"}</strong>
-                <div className="reference-latency-meta">USB-Report-Abstand · P95 {hidLatency?.p95IntervalUs != null ? (hidLatency.p95IntervalUs/1000).toFixed(1)+" ms" : "—"} · Jitter {hidLatency?.jitterUs != null ? (hidLatency.jitterUs/1000).toFixed(1)+" ms" : "—"}</div>
+                <div className="reference-latency-meta">USB-Report-Intervall · kein gemessener End-to-End-Input-Lag<br/>P95 {hidLatency?.p95IntervalUs != null ? (hidLatency.p95IntervalUs/1000).toFixed(1)+" ms" : "—"} · Jitter {hidLatency?.jitterUs != null ? (hidLatency.jitterUs/1000).toFixed(1)+" ms" : "—"}</div>
               </button>
               <section className="reference-panel reference-driver">
                 <div className="reference-panel-heading"><Layers3 size={25}/><h2>Treiber (HIDMaestro)</h2></div>
