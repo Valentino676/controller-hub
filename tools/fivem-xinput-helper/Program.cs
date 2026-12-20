@@ -112,8 +112,20 @@ internal static class Program
             context.InstallDriver();
             var outcome = context.LastDriverInstall
                 ?? throw new InvalidOperationException("HIDMaestro hat kein Installationsergebnis zurückgegeben.");
+
+            // Do not report success based only on InstallDriver() returning.
+            // Re-open the SDK context so the post-deployment check reads the
+            // installed machine state rather than relying on cached preflight state.
+            using var verification = new HMContext();
+            verification.LoadDefaultProfiles();
+            if (!verification.IsDriverInstalled)
+                throw new InvalidOperationException(
+                    "HIDMaestro meldet nach dem Installationslauf weiterhin keinen installierten Treiber. " +
+                    "Prüfe Windows-Geräte-Manager und den HIDMaestro-Installer.");
+
             Console.WriteLine("HIDMaestro SDK: " + typeof(HMContext).Assembly.GetName().Version);
             Console.WriteLine("Treiberstatus: " + outcome);
+            Console.WriteLine("Nachprüfung: Treiberinstallation wird vom HIDMaestro-SDK erkannt.");
             return 0;
         }
         catch (Exception ex)
