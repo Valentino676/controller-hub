@@ -556,12 +556,7 @@ export default function App() {
         <div className="sidebar-footer">
           <span className={"sidebar-connection-dot " + (connected ? "online" : "")} />
           <span>{connected ? "Controller verbunden" : "Controller getrennt"}</span>
-          <div className="sidebar-playstation-marks" aria-hidden="true">
-            <span className="ps-mark ps-triangle" />
-            <span className="ps-mark ps-circle" />
-            <span className="ps-mark ps-cross"><i /><i /></span>
-            <span className="ps-mark ps-square" />
-          </div>
+          
         </div>
       </aside>
 
@@ -573,7 +568,7 @@ export default function App() {
             </header>
             <div className="reference-top-grid">
               <section className="reference-panel reference-controller">
-                <div className="reference-controller-visual"><img src="/dualsense-controller.webp" alt="DualSense Wireless Controller" /></div>
+                <div className="reference-controller-visual"><img src="/gta6-dualsense.webp" alt="GTA VI DualSense Wireless Controller" /></div>
                 <div className="reference-controller-info">
                   <h2>{device?.model ?? "DualSense™ Wireless Controller"}</h2>
                   <span className={"reference-usb-pill " + (connected ? "online" : "")}><Usb size={16}/>{connected ? "Verbunden (USB)" : "Nicht verbunden"}</span>
