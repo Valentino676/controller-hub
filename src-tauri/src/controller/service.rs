@@ -2,7 +2,7 @@ use super::model::{
     ConnectionType, ControllerInput, ControllerSnapshot, ControllerState,
     DetectedController, InputCapabilities,
 };
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use std::collections::VecDeque;
@@ -15,7 +15,7 @@ use std::ffi::CString;
 #[derive(Clone)]
 pub struct ControllerService {
     worker: Arc<WorkerHandle>,
-    latest_report: Arc<Mutex<Option<([u8; 64], std::time::Instant)>>>,
+    latest_report: Arc<(Mutex<Option<([u8; 64], std::time::Instant)>>, Condvar)>,
     state_cache: Arc<Mutex<ControllerState>>,
     latency_metrics: Arc<Mutex<LatencyAccumulator>>,
 }
@@ -31,22 +31,37 @@ struct LatencyAccumulator {
     maximum_forward_age_us: u64,
     pipe_write_total_us: u128,
     maximum_pipe_write_us: u64,
+    expected_interval_us: Option<f64>,
 }
 
 impl LatencyAccumulator {
     const MAX_INTERVALS: usize = 4096;
+    const DELAY_THRESHOLD: f64 = 1.5;
+    const BASELINE_ALPHA: f64 = 0.05;
 
     fn record_report(&mut self, received_at: Instant) {
         self.report_count = self.report_count.saturating_add(1);
         if let Some(previous) = self.last_report_at {
             let interval = received_at.duration_since(previous).as_micros().min(u64::MAX as u128) as u64;
-            let mut baseline: Vec<u64> = self.intervals_us.iter().copied().collect();
-            baseline.push(interval);
-            baseline.sort_unstable();
-            let median = baseline[baseline.len() / 2];
-            if median > 0 && interval > median.saturating_mul(3) / 2 {
-                self.delayed_report_intervals = self.delayed_report_intervals.saturating_add(1);
+            let interval_f = interval as f64;
+
+            // This method runs for every USB input report. Keep the hot path O(1):
+            // sorting/copying the entire history here used to allocate and sort up
+            // to 4096 samples for every packet. Percentiles are sorted only when a
+            // diagnostics snapshot is requested.
+            match self.expected_interval_us {
+                Some(expected) if expected > 0.0 => {
+                    if interval_f > expected * Self::DELAY_THRESHOLD {
+                        self.delayed_report_intervals = self.delayed_report_intervals.saturating_add(1);
+                    } else {
+                        self.expected_interval_us = Some(
+                            expected + Self::BASELINE_ALPHA * (interval_f - expected)
+                        );
+                    }
+                }
+                _ => self.expected_interval_us = Some(interval_f),
             }
+
             self.intervals_us.push_back(interval);
             if self.intervals_us.len() > Self::MAX_INTERVALS {
                 self.intervals_us.pop_front();
@@ -122,8 +137,8 @@ enum WorkerCommand {
 impl ControllerService {
     pub fn new() -> Result<Self, String> {
         let (sender, receiver) = mpsc::channel();
-        let latest_report: Arc<Mutex<Option<([u8; 64], std::time::Instant)>>> =
-            Arc::new(Mutex::new(None));
+        let latest_report: Arc<(Mutex<Option<([u8; 64], std::time::Instant)>>, Condvar)> =
+            Arc::new((Mutex::new(None), Condvar::new()));
         let worker_report = Arc::clone(&latest_report);
         let state_cache = Arc::new(Mutex::new(ControllerState { devices: Vec::new(), input: None, last_error: None }));
         let worker_state_cache = Arc::clone(&state_cache);
@@ -146,7 +161,7 @@ impl ControllerService {
     }
 
     pub fn latest_input_report(&self) -> Option<[u8; 64]> {
-        self.latest_report
+        self.latest_report.0
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .as_ref()
@@ -156,11 +171,37 @@ impl ControllerService {
     }
 
     pub fn latest_input_report_with_age(&self) -> Option<([u8; 64], u64)> {
-        self.latest_report.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.latest_report.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
             .as_ref().and_then(|(report, received_at)| {
                 let age = received_at.elapsed();
                 (age <= Duration::from_millis(250)).then_some((*report, age.as_micros().min(u64::MAX as u128) as u64))
             })
+    }
+
+    /// Wait for a newer HID report instead of polling the shared report slot.
+    /// The timeout exists only to service the bridge heartbeat and shutdown checks.
+    pub fn wait_for_input_report_with_age(
+        &self,
+        last_seen: Option<Instant>,
+        timeout: Duration,
+    ) -> Option<([u8; 64], u64, Instant)> {
+        let (lock, changed) = &*self.latest_report;
+        let guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let (guard, _) = changed
+            .wait_timeout_while(guard, timeout, |current| {
+                current.as_ref().is_none_or(|(_, received_at)| {
+                    last_seen.is_some_and(|seen| *received_at <= seen)
+                })
+            })
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.as_ref().and_then(|(report, received_at)| {
+            let age = received_at.elapsed();
+            (age <= Duration::from_millis(250)).then_some((
+                *report,
+                age.as_micros().min(u64::MAX as u128) as u64,
+                *received_at,
+            ))
+        })
     }
 
     pub fn record_output_forward(&self, report_age_us: u64, pipe_write_us: u64) {
@@ -226,7 +267,7 @@ impl Drop for WorkerHandle {
 
 fn worker_loop(
     receiver: mpsc::Receiver<WorkerCommand>,
-    latest_report: Arc<Mutex<Option<([u8; 64], std::time::Instant)>>>,
+    latest_report: Arc<(Mutex<Option<([u8; 64], std::time::Instant)>>, Condvar)>,
     state_cache: Arc<Mutex<ControllerState>>,
     latency_metrics: Arc<Mutex<LatencyAccumulator>>,
 ) {
@@ -271,13 +312,13 @@ struct HidRuntime {
     next_scan: Instant,
     #[cfg(target_os = "windows")]
     rumble_stop_at: Option<Instant>,
-    latest_report: Arc<Mutex<Option<([u8; 64], std::time::Instant)>>>,
+    latest_report: Arc<(Mutex<Option<([u8; 64], std::time::Instant)>>, Condvar)>,
     latency_metrics: Arc<Mutex<LatencyAccumulator>>,
 }
 
 impl HidRuntime {
     fn new(
-        latest_report: Arc<Mutex<Option<([u8; 64], std::time::Instant)>>>,
+        latest_report: Arc<(Mutex<Option<([u8; 64], std::time::Instant)>>, Condvar)>,
         latency_metrics: Arc<Mutex<LatencyAccumulator>>,
     ) -> Self {
         Self {
@@ -525,7 +566,8 @@ impl HidRuntime {
                     let mut report = [0u8; 64];
                     report.copy_from_slice(&buffer[..64]);
                     let received_at = std::time::Instant::now();
-                    *self.latest_report.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((report, received_at));
+                    *self.latest_report.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((report, received_at));
+                    self.latest_report.1.notify_one();
                     self.latency_metrics.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).record_report(received_at);
                 }
                 if let Some(parsed) = parse_input_report(&buffer[..count], hidapi::BusType::Usb) {
@@ -598,7 +640,7 @@ impl HidRuntime {
         self.active_product_id = None;
         self.input = None;
         self.rumble_stop_at = None;
-        *self.latest_report.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        *self.latest_report.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
         self.latency_metrics.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).reset_connection();
     }
 }
@@ -716,6 +758,30 @@ mod tests {
 
         assert!(service.state().is_ok());
         assert!(clone.state().is_ok());
+    }
+
+    #[test]
+    fn report_waiter_wakes_when_hid_report_is_published() {
+        use std::time::{Duration, Instant};
+
+        let service = ControllerService::new().expect("worker should start");
+        let publisher = service.clone();
+        let waiter = thread::spawn(move || {
+            publisher.wait_for_input_report_with_age(None, Duration::from_secs(2))
+        });
+
+        // Allow the waiter to enter the condition-variable wait before publishing.
+        thread::sleep(Duration::from_millis(20));
+        let report = [0x01; 64];
+        let received_at = Instant::now();
+        *service.latest_report.0.lock().unwrap() = Some((report, received_at));
+        service.latest_report.1.notify_one();
+
+        let received = waiter.join().expect("waiter thread should finish")
+            .expect("published report should wake waiter");
+        assert_eq!(received.0, report);
+        assert!(received.1 < 100_000, "report should be returned without a polling delay");
+        assert_eq!(received.2, received_at);
     }
 }
 

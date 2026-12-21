@@ -485,16 +485,21 @@ fn stream_dualsense(
 
     let mut ready_sender = Some(ready);
     let mut last_report: Option<[u8; 64]> = None;
+    let mut last_seen_report_at: Option<std::time::Instant> = None;
     let mut last_forward_at: Option<std::time::Instant> = None;
     let mut neutral_sent = false;
     let first_report_deadline = std::time::Instant::now() + Duration::from_secs(4);
 
     while !stop.load(Ordering::SeqCst) {
-        match controller.latest_input_report_with_age() {
-            Some((report, report_age_us)) => {
-                // Forward unchanged state periodically as a pipe liveness probe.
-                // Without this, a helper crash while the controller is idle could
-                // remain invisible indefinitely because no further writes occur.
+        // Wake immediately when the HID worker publishes a new report. The
+        // bounded wait is only for bridge heartbeat and shutdown supervision;
+        // it is not part of the controller input cadence.
+        match controller.wait_for_input_report_with_age(
+            last_seen_report_at,
+            Duration::from_millis(100),
+        ) {
+            Some((report, report_age_us, received_at)) => {
+                last_seen_report_at = Some(received_at);
                 let now = std::time::Instant::now();
                 let changed = last_report != Some(report);
                 let heartbeat_due = last_forward_at
@@ -518,9 +523,6 @@ fn stream_dualsense(
                 }
             }
             None => {
-                // Keep the helper pipe alive even before the first HID report or
-                // while USB is disconnected. A one-shot neutral report cannot
-                // reveal a helper crash that happens later during idle time.
                 let now = std::time::Instant::now();
                 let heartbeat_due = last_forward_at
                     .is_none_or(|last| now.duration_since(last) >= Duration::from_millis(500));
@@ -546,7 +548,6 @@ fn stream_dualsense(
                 }
             }
         }
-        std::thread::sleep(Duration::from_millis(1));
     }
 
     let mut neutral = [0u8; 64];
