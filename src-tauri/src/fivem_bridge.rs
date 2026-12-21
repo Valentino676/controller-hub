@@ -4,7 +4,7 @@
 use crate::controller::ControllerService;
 use crate::haptics::HapticEventKind;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{IpAddr, TcpListener, TcpStream};
+use std::net::{TcpListener, TcpStream};
 use std::thread;
 use std::time::Duration;
 
