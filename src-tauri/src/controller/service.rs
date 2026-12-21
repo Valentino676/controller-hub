@@ -179,11 +179,6 @@ impl HapticWorkerHandle {
                         HapticWorkerCommand::Event(event) => {
                             let now_ms = clock_origin.elapsed().as_millis().min(u64::MAX as u128) as u64;
                             let _ = engine.push(event, now_ms);
-                            // Coalesce a short burst before selecting the highest-priority effect.
-                            while let Ok(HapticWorkerCommand::Event(next)) = receiver.try_recv() {
-                                let now_ms = clock_origin.elapsed().as_millis().min(u64::MAX as u128) as u64;
-                                let _ = engine.push(next, now_ms);
-                            }
                             let now_ms = clock_origin.elapsed().as_millis().min(u64::MAX as u128) as u64;
                             if let Some(output) = engine.next_output(now_ms) {
                                 if !is_silent(output) {
