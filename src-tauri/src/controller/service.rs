@@ -7,6 +7,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use std::collections::VecDeque;
 use super::model::HidLatencyMetrics;
+use crate::haptics::{HapticEngine, HapticEvent, HapticEventKind, HapticOutput, HapticProfile};
 
 #[cfg(target_os = "windows")]
 use std::ffi::CString;
@@ -18,6 +19,7 @@ pub struct ControllerService {
     latest_report: Arc<(Mutex<Option<([u8; 64], std::time::Instant)>>, Condvar)>,
     state_cache: Arc<Mutex<ControllerState>>,
     latency_metrics: Arc<Mutex<LatencyAccumulator>>,
+    haptics: Arc<HapticWorkerHandle>,
 }
 
 #[derive(Default)]
@@ -152,6 +154,79 @@ struct WorkerHandle {
     join: Mutex<Option<JoinHandle<()>>>,
 }
 
+enum HapticWorkerCommand {
+    SetProfile(HapticProfile),
+    Event(HapticEvent),
+    Shutdown,
+}
+
+struct HapticWorkerHandle {
+    sender: mpsc::SyncSender<HapticWorkerCommand>,
+    join: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl HapticWorkerHandle {
+    fn new(hid_sender: mpsc::Sender<WorkerCommand>) -> Result<Self, String> {
+        let (sender, receiver) = mpsc::sync_channel::<HapticWorkerCommand>(32);
+        let join = thread::Builder::new()
+            .name("controller-hub-haptics".into())
+            .spawn(move || {
+                let mut engine = HapticEngine::new(HapticProfile::default());
+                let clock_origin = Instant::now();
+                while let Ok(command) = receiver.recv() {
+                    match command {
+                        HapticWorkerCommand::SetProfile(profile) => engine.set_profile(profile),
+                        HapticWorkerCommand::Event(event) => {
+                            let now_ms = clock_origin.elapsed().as_millis().min(u64::MAX as u128) as u64;
+                            let _ = engine.push(event, now_ms);
+                            // Coalesce a short burst before selecting the highest-priority effect.
+                            while let Ok(HapticWorkerCommand::Event(next)) = receiver.try_recv() {
+                                let now_ms = clock_origin.elapsed().as_millis().min(u64::MAX as u128) as u64;
+                                let _ = engine.push(next, now_ms);
+                            }
+                            let now_ms = clock_origin.elapsed().as_millis().min(u64::MAX as u128) as u64;
+                            if let Some(output) = engine.next_output(now_ms) {
+                                if !is_silent(output) {
+                                    let _ = hid_sender.send(WorkerCommand::HapticRumble {
+                                        left: output.left_motor,
+                                        right: output.right_motor,
+                                        duration_ms: output.duration_ms.min(500),
+                                    });
+                                }
+                            }
+                        }
+                        HapticWorkerCommand::Shutdown => break,
+                    }
+                }
+            })
+            .map_err(|error| format!("Haptik-Worker konnte nicht gestartet werden: {error}"))?;
+        Ok(Self { sender, join: Mutex::new(Some(join)) })
+    }
+
+    fn set_profile(&self, profile: HapticProfile) -> Result<(), String> {
+        self.sender.try_send(HapticWorkerCommand::SetProfile(profile))
+            .map_err(|error| format!("Haptik-Worker ist ausgelastet oder nicht erreichbar: {error}"))
+    }
+
+    fn submit(&self, event: HapticEvent) -> Result<(), String> {
+        self.sender.try_send(HapticWorkerCommand::Event(event))
+            .map_err(|error| format!("Haptik-Ereignis verworfen (Warteschlange voll oder Worker beendet): {error}"))
+    }
+}
+
+impl Drop for HapticWorkerHandle {
+    fn drop(&mut self) {
+        let _ = self.sender.try_send(HapticWorkerCommand::Shutdown);
+        if let Ok(join) = self.join.get_mut() {
+            if let Some(handle) = join.take() { let _ = handle.join(); }
+        }
+    }
+}
+
+fn is_silent(output: HapticOutput) -> bool {
+    output.duration_ms == 0 || (output.left_motor == 0 && output.right_motor == 0)
+}
+
 enum WorkerCommand {
     ApplyTriggerPreset {
         name: String,
@@ -177,10 +252,13 @@ impl ControllerService {
             .spawn(move || worker_loop(receiver, worker_report, worker_state_cache, worker_latency_metrics))
             .map_err(|error| format!("HID-Controller-Dienst konnte nicht gestartet werden: {error}"))?;
 
+        let haptics = Arc::new(HapticWorkerHandle::new(sender.clone())?);
+
         Ok(Self {
             latest_report,
             state_cache,
             latency_metrics,
+            haptics,
             worker: Arc::new(WorkerHandle {
                 sender,
                 join: Mutex::new(Some(join)),
@@ -275,6 +353,21 @@ impl ControllerService {
     pub(crate) fn queue_haptic_output(&self, left: u8, right: u8, duration_ms: u16) -> Result<(), String> {
         self.worker.sender.send(WorkerCommand::HapticRumble { left, right, duration_ms })
             .map_err(|error| format!("HID-Controller-Dienst ist nicht erreichbar: {error}"))
+    }
+
+    /// Apply the persisted UI profile to the isolated haptic evaluator.
+    pub fn set_haptic_profile(&self, enabled: bool, intensity_percent: u8) -> Result<(), String> {
+        if intensity_percent > 100 { return Err("Haptik-Intensität muss zwischen 0 und 100 liegen.".into()); }
+        self.haptics.set_profile(HapticProfile {
+            enabled,
+            intensity: f32::from(intensity_percent) / 100.0,
+            ..HapticProfile::default()
+        })
+    }
+
+    /// Non-blocking event entry point for future game integrations.
+    pub fn submit_haptic_event(&self, kind: HapticEventKind, intensity: f32) -> Result<(), String> {
+        self.haptics.submit(HapticEvent { kind, intensity, occurred_at_ms: 0 })
     }
 
     pub fn test_rumble(&self) -> Result<(), String> {
