@@ -209,7 +209,7 @@ impl HapticWorkerHandle {
                                         let disable = !profile.enabled;
                                         engine.set_profile(profile);
                                         if disable {
-                                            let _ = hid_sender.send(WorkerCommand::HapticRumble {
+                                            let _ = output_sender.send(OutputCommand::HapticRumble {
                                                 left: 0,
                                                 right: 0,
                                                 duration_ms: 1,
@@ -233,7 +233,7 @@ impl HapticWorkerHandle {
                             if !shutting_down {
                                 if let Some(output) = engine.next_output(now_ms) {
                                     if !is_silent(output) {
-                                        let _ = hid_sender.send(WorkerCommand::HapticRumble {
+                                        let _ = output_sender.send(OutputCommand::HapticRumble {
                                             left: output.left_motor,
                                             right: output.right_motor,
                                             duration_ms: output.duration_ms.min(500),
