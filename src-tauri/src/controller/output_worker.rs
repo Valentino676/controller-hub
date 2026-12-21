@@ -31,17 +31,9 @@ impl OutputWorkerHandle {
             .spawn(move || {
                 let mut runtime = OutputRuntime::new();
                 loop {
-                    let received = match runtime.next_deadline_wait() {
-                        Some(wait) => receiver.recv_timeout(wait),
-                        None => match receiver.recv() {
-                            Ok(command) => {
-                                runtime.handle(command);
-                                runtime.tick();
-                                continue;
-                            }
-                            Err(_) => break,
-                        },
-                    };
+                    let wait = runtime.next_deadline_wait()
+                        .unwrap_or(Duration::from_secs(3_600));
+                    let received = receiver.recv_timeout(wait);
                     match received {
                         Ok(OutputCommand::Shutdown) => break,
                         Ok(command) => runtime.handle(command),
