@@ -31,22 +31,37 @@ struct LatencyAccumulator {
     maximum_forward_age_us: u64,
     pipe_write_total_us: u128,
     maximum_pipe_write_us: u64,
+    expected_interval_us: Option<f64>,
 }
 
 impl LatencyAccumulator {
     const MAX_INTERVALS: usize = 4096;
+    const DELAY_THRESHOLD: f64 = 1.5;
+    const BASELINE_ALPHA: f64 = 0.05;
 
     fn record_report(&mut self, received_at: Instant) {
         self.report_count = self.report_count.saturating_add(1);
         if let Some(previous) = self.last_report_at {
             let interval = received_at.duration_since(previous).as_micros().min(u64::MAX as u128) as u64;
-            let mut baseline: Vec<u64> = self.intervals_us.iter().copied().collect();
-            baseline.push(interval);
-            baseline.sort_unstable();
-            let median = baseline[baseline.len() / 2];
-            if median > 0 && interval > median.saturating_mul(3) / 2 {
-                self.delayed_report_intervals = self.delayed_report_intervals.saturating_add(1);
+            let interval_f = interval as f64;
+
+            // This method runs for every USB input report. Keep the hot path O(1):
+            // sorting/copying the entire history here used to allocate and sort up
+            // to 4096 samples for every packet. Percentiles are sorted only when a
+            // diagnostics snapshot is requested.
+            match self.expected_interval_us {
+                Some(expected) if expected > 0.0 => {
+                    if interval_f > expected * Self::DELAY_THRESHOLD {
+                        self.delayed_report_intervals = self.delayed_report_intervals.saturating_add(1);
+                    } else {
+                        self.expected_interval_us = Some(
+                            expected + Self::BASELINE_ALPHA * (interval_f - expected)
+                        );
+                    }
+                }
+                _ => self.expected_interval_us = Some(interval_f),
             }
+
             self.intervals_us.push_back(interval);
             if self.intervals_us.len() > Self::MAX_INTERVALS {
                 self.intervals_us.pop_front();
