@@ -421,10 +421,10 @@ fn worker_loop(
     loop {
         #[cfg(target_os = "windows")]
         {
-            // Do not put an extra 1 ms command-channel wait in front of every HID
-            // read. The HID read itself is already bounded by read_timeout(1), so
-            // checking commands non-blockingly removes an avoidable wait from the
-            // input hot path while preserving prompt shutdown and output commands.
+            // Always service the next input report before optional output commands.
+            // A rumble/trigger write must never sit in front of a pending HID read.
+            runtime.tick();
+
             match receiver.try_recv() {
                 Ok(WorkerCommand::ApplyTriggerPreset { name, reply }) => {
                     let result = runtime.apply_trigger_preset(&name);
@@ -434,7 +434,9 @@ fn worker_loop(
                     let result = runtime.start_rumble_test();
                     let _ = reply.send(result);
                 }
-                Ok(WorkerCommand::HapticRumble { left, right, duration_ms }) => { runtime.start_haptic_rumble(left, right, duration_ms); }
+                Ok(WorkerCommand::HapticRumble { left, right, duration_ms }) => {
+                    runtime.start_haptic_rumble(left, right, duration_ms);
+                }
                 Ok(WorkerCommand::Shutdown) => break,
                 Err(mpsc::TryRecvError::Empty) => {}
                 Err(mpsc::TryRecvError::Disconnected) => break,
@@ -443,8 +445,7 @@ fn worker_loop(
         #[cfg(not(target_os = "windows"))]
         {
             // Non-Windows builds do not run the HID polling tick. Keep the
-            // command worker parked instead of spinning when no device backend
-            // is available on this platform.
+            // command worker parked instead of spinning without a device backend.
             match receiver.recv_timeout(Duration::from_millis(10)) {
                 Ok(WorkerCommand::ApplyTriggerPreset { name, reply }) => {
                     let result = runtime.apply_trigger_preset(&name);
@@ -454,15 +455,16 @@ fn worker_loop(
                     let result = runtime.start_rumble_test();
                     let _ = reply.send(result);
                 }
-                Ok(WorkerCommand::HapticRumble { left, right, duration_ms }) => { runtime.start_haptic_rumble(left, right, duration_ms); }
+                Ok(WorkerCommand::HapticRumble { left, right, duration_ms }) => {
+                    runtime.start_haptic_rumble(left, right, duration_ms);
+                }
                 Ok(WorkerCommand::Shutdown) => break,
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
+            runtime.tick();
         }
 
-        // All discovery, input reads and output writes happen on this one thread.
-        runtime.tick();
         *state_cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = runtime.state();
     }
 }
