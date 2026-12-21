@@ -62,8 +62,13 @@ impl AudioFeatureExtractor {
         let rms = (sum_squares / samples.len() as f64).sqrt() as f32;
         let zero_crossing_rate = crossings as f32 / count;
 
-        // A compact Goertzel bank avoids an FFT dependency and keeps work bounded.
-        let bin_count = (samples.len() / 2).clamp(1, 96);
+        // A compact logarithmic Goertzel bank covers engine fundamentals and harmonics
+        // without an FFT dependency or per-block allocation.
+        const FREQUENCIES_HZ: [f32; 24] = [
+            35.0, 45.0, 60.0, 75.0, 90.0, 110.0, 140.0, 180.0,
+            220.0, 280.0, 350.0, 440.0, 550.0, 700.0, 880.0, 1_100.0,
+            1_400.0, 1_800.0, 2_200.0, 2_800.0, 3_500.0, 4_400.0, 5_500.0, 7_000.0,
+        ];
         let mut total_energy = 0.0_f64;
         let mut weighted_frequency = 0.0_f64;
         let mut strongest_energy = 0.0_f64;
@@ -72,8 +77,7 @@ impl AudioFeatureExtractor {
         let mut mid = 0.0_f64;
         let mut high = 0.0_f64;
 
-        for bin in 1..=bin_count {
-            let frequency = bin as f32 * self.sample_rate_hz as f32 / samples.len() as f32;
+        for &frequency in FREQUENCIES_HZ.iter().filter(|&&hz| hz < self.sample_rate_hz as f32 * 0.5) {
             let omega = 2.0_f64 * std::f64::consts::PI * frequency as f64
                 / self.sample_rate_hz as f64;
             let coefficient = 2.0 * omega.cos();
