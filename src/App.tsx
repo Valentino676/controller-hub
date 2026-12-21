@@ -562,7 +562,6 @@ export default function App() {
             <span className="ps-mark ps-cross"><i /><i /></span>
             <span className="ps-mark ps-square" />
           </div>
-          <small>VERSION {status?.appVersion ?? "0.3.1-dev.1"}</small>
         </div>
       </aside>
 
