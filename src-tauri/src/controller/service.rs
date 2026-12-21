@@ -425,6 +425,17 @@ impl ControllerService {
         self.haptics.submit(HapticEvent { kind, intensity, occurred_at_ms: 0 })
     }
 
+    /// Update the independent R2 accelerator and L2 brake resistance from normalized FiveM controls.
+    pub fn set_vehicle_trigger_input(&self, throttle: f32, brake: f32) -> Result<(), String> {
+        if !throttle.is_finite() || !brake.is_finite() {
+            return Err("Ungültige Fahrzeug-Triggerdaten.".into());
+        }
+        let throttle = (throttle.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let brake = (brake.clamp(0.0, 1.0) * 255.0).round() as u8;
+        self.output.sender.try_send(OutputCommand::VehicleTriggers { throttle, brake })
+            .map_err(|error| format!("Fahrzeug-Trigger konnten nicht übergeben werden: {error}"))
+    }
+
     pub fn test_rumble(&self) -> Result<(), String> {
         let (reply, response) = mpsc::sync_channel(1);
         self.output
