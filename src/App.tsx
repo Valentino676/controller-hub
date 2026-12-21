@@ -37,6 +37,7 @@ type ControllerState = {
 };
 type HidLatencyMetrics = {
   connected: boolean; reportCount: number; intervalSamples: number;
+  recentIntervalsUs: number[];
   averageIntervalUs: number | null; medianIntervalUs: number | null;
   p95IntervalUs: number | null; p99IntervalUs: number | null;
   maximumIntervalUs: number | null; jitterUs: number | null;
@@ -53,6 +54,18 @@ type GameProfile = {
   preferredStrategy: string; deadzoneLeft: number; deadzoneRight: number;
   invertX: boolean; invertY: boolean;
 };
+
+function buildLatencyChartPoints(intervals: number[] | undefined): string {
+  if (!intervals || intervals.length < 2) return "";
+  const minimum = Math.min(...intervals);
+  const maximum = Math.max(...intervals);
+  const range = Math.max(maximum - minimum, 1);
+  return intervals.map((value, index) => {
+    const x = 2 + (index / (intervals.length - 1)) * 186;
+    const y = 38 - ((value - minimum) / range) * 30;
+    return x.toFixed(1) + "," + y.toFixed(1);
+  }).join(" ");
+}
 
 const UPDATER_ENABLED = import.meta.env.VITE_UPDATER_ENABLED === "true";
 const FIVEM_ENABLED = import.meta.env.VITE_FIVEM_ENABLED === "true";
@@ -610,9 +623,9 @@ export default function App() {
                 <div className="reference-panel-heading"><Gauge size={25}/><h2>Latenz / Performance</h2></div>
                 <div className="reference-latency-visual">
                   <strong className="reference-latency-value">{hidLatency?.averageIntervalUs != null ? "Ø "+(hidLatency.averageIntervalUs/1000).toFixed(1)+" ms" : "Ø —"}</strong>
-                  <svg className="reference-latency-chart" viewBox="0 0 190 44" role="img" aria-label="Dekorative Verlaufsgrafik"><defs><linearGradient id="latencyFill" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stopColor="#00e78c" stopOpacity=".32"/><stop offset="1" stopColor="#00e78c" stopOpacity="0"/></linearGradient></defs><path d="M2 34 C14 31 16 15 29 21 S48 35 61 19 S81 26 94 17 S113 23 126 12 S145 21 158 10 S177 14 188 5 L188 44 L2 44Z" fill="url(#latencyFill)"/><path d="M2 34 C14 31 16 15 29 21 S48 35 61 19 S81 26 94 17 S113 23 126 12 S145 21 158 10 S177 14 188 5" fill="none" stroke="#00e78c" strokeWidth="2.5" strokeLinecap="round"/></svg>
+                  <svg className="reference-latency-chart" viewBox="0 0 190 44" role="img" aria-label="Verlauf der letzten USB-Report-Abstände"><defs><linearGradient id="latencyFill" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stopColor="#00e78c" stopOpacity=".28"/><stop offset="1" stopColor="#00e78c" stopOpacity="0"/></linearGradient></defs>{hidLatency?.recentIntervalsUs?.length > 1 ? <><polygon points={"2,42 " + buildLatencyChartPoints(hidLatency.recentIntervalsUs) + " 188,42"} fill="url(#latencyFill)"/><polyline points={buildLatencyChartPoints(hidLatency.recentIntervalsUs)} fill="none" stroke="#00e78c" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"/></> : <text x="95" y="25" fill="#8294ad" fontSize="9" textAnchor="middle">Warte auf USB-Reports …</text>}</svg>
                 </div>
-                <div className="reference-latency-footer"><span>P95: {hidLatency?.p95IntervalUs != null ? (hidLatency.p95IntervalUs/1000).toFixed(1)+" ms" : "—"} <i>•</i> Jitter: {hidLatency?.jitterUs != null ? (hidLatency.jitterUs/1000).toFixed(1)+" ms" : "—"}</span><strong><i/> USB-Intervall</strong></div>
+                <div className="reference-latency-footer"><span>P95: {hidLatency?.p95IntervalUs != null ? (hidLatency.p95IntervalUs/1000).toFixed(1)+" ms" : "—"} <i>•</i> Jitter: {hidLatency?.intervalSamples > 1 && hidLatency?.jitterUs != null ? (hidLatency.jitterUs/1000).toFixed(2)+" ms" : "—"}</span><strong><i/> USB-Intervall</strong></div>
               </button>
               <section className="reference-panel reference-driver">
                 <div className="reference-panel-heading"><Layers3 size={25}/><h2>Treiber <small>(HIDMaestro)</small></h2></div>
