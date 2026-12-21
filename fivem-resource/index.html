@@ -3,32 +3,29 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Controller Hub Bridge</title>
+  <title>Controller Hub Game Event Adapter</title>
 </head>
 <body>
 <script>
   const endpoint = 'http://127.0.0.1:47831/event';
   let lastVehiclePostAt = 0;
+  let vehiclePostInFlight = false;
 
   window.addEventListener('message', async (event) => {
     const message = event.data;
     if (!message) return;
     let payload;
     if (message.type === 'controller-hub:damage') {
-      payload = { event: 'damage', intensity: Number(message.intensity) };
+      payload = { schema_version: 1, source: 'fivem', event: 'player.damage', intensity: Number(message.intensity) };
     } else if (message.type === 'controller-hub:vehicle') {
       const now = Date.now();
-      if (now - lastVehiclePostAt < 90) return;
+      if (vehiclePostInFlight || now - lastVehiclePostAt < 200) return;
       lastVehiclePostAt = now;
-      payload = {
-        event: 'vehicle',
-        throttle: Number(message.throttle),
-        brake: Number(message.brake)
-      };
+      vehiclePostInFlight = true;
+      payload = { schema_version: 1, source: 'fivem', event: 'vehicle.state', throttle: Number(message.throttle), brake: Number(message.brake) };
     } else {
       return;
     }
-
     try {
       await fetch(endpoint, {
         method: 'POST',
@@ -38,7 +35,9 @@
         cache: 'no-store'
       });
     } catch (_) {
-      // Controller Hub may be closed. Never interrupt gameplay for haptics.
+      // The desktop watchdog releases adaptive triggers if this adapter disappears.
+    } finally {
+      if (message.type === 'controller-hub:vehicle') vehiclePostInFlight = false;
     }
   });
 </script>
