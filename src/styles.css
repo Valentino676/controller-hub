@@ -1240,12 +1240,9 @@ body { background: var(--hub-bg); }
 .sidebar-playstation-marks,
 .main-area::before,
 .main-area::after,
-.dashboard-reference::before,
-.dashboard-reference::after,
 .dashboard-welcome::before,
 .dashboard-welcome::after,
-.reference-controller-visual::before,
-.reference-controller-visual::after {
+.reference-controller-visual::before {
   content: none !important;
   display: none !important;
 }
@@ -1524,31 +1521,6 @@ html, body, #root { min-width: 0; width: 100%; }
 }
 
 
-/* Make the requested light ribbons visible above the legacy pseudo-element reset. */
-.dashboard-page.dashboard-reference::before,
-.dashboard-page.dashboard-reference::after {
-  content: "" !important;
-  display: block !important;
-}
-.dashboard-page.dashboard-reference::before {
-  z-index: -1;
-}
-.dashboard-page.dashboard-reference::after {
-  z-index: -1;
-}
-/* Keep the blue floor glow beneath the controller, as in the supplied reference. */
-.reference-controller-visual::after {
-  content: "" !important;
-  display: block !important;
-  position: absolute;
-  left: 4%;
-  right: 4%;
-  bottom: 10px;
-  height: 2px;
-  background: linear-gradient(90deg, transparent, #00aaff, transparent);
-  box-shadow: 0 0 18px #008dff;
-  pointer-events: none;
-}
 /* The lower-left ribbon is part of the background, not a PlayStation symbol. */
 .sidebar {
   background:
