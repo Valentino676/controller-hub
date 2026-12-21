@@ -1,18 +1,5 @@
 local lastDamageAt = 0
 local damageCooldownMs = 100
-local bridgeUrl = 'http://127.0.0.1:47831/event'
-
-local function sendDamageEvent()
-    PerformHttpRequest(bridgeUrl, function(statusCode)
-        -- 204 means Controller Hub accepted the event. Keep this callback quiet:
-        -- gameplay must never be interrupted by bridge availability.
-    end, 'POST', json.encode({
-        event = 'damage',
-        intensity = 0.65
-    }), {
-        ['Content-Type'] = 'application/json'
-    })
-end
 
 AddEventHandler('gameEventTriggered', function(name, args)
     if name ~= 'CEventNetworkEntityDamage' or type(args) ~= 'table' then
@@ -31,5 +18,10 @@ AddEventHandler('gameEventTriggered', function(name, args)
     end
     lastDamageAt = now
 
-    sendDamageEvent()
+    -- Client Lua cannot issue arbitrary HTTP requests. Forward the event to
+    -- this resource's NUI page, which relays it to Controller Hub on localhost.
+    SendNUIMessage({
+        type = 'controller-hub:damage',
+        intensity = 0.65
+    })
 end)
