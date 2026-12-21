@@ -267,7 +267,7 @@ impl Drop for WorkerHandle {
 
 fn worker_loop(
     receiver: mpsc::Receiver<WorkerCommand>,
-    latest_report: Arc<Mutex<Option<([u8; 64], std::time::Instant)>>>,
+    latest_report: Arc<(Mutex<Option<([u8; 64], std::time::Instant)>>, Condvar)>,
     state_cache: Arc<Mutex<ControllerState>>,
     latency_metrics: Arc<Mutex<LatencyAccumulator>>,
 ) {
@@ -312,13 +312,13 @@ struct HidRuntime {
     next_scan: Instant,
     #[cfg(target_os = "windows")]
     rumble_stop_at: Option<Instant>,
-    latest_report: Arc<Mutex<Option<([u8; 64], std::time::Instant)>>>,
+    latest_report: Arc<(Mutex<Option<([u8; 64], std::time::Instant)>>, Condvar)>,
     latency_metrics: Arc<Mutex<LatencyAccumulator>>,
 }
 
 impl HidRuntime {
     fn new(
-        latest_report: Arc<Mutex<Option<([u8; 64], std::time::Instant)>>>,
+        latest_report: Arc<(Mutex<Option<([u8; 64], std::time::Instant)>>, Condvar)>,
         latency_metrics: Arc<Mutex<LatencyAccumulator>>,
     ) -> Self {
         Self {
