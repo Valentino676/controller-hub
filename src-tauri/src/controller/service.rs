@@ -326,7 +326,6 @@ fn worker_loop(
                     let _ = reply.send(result);
                 }
                 Ok(WorkerCommand::HapticRumble { left, right, duration_ms }) => { runtime.start_haptic_rumble(left, right, duration_ms); }
-                Ok(WorkerCommand::HapticRumble { left, right, duration_ms }) => { runtime.start_haptic_rumble(left, right, duration_ms); }
                 Ok(WorkerCommand::Shutdown) => break,
                 Err(mpsc::TryRecvError::Empty) => {}
                 Err(mpsc::TryRecvError::Disconnected) => break,
@@ -346,6 +345,7 @@ fn worker_loop(
                     let result = runtime.start_rumble_test();
                     let _ = reply.send(result);
                 }
+                Ok(WorkerCommand::HapticRumble { left, right, duration_ms }) => { runtime.start_haptic_rumble(left, right, duration_ms); }
                 Ok(WorkerCommand::Shutdown) => break,
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
