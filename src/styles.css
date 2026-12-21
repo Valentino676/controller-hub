@@ -1733,3 +1733,90 @@ body { background: var(--hub-bg); }
   box-shadow: 0 0 10px #00c8ff, 0 0 24px rgba(0,145,255,.98), 0 0 42px rgba(0,105,255,.7);
 }
 .sidebar-footer small { display: none !important; }
+
+
+/* Dashboard reference pass — restore the missing PlayStation atmosphere and reference spacing. */
+.main-area { isolation: isolate; }
+.main-area::before {
+  content: "";
+  position: absolute;
+  z-index: 0;
+  pointer-events: none;
+  top: -225px;
+  right: -105px;
+  width: min(980px, 76vw);
+  height: 390px;
+  border: 2px solid transparent;
+  border-bottom-color: rgba(0, 115, 255, .9);
+  border-radius: 0 0 54% 46%;
+  transform: rotate(-12deg);
+  box-shadow: 0 13px 18px -15px rgba(0, 132, 255, .95), 0 26px 34px -28px rgba(0, 132, 255, .8);
+  background: linear-gradient(160deg, transparent 53%, rgba(0, 83, 207, .08) 72%, transparent 100%);
+}
+.main-area::after {
+  content: "";
+  position: absolute;
+  z-index: 0;
+  pointer-events: none;
+  top: -16px;
+  right: 7%;
+  width: 178px;
+  height: 150px;
+  opacity: .8;
+  background: url("/playstation-mark.png") center / contain no-repeat;
+  filter: brightness(1.7) sepia(1) saturate(8) hue-rotate(175deg) drop-shadow(0 0 13px rgba(0, 119, 255, .9));
+}
+.dashboard-page.dashboard-reference {
+  position: relative;
+  z-index: 1;
+  width: min(1440px, 100%);
+  padding-top: 38px;
+  padding-bottom: 38px;
+  gap: 18px;
+}
+.dashboard-welcome { min-height: 76px; }
+.reference-controller,
+.reference-profile { min-height: 250px; }
+.reference-controller-visual { height: 210px; }
+.reference-controller-visual img { max-height: 210px; }
+.reference-middle-grid .reference-panel { min-height: 180px; }
+.reference-bottom-grid .reference-panel { min-height: 158px; }
+.sidebar { isolation: isolate; }
+.sidebar::after {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  left: -175px;
+  bottom: -205px;
+  width: 490px;
+  height: 365px;
+  border: 2px solid rgba(0, 111, 255, .72);
+  border-radius: 50%;
+  transform: rotate(23deg);
+  box-shadow: 0 0 18px rgba(0, 105, 255, .45), inset 0 0 20px rgba(0, 105, 255, .12);
+  pointer-events: none;
+}
+.sidebar-playstation-marks .ps-triangle {
+  border-bottom-color: #35e8ff;
+  color: #35e8ff;
+  filter: drop-shadow(0 0 5px #00dfff) drop-shadow(0 0 12px rgba(0,223,255,.75));
+}
+.sidebar-playstation-marks .ps-circle {
+  border-color: #35c9ff;
+  color: #35c9ff;
+  box-shadow: 0 0 8px rgba(0,185,255,.8), inset 0 0 5px rgba(0,185,255,.45);
+}
+.sidebar-playstation-marks .ps-cross i {
+  background: #d85cff;
+  box-shadow: 0 0 7px #c34cff, 0 0 14px rgba(195,76,255,.8);
+}
+.sidebar-playstation-marks .ps-square {
+  border-color: #ff55d6;
+  box-shadow: 0 0 8px rgba(255,65,205,.85), inset 0 0 5px rgba(255,65,205,.4);
+}
+@media (max-height: 900px) {
+  .dashboard-page.dashboard-reference { padding-top: 38px; gap: 18px; }
+  .reference-controller, .reference-profile { min-height: 250px; }
+  .reference-middle-grid .reference-panel { min-height: 180px; }
+  .reference-bottom-grid .reference-panel { min-height: 158px; }
+}
