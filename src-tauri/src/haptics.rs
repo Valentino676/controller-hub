@@ -72,6 +72,7 @@ pub enum EnqueueResult {
     Duplicate,
     Disabled,
     InvalidIntensity,
+    Expired,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -139,7 +140,7 @@ impl HapticEngine {
             event.occurred_at_ms.min(now_ms)
         };
         if now_ms.saturating_sub(event_at_ms) > EVENT_TTL.as_millis() as u64 {
-            return EnqueueResult::Duplicate;
+            return EnqueueResult::Expired;
         }
         self.expire(now_ms);
         if self.last_event.is_some_and(|(kind, at)| {
@@ -312,6 +313,13 @@ mod tests {
         let mut engine = enabled_engine();
         engine.push(event(HapticEventKind::Impact, 1.0, 10), 10);
         assert_eq!(engine.next_output(511), None);
+    }
+
+    #[test]
+    fn stale_events_are_rejected() {
+        let mut engine = enabled_engine();
+        assert_eq!(engine.push(event(HapticEventKind::Impact, 1.0, 1), 600), EnqueueResult::Expired);
+        assert_eq!(engine.pending_len(), 0);
     }
 
     #[test]
