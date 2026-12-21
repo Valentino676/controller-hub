@@ -275,7 +275,11 @@ fn worker_loop(
     let mut runtime = HidRuntime::new(latest_report, Arc::clone(&latency_metrics));
 
     loop {
-        match receiver.recv_timeout(Duration::from_millis(1)) {
+        // Do not put an extra 1 ms command-channel wait in front of every HID
+        // read. The HID read itself is already bounded by read_timeout(1), so
+        // checking commands non-blockingly removes an avoidable wait from the
+        // input hot path while preserving prompt shutdown and output commands.
+        match receiver.try_recv() {
             Ok(WorkerCommand::ApplyTriggerPreset { name, reply }) => {
                 let result = runtime.apply_trigger_preset(&name);
                 let _ = reply.send(result);
@@ -285,8 +289,8 @@ fn worker_loop(
                 let _ = reply.send(result);
             }
             Ok(WorkerCommand::Shutdown) => break,
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::TryRecvError::Empty) => {}
+            Err(mpsc::TryRecvError::Disconnected) => break,
         }
 
         // All discovery, input reads and output writes happen on this one thread.
