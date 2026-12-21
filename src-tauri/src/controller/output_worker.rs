@@ -1,0 +1,255 @@
+use std::sync::{mpsc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+#[cfg(target_os = "windows")]
+use std::ffi::CString;
+
+pub(super) enum OutputCommand {
+    #[cfg(target_os = "windows")]
+    Connect { path: CString, product_id: u16 },
+    Disconnect,
+    ApplyTriggerPreset {
+        name: String,
+        reply: mpsc::SyncSender<Result<(), String>>,
+    },
+    TestRumble(mpsc::SyncSender<Result<(), String>>),
+    HapticRumble { left: u8, right: u8, duration_ms: u16 },
+    Shutdown,
+}
+
+pub(super) struct OutputWorkerHandle {
+    pub(super) sender: mpsc::Sender<OutputCommand>,
+    join: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl OutputWorkerHandle {
+    pub(super) fn new() -> Result<Self, String> {
+        let (sender, receiver) = mpsc::channel();
+        let join = thread::Builder::new()
+            .name("controller-hub-hid-output".into())
+            .spawn(move || {
+                let mut runtime = OutputRuntime::new();
+                loop {
+                    match receiver.recv_timeout(Duration::from_millis(5)) {
+                        Ok(OutputCommand::Shutdown) => break,
+                        Ok(command) => runtime.handle(command),
+                        Err(mpsc::RecvTimeoutError::Timeout) => {}
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    }
+                    runtime.tick();
+                }
+                runtime.stop_all();
+            })
+            .map_err(|error| format!("HID-Ausgabe-Worker konnte nicht gestartet werden: {error}"))?;
+        Ok(Self { sender, join: Mutex::new(Some(join)) })
+    }
+}
+
+impl Drop for OutputWorkerHandle {
+    fn drop(&mut self) {
+        let _ = self.sender.send(OutputCommand::Shutdown);
+        if let Ok(join) = self.join.get_mut() {
+            if let Some(handle) = join.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+}
+
+struct OutputRuntime {
+    #[cfg(target_os = "windows")]
+    api: Option<hidapi::HidApi>,
+    #[cfg(target_os = "windows")]
+    device: Option<hidapi::HidDevice>,
+    #[cfg(target_os = "windows")]
+    path: Option<CString>,
+    #[cfg(target_os = "windows")]
+    product_id: Option<u16>,
+    #[cfg(target_os = "windows")]
+    rumble_stop_at: Option<Instant>,
+}
+
+impl OutputRuntime {
+    fn new() -> Self {
+        Self {
+            #[cfg(target_os = "windows")]
+            api: None,
+            #[cfg(target_os = "windows")]
+            device: None,
+            #[cfg(target_os = "windows")]
+            path: None,
+            #[cfg(target_os = "windows")]
+            product_id: None,
+            #[cfg(target_os = "windows")]
+            rumble_stop_at: None,
+        }
+    }
+
+    fn handle(&mut self, command: OutputCommand) {
+        match command {
+            #[cfg(target_os = "windows")]
+            OutputCommand::Connect { path, product_id } => {
+                if self.device.is_some()
+                    && self.path.as_ref() == Some(&path)
+                    && self.product_id == Some(product_id)
+                {
+                    return;
+                }
+                self.disconnect();
+                if self.api.is_none() {
+                    match hidapi::HidApi::new() {
+                        Ok(api) => self.api = Some(api),
+                        Err(error) => {
+                            crate::diagnostics::record("hid_output", &format!("hidapi_init_failed: {error}"));
+                            return;
+                        }
+                    }
+                }
+                let opened = self.api.as_ref()
+                    .expect("HIDAPI initialized")
+                    .open_path(&path);
+                match opened {
+                    Ok(device) => {
+                        self.device = Some(device);
+                        self.path = Some(path);
+                        self.product_id = Some(product_id);
+                        crate::diagnostics::record("hid_output", "separate_output_handle_opened");
+                        if let Err(error) = self.initialize_default_leds() {
+                            crate::diagnostics::record("hid_output", &format!("led_init_failed: {error}"));
+                            self.disconnect();
+                        }
+                    }
+                    Err(error) => {
+                        crate::diagnostics::record("hid_output", &format!("separate_output_handle_open_failed: {error}"));
+                    }
+                }
+            }
+            OutputCommand::Disconnect => self.disconnect(),
+            OutputCommand::ApplyTriggerPreset { name, reply } => {
+                let result = self.apply_trigger_preset(&name);
+                let _ = reply.send(result);
+            }
+            OutputCommand::TestRumble(reply) => {
+                let result = self.start_rumble_test();
+                let _ = reply.send(result);
+            }
+            OutputCommand::HapticRumble { left, right, duration_ms } => {
+                self.start_haptic_rumble(left, right, duration_ms);
+            }
+            OutputCommand::Shutdown => {}
+        }
+    }
+
+    fn tick(&mut self) {
+        #[cfg(target_os = "windows")]
+        self.stop_rumble_when_due();
+    }
+
+    fn stop_all(&mut self) {
+        #[cfg(target_os = "windows")]
+        {
+            if self.device.is_some() {
+                let mut feedback = super::output::UsbFeedback::default();
+                feedback.update_rumble = true;
+                let _ = self.write_feedback(feedback);
+            }
+            self.disconnect();
+        }
+    }
+
+    fn apply_trigger_preset(&mut self, name: &str) -> Result<(), String> {
+        #[cfg(target_os = "windows")]
+        {
+            self.write_feedback(super::output::preset(name)?)
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = name;
+            Err("DualSense-Ausgabe ist nur unter Windows verfügbar.".into())
+        }
+    }
+
+    fn start_haptic_rumble(&mut self, left: u8, right: u8, duration_ms: u16) {
+        #[cfg(target_os = "windows")]
+        {
+            if duration_ms == 0 { return; }
+            let mut feedback = super::output::UsbFeedback::default();
+            feedback.update_rumble = true;
+            feedback.rumble_left = left;
+            feedback.rumble_right = right;
+            if self.write_feedback(feedback).is_ok() {
+                self.rumble_stop_at = Some(Instant::now() + Duration::from_millis(u64::from(duration_ms.min(500))));
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        { let _ = (left, right, duration_ms); }
+    }
+
+    fn start_rumble_test(&mut self) -> Result<(), String> {
+        #[cfg(target_os = "windows")]
+        {
+            let mut feedback = super::output::UsbFeedback::default();
+            feedback.update_rumble = true;
+            feedback.rumble_left = 150;
+            feedback.rumble_right = 210;
+            self.write_feedback(feedback)?;
+            self.rumble_stop_at = Some(Instant::now() + Duration::from_millis(350));
+            Ok(())
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            Err("DualSense-Ausgabe ist nur unter Windows verfügbar.".into())
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn initialize_default_leds(&mut self) -> Result<(), String> {
+        self.write_feedback(super::output::lightbar_setup_reset())?;
+        self.write_feedback(super::output::startup_leds())
+    }
+
+    #[cfg(target_os = "windows")]
+    fn write_feedback(&mut self, feedback: super::output::UsbFeedback) -> Result<(), String> {
+        let product_id = self.product_id
+            .ok_or_else(|| "Kein unterstützter DualSense per USB verbunden.".to_string())?;
+        let report = super::output::build_usb_output_report_for_product(feedback, product_id)?;
+        let result = match self.device.as_ref() {
+            Some(device) => device.write(&report)
+                .map_err(|error| error.to_string())
+                .and_then(|written| {
+                    if written == report.len() { Ok(()) }
+                    else { Err(format!("Unvollständiger HID-Ausgabereport: {written}/{} Bytes", report.len())) }
+                }),
+            None => Err("Der separate DualSense-Ausgabehandle ist nicht geöffnet.".into()),
+        };
+        if let Err(error) = &result {
+            crate::diagnostics::record("hid_output", &format!("output_write_failed: {error}"));
+            self.disconnect();
+        }
+        result
+    }
+
+    #[cfg(target_os = "windows")]
+    fn stop_rumble_when_due(&mut self) {
+        let Some(deadline) = self.rumble_stop_at else { return; };
+        if Instant::now() < deadline { return; }
+        self.rumble_stop_at = None;
+        let mut feedback = super::output::UsbFeedback::default();
+        feedback.update_rumble = true;
+        if let Err(error) = self.write_feedback(feedback) {
+            crate::diagnostics::record("hid_output", &format!("rumble_stop_failed: {error}"));
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn disconnect(&mut self) {
+        self.device = None;
+        self.path = None;
+        self.product_id = None;
+        self.rumble_stop_at = None;
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    fn disconnect(&mut self) {}
+}
