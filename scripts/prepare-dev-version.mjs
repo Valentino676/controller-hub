@@ -12,7 +12,7 @@ if (!/^\d+\.\d+\.\d+$/.test(base || '')) fail('base version must be stable SemVe
 if (!/^\d+$/.test(sequence || '') || Number(sequence) < 0) {
   fail('DEV_VERSION_SEQUENCE must be the non-negative, monotonically increasing development sequence.');
 }
-const version = base + '-dev.1.0.' + Number(sequence);
+const version = base + '.' + Number(sequence);
 
 function json(path) {
   try { return JSON.parse(readFileSync(resolve(path), 'utf8')); }
