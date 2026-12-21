@@ -68,6 +68,10 @@ struct OutputRuntime {
     product_id: Option<u16>,
     #[cfg(target_os = "windows")]
     rumble_stop_at: Option<Instant>,
+    pending_path: Option<CString>,
+    pending_product_id: Option<u16>,
+    next_open_attempt: Option<Instant>,
+    open_attempts: u32,
 }
 
 impl OutputRuntime {
@@ -83,6 +87,10 @@ impl OutputRuntime {
             product_id: None,
             #[cfg(target_os = "windows")]
             rumble_stop_at: None,
+            pending_path: None,
+            pending_product_id: None,
+            next_open_attempt: None,
+            open_attempts: 0,
         }
     }
 
@@ -90,40 +98,18 @@ impl OutputRuntime {
         match command {
             #[cfg(target_os = "windows")]
             OutputCommand::Connect { path, product_id } => {
-                if self.device.is_some()
-                    && self.path.as_ref() == Some(&path)
-                    && self.product_id == Some(product_id)
+                if self.pending_path.as_ref() == Some(&path)
+                    && self.pending_product_id == Some(product_id)
+                    && (self.device.is_some() || self.next_open_attempt.is_some())
                 {
                     return;
                 }
                 self.disconnect();
-                if self.api.is_none() {
-                    match hidapi::HidApi::new() {
-                        Ok(api) => self.api = Some(api),
-                        Err(error) => {
-                            crate::diagnostics::record("hid_output", &format!("hidapi_init_failed: {error}"));
-                            return;
-                        }
-                    }
-                }
-                let opened = self.api.as_ref()
-                    .expect("HIDAPI initialized")
-                    .open_path(&path);
-                match opened {
-                    Ok(device) => {
-                        self.device = Some(device);
-                        self.path = Some(path);
-                        self.product_id = Some(product_id);
-                        crate::diagnostics::record("hid_output", "separate_output_handle_opened");
-                        if let Err(error) = self.initialize_default_leds() {
-                            crate::diagnostics::record("hid_output", &format!("led_init_failed: {error}"));
-                            self.disconnect();
-                        }
-                    }
-                    Err(error) => {
-                        crate::diagnostics::record("hid_output", &format!("separate_output_handle_open_failed: {error}"));
-                    }
-                }
+                self.pending_path = Some(path);
+                self.pending_product_id = Some(product_id);
+                self.open_attempts = 0;
+                self.next_open_attempt = Some(Instant::now());
+                self.try_open_pending();
             }
             OutputCommand::Disconnect => self.disconnect(),
             OutputCommand::ApplyTriggerPreset { name, reply } => {
@@ -143,7 +129,15 @@ impl OutputRuntime {
 
     fn tick(&mut self) {
         #[cfg(target_os = "windows")]
-        self.stop_rumble_when_due();
+        {
+            self.stop_rumble_when_due();
+            if self.device.is_none()
+                && self.pending_path.is_some()
+                && self.next_open_attempt.is_some_and(|deadline| Instant::now() >= deadline)
+            {
+                self.try_open_pending();
+            }
+        }
     }
 
     fn stop_all(&mut self) {
@@ -210,6 +204,62 @@ impl OutputRuntime {
     }
 
     #[cfg(target_os = "windows")]
+    fn try_open_pending(&mut self) {
+        let (Some(path), Some(product_id)) =
+            (self.pending_path.clone(), self.pending_product_id)
+        else {
+            self.next_open_attempt = None;
+            return;
+        };
+
+        self.open_attempts = self.open_attempts.saturating_add(1);
+        self.next_open_attempt = None;
+
+        if self.api.is_none() {
+            match hidapi::HidApi::new() {
+                Ok(api) => self.api = Some(api),
+                Err(error) => {
+                    crate::diagnostics::record(
+                        "hid_output",
+                        &format!("hidapi_init_failed_attempt_{}: {error}", self.open_attempts),
+                    );
+                    self.schedule_open_retry();
+                    return;
+                }
+            }
+        }
+
+        let opened = self.api.as_ref().expect("HIDAPI initialized").open_path(&path);
+        match opened {
+            Ok(device) => {
+                self.device = Some(device);
+                self.path = Some(path);
+                self.product_id = Some(product_id);
+                crate::diagnostics::record("hid_output", "separate_output_handle_opened");
+                if let Err(error) = self.initialize_default_leds() {
+                    crate::diagnostics::record("hid_output", &format!("led_init_failed: {error}"));
+                    self.close_handle();
+                    self.schedule_open_retry();
+                }
+            }
+            Err(error) => {
+                crate::diagnostics::record(
+                    "hid_output",
+                    &format!("separate_output_handle_open_failed_attempt_{}: {error}", self.open_attempts),
+                );
+                self.schedule_open_retry();
+            }
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn schedule_open_retry(&mut self) {
+        if self.pending_path.is_some() {
+            self.next_open_attempt = Some(Instant::now() + Duration::from_millis(500));
+        }
+    }
+
+    #[cfg(target_os = "windows")]
     fn write_feedback(&mut self, feedback: super::output::UsbFeedback) -> Result<(), String> {
         let product_id = self.product_id
             .ok_or_else(|| "Kein unterstützter DualSense per USB verbunden.".to_string())?;
@@ -225,7 +275,8 @@ impl OutputRuntime {
         };
         if let Err(error) = &result {
             crate::diagnostics::record("hid_output", &format!("output_write_failed: {error}"));
-            self.disconnect();
+            self.close_handle();
+            self.schedule_open_retry();
         }
         result
     }
@@ -243,11 +294,27 @@ impl OutputRuntime {
     }
 
     #[cfg(target_os = "windows")]
-    fn disconnect(&mut self) {
+    fn close_handle(&mut self) {
         self.device = None;
         self.path = None;
         self.product_id = None;
         self.rumble_stop_at = None;
+    }
+
+    #[cfg(target_os = "windows")]
+    fn disconnect(&mut self) {
+        if self.device.is_some() {
+            let mut stop = super::output::UsbFeedback::default();
+            stop.update_rumble = true;
+            if let Err(error) = self.write_feedback(stop) {
+                crate::diagnostics::record("hid_output", &format!("disconnect_rumble_stop_failed: {error}"));
+            }
+        }
+        self.close_handle();
+        self.pending_path = None;
+        self.pending_product_id = None;
+        self.next_open_attempt = None;
+        self.open_attempts = 0;
     }
 
     #[cfg(not(target_os = "windows"))]
