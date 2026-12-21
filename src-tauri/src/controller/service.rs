@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use std::collections::VecDeque;
 use super::model::HidLatencyMetrics;
 use crate::haptics::{HapticEngine, HapticEvent, HapticEventKind, HapticOutput, HapticProfile};
+use super::output_worker::{OutputCommand, OutputWorkerHandle};
 
 #[cfg(target_os = "windows")]
 use std::ffi::CString;
@@ -15,9 +16,10 @@ use std::ffi::CString;
 
 #[derive(Clone)]
 pub struct ControllerService {
-    // Drop the haptic producer before the HID worker it sends commands to.
+    // Drop producers first, then input discovery, then the independent output worker.
     haptics: Arc<HapticWorkerHandle>,
     worker: Arc<WorkerHandle>,
+    output: Arc<OutputWorkerHandle>,
     latest_report: Arc<(Mutex<Option<([u8; 64], std::time::Instant)>>, Condvar)>,
     state_cache: Arc<Mutex<ControllerState>>,
     latency_metrics: Arc<Mutex<LatencyAccumulator>>,
@@ -167,7 +169,7 @@ struct HapticWorkerHandle {
 }
 
 impl HapticWorkerHandle {
-    fn new(hid_sender: mpsc::Sender<WorkerCommand>) -> Result<Self, String> {
+    fn new(output_sender: mpsc::Sender<OutputCommand>) -> Result<Self, String> {
         let (sender, receiver) = mpsc::sync_channel::<HapticWorkerCommand>(32);
         let join = thread::Builder::new()
             .name("controller-hub-haptics".into())
@@ -183,7 +185,7 @@ impl HapticWorkerHandle {
                                 // Explicitly stop an in-flight motor pulse when the
                                 // user disables haptics; clearing the event queue alone
                                 // would leave the last rumble running until its timeout.
-                                let _ = hid_sender.send(WorkerCommand::HapticRumble {
+                                let _ = output_sender.send(OutputCommand::HapticRumble {
                                     left: 0,
                                     right: 0,
                                     duration_ms: 1,
@@ -274,17 +276,13 @@ fn is_silent(output: HapticOutput) -> bool {
 }
 
 enum WorkerCommand {
-    ApplyTriggerPreset {
-        name: String,
-        reply: mpsc::SyncSender<Result<(), String>>,
-    },
-    TestRumble(mpsc::SyncSender<Result<(), String>>),
-    HapticRumble { left: u8, right: u8, duration_ms: u16 },
     Shutdown,
 }
 
 impl ControllerService {
     pub fn new() -> Result<Self, String> {
+        let output = Arc::new(OutputWorkerHandle::new()?);
+        let output_sender = output.sender.clone();
         let (sender, receiver) = mpsc::channel();
         let latest_report: Arc<(Mutex<Option<([u8; 64], std::time::Instant)>>, Condvar)> =
             Arc::new((Mutex::new(None), Condvar::new()));
@@ -295,10 +293,10 @@ impl ControllerService {
         let worker_latency_metrics = Arc::clone(&latency_metrics);
         let join = thread::Builder::new()
             .name("controller-hub-hid".into())
-            .spawn(move || worker_loop(receiver, worker_report, worker_state_cache, worker_latency_metrics))
+            .spawn(move || worker_loop(receiver, output_sender.clone(), worker_report, worker_state_cache, worker_latency_metrics))
             .map_err(|error| format!("HID-Controller-Dienst konnte nicht gestartet werden: {error}"))?;
 
-        let haptics = Arc::new(HapticWorkerHandle::new(sender.clone())?);
+        let haptics = Arc::new(HapticWorkerHandle::new(output_sender)?);
 
         Ok(Self {
             latest_report,
@@ -309,6 +307,7 @@ impl ControllerService {
                 sender,
                 join: Mutex::new(Some(join)),
             }),
+            output,
         })
     }
 
@@ -385,9 +384,9 @@ impl ControllerService {
 
     pub fn apply_trigger_preset(&self, name: String) -> Result<(), String> {
         let (reply, response) = mpsc::sync_channel(1);
-        self.worker
+        self.output
             .sender
-            .send(WorkerCommand::ApplyTriggerPreset { name, reply })
+            .send(OutputCommand::ApplyTriggerPreset { name, reply })
             .map_err(|error| format!("HID-Controller-Dienst ist nicht erreichbar: {error}"))?;
         response
             .recv_timeout(Duration::from_secs(2))
@@ -411,9 +410,9 @@ impl ControllerService {
 
     pub fn test_rumble(&self) -> Result<(), String> {
         let (reply, response) = mpsc::sync_channel(1);
-        self.worker
+        self.output
             .sender
-            .send(WorkerCommand::TestRumble(reply))
+            .send(OutputCommand::TestRumble(reply))
             .map_err(|error| format!("HID-Controller-Dienst ist nicht erreichbar: {error}"))?;
         response
             .recv_timeout(Duration::from_secs(2))
@@ -434,12 +433,13 @@ impl Drop for WorkerHandle {
 
 fn worker_loop(
     receiver: mpsc::Receiver<WorkerCommand>,
+    output_sender: mpsc::Sender<OutputCommand>,
     latest_report: Arc<(Mutex<Option<([u8; 64], std::time::Instant)>>, Condvar)>,
     state_cache: Arc<Mutex<ControllerState>>,
     latency_metrics: Arc<Mutex<LatencyAccumulator>>,
 ) {
     crate::diagnostics::record("hid", "worker_started");
-    let mut runtime = HidRuntime::new(latest_report, Arc::clone(&latency_metrics));
+    let mut runtime = HidRuntime::new(latest_report, Arc::clone(&latency_metrics), output_sender);
 
     loop {
         #[cfg(target_os = "windows")]
@@ -449,17 +449,6 @@ fn worker_loop(
             runtime.tick();
 
             match receiver.try_recv() {
-                Ok(WorkerCommand::ApplyTriggerPreset { name, reply }) => {
-                    let result = runtime.apply_trigger_preset(&name);
-                    let _ = reply.send(result);
-                }
-                Ok(WorkerCommand::TestRumble(reply)) => {
-                    let result = runtime.start_rumble_test();
-                    let _ = reply.send(result);
-                }
-                Ok(WorkerCommand::HapticRumble { left, right, duration_ms }) => {
-                    runtime.start_haptic_rumble(left, right, duration_ms);
-                }
                 Ok(WorkerCommand::Shutdown) => break,
                 Err(mpsc::TryRecvError::Empty) => {}
                 Err(mpsc::TryRecvError::Disconnected) => break,
@@ -470,17 +459,6 @@ fn worker_loop(
             // Non-Windows builds do not run the HID polling tick. Keep the
             // command worker parked instead of spinning without a device backend.
             match receiver.recv_timeout(Duration::from_millis(10)) {
-                Ok(WorkerCommand::ApplyTriggerPreset { name, reply }) => {
-                    let result = runtime.apply_trigger_preset(&name);
-                    let _ = reply.send(result);
-                }
-                Ok(WorkerCommand::TestRumble(reply)) => {
-                    let result = runtime.start_rumble_test();
-                    let _ = reply.send(result);
-                }
-                Ok(WorkerCommand::HapticRumble { left, right, duration_ms }) => {
-                    runtime.start_haptic_rumble(left, right, duration_ms);
-                }
                 Ok(WorkerCommand::Shutdown) => break,
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -507,8 +485,7 @@ struct HidRuntime {
     active_product_id: Option<u16>,
     #[cfg(target_os = "windows")]
     next_scan: Instant,
-    #[cfg(target_os = "windows")]
-    rumble_stop_at: Option<Instant>,
+    output_sender: mpsc::Sender<OutputCommand>,
     latest_report: Arc<(Mutex<Option<([u8; 64], std::time::Instant)>>, Condvar)>,
     latency_metrics: Arc<Mutex<LatencyAccumulator>>,
 }
@@ -517,6 +494,7 @@ impl HidRuntime {
     fn new(
         latest_report: Arc<(Mutex<Option<([u8; 64], std::time::Instant)>>, Condvar)>,
         latency_metrics: Arc<Mutex<LatencyAccumulator>>,
+        output_sender: mpsc::Sender<OutputCommand>,
     ) -> Self {
         Self {
             devices: Vec::new(),
@@ -534,8 +512,7 @@ impl HidRuntime {
             // Let the Tauri window finish initializing before touching Windows HID APIs.
             // Some USB/HID drivers can stall during enumeration or device open.
             next_scan: Instant::now() + Duration::from_secs(3),
-            #[cfg(target_os = "windows")]
-            rumble_stop_at: None,
+            output_sender,
             latest_report,
             latency_metrics,
         }
@@ -562,55 +539,6 @@ impl HidRuntime {
                 self.scan_devices();
             }
             self.read_input_report();
-            self.stop_rumble_when_due();
-        }
-    }
-
-    fn apply_trigger_preset(&mut self, name: &str) -> Result<(), String> {
-        #[cfg(target_os = "windows")]
-        {
-            let feedback = super::output::preset(name)?;
-            self.write_feedback(feedback)
-        }
-        #[cfg(not(target_os = "windows"))]
-        {
-            let _ = name;
-            Err("DualSense-Ausgabe ist nur unter Windows verfügbar.".into())
-        }
-    }
-
-    fn start_haptic_rumble(&mut self, left: u8, right: u8, duration_ms: u16) {
-        #[cfg(target_os = "windows")]
-        {
-            if duration_ms == 0 { return; }
-            let mut feedback = super::output::UsbFeedback::default();
-            feedback.update_rumble = true;
-            feedback.rumble_left = left;
-            feedback.rumble_right = right;
-            if self.write_feedback(feedback).is_ok() {
-                self.rumble_stop_at = Some(Instant::now() + Duration::from_millis(u64::from(duration_ms.min(500))));
-            }
-        }
-        #[cfg(not(target_os = "windows"))]
-        { let _ = (left, right, duration_ms); }
-    }
-
-    fn start_rumble_test(&mut self) -> Result<(), String> {
-        #[cfg(target_os = "windows")]
-        {
-            let mut feedback = super::output::UsbFeedback::default();
-            feedback.update_rumble = true;
-            feedback.rumble_left = 150;
-            feedback.rumble_right = 210;
-            self.write_feedback(feedback)?;
-            // The worker schedules the stop command; it does not sleep and block
-            // input sampling or other queued controller commands for 350 ms.
-            self.rumble_stop_at = Some(Instant::now() + Duration::from_millis(350));
-            Ok(())
-        }
-        #[cfg(not(target_os = "windows"))]
-        {
-            Err("DualSense-Ausgabe ist nur unter Windows verfügbar.".into())
         }
     }
 
@@ -732,15 +660,11 @@ impl HidRuntime {
                 self.input = None;
                 crate::diagnostics::record("hid", "open_device_succeeded");
 
-                // The DualSense USB lightbar is off by default. Reset its LED
-                // ownership first, then apply our blue lightbar/player LED state.
-                if let Err(error) = self.initialize_default_leds() {
-                    if self.last_error.is_none() {
-                        self.last_error = Some(format!(
-                            "DualSense-LEDs konnten nicht initialisiert werden: {error}"
-                        ));
-                    }
-                }
+                // The output worker opens its own handle; this input worker never writes.
+                let _ = self.output_sender.send(OutputCommand::Connect {
+                    path: self.active_path.as_ref().expect("path set above").clone(),
+                    product_id,
+                });
             }
             Err(error) => {
                 crate::diagnostics::record("hid", &format!("open_device_failed: {error}"));
@@ -750,12 +674,6 @@ impl HidRuntime {
                 self.last_error = Some(format!("DualSense konnte nicht geöffnet werden: {error}"));
             }
         }
-    }
-
-    #[cfg(target_os = "windows")]
-    fn initialize_default_leds(&mut self) -> Result<(), String> {
-        self.write_feedback(super::output::lightbar_setup_reset())?;
-        self.write_feedback(super::output::startup_leds())
     }
 
     #[cfg(target_os = "windows")]
@@ -797,62 +715,13 @@ impl HidRuntime {
     }
 
     #[cfg(target_os = "windows")]
-    fn write_feedback(&mut self, feedback: super::output::UsbFeedback) -> Result<(), String> {
-        let product_id = self
-            .active_product_id
-            .ok_or_else(|| "Kein unterstützter DualSense per USB verbunden.".to_string())?;
-
-        let report = super::output::build_usb_output_report_for_product(feedback, product_id)?;
-        let result = match self.active_device.as_ref() {
-            Some(device) => device
-                .write(&report)
-                .map_err(|error| error.to_string())
-                .and_then(|written| {
-                    if written == report.len() {
-                        Ok(())
-                    } else {
-                        Err(format!(
-                            "Unvollständiger HID-Ausgabereport: {written}/{} Bytes",
-                            report.len()
-                        ))
-                    }
-                }),
-            None => Err("Der DualSense ist nicht geöffnet.".into()),
-        };
-
-        if let Err(error) = &result {
-            self.last_error = Some(format!("DualSense-Ausgabe fehlgeschlagen: {error}"));
-            self.clear_active_device();
-            self.next_scan = Instant::now();
-        }
-
-        result
-    }
-
-    #[cfg(target_os = "windows")]
-    fn stop_rumble_when_due(&mut self) {
-        let Some(deadline) = self.rumble_stop_at else {
-            return;
-        };
-        if Instant::now() < deadline {
-            return;
-        }
-
-        self.rumble_stop_at = None;
-        let mut feedback = super::output::UsbFeedback::default();
-        feedback.update_rumble = true;
-        if let Err(error) = self.write_feedback(feedback) {
-            self.last_error = Some(format!("Rumble-Stopp konnte nicht bestätigt werden: {error}"));
-        }
-    }
-
-    #[cfg(target_os = "windows")]
     fn clear_active_device(&mut self) {
+        if self.active_path.take().is_some() {
+            let _ = self.output_sender.send(OutputCommand::Disconnect);
+        }
         self.active_device = None;
-        self.active_path = None;
         self.active_product_id = None;
         self.input = None;
-        self.rumble_stop_at = None;
         *self.latest_report.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
         self.latency_metrics.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).reset_connection();
     }
