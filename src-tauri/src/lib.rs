@@ -4,6 +4,7 @@ mod controller;
 mod diagnostics;
 mod games;
 mod haptics;
+mod fivem_bridge;
 
 
 use serde::Serialize;
@@ -297,6 +298,10 @@ pub fn run() {
     diagnostics::record("native", "run_entered");
     let controller_service = controller::ControllerService::new()
         .expect("HID-Controller-Dienst konnte nicht initialisiert werden");
+
+    // Localhost-only FiveM events are handled on their own thread. The bridge
+    // submits to the existing bounded haptic queue and never touches HID input.
+    fivem_bridge::start(controller_service.clone());
 
     diagnostics::record("native", "controller_service_created");
     let builder = tauri::Builder::default()
