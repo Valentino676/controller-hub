@@ -371,13 +371,6 @@ impl ControllerService {
             .map_err(|error| format!("Zeitüberschreitung beim Senden des Trigger-Befehls: {error}"))?
     }
 
-    /// Queue a compact haptic motor update without waiting for HID I/O.
-    /// The caller is the dedicated haptic evaluator, never the controller input path.
-    pub(crate) fn queue_haptic_output(&self, left: u8, right: u8, duration_ms: u16) -> Result<(), String> {
-        self.worker.sender.send(WorkerCommand::HapticRumble { left, right, duration_ms })
-            .map_err(|error| format!("HID-Controller-Dienst ist nicht erreichbar: {error}"))
-    }
-
     /// Apply the persisted UI profile to the isolated haptic evaluator.
     pub fn set_haptic_profile(&self, enabled: bool, intensity_percent: u8) -> Result<(), String> {
         if intensity_percent > 100 { return Err("Haptik-Intensität muss zwischen 0 und 100 liegen.".into()); }
