@@ -23,7 +23,7 @@ function createFixture() {
   return directory;
 }
 
-function run(directory, args = ['0.2.1'], sequence = '0') {
+function run(directory, args = ['0.2.1-dev.1.1'], sequence = '0') {
   return spawnSync(process.execPath, [scriptPath, ...args], {
     cwd: directory,
     encoding: 'utf8',
@@ -36,7 +36,7 @@ test('updates every manifest and lockfile to the same increasing development ver
   try {
     const result = run(directory);
     assert.equal(result.status, 0, result.stderr);
-    assert.equal(result.stdout, '0.2.1-dev.1.0.0');
+    assert.equal(result.stdout, '0.2.1-dev.1.1.0');
 
     const packageJson = JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8'));
     const packageLock = JSON.parse(readFileSync(join(directory, 'package-lock.json'), 'utf8'));
@@ -77,7 +77,7 @@ test('rejects invalid base versions and missing run metadata', () => {
     assert.notEqual(invalidVersion.status, 0);
     assert.match(invalidVersion.stderr, /stable SemVer/);
 
-    const missingSequence = run(directory, ['0.2.1'], '');
+    const missingSequence = run(directory, ['0.2.1-dev.1.1'], '');
     assert.notEqual(missingSequence.status, 0);
     assert.match(missingSequence.stderr, /DEV_VERSION_SEQUENCE/);
   } finally {
