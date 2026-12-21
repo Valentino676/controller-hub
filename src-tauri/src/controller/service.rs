@@ -283,6 +283,7 @@ impl ControllerService {
     pub fn new() -> Result<Self, String> {
         let output = Arc::new(OutputWorkerHandle::new()?);
         let output_sender = output.sender.clone();
+        let worker_output_sender = output_sender.clone();
         let (sender, receiver) = mpsc::channel();
         let latest_report: Arc<(Mutex<Option<([u8; 64], std::time::Instant)>>, Condvar)> =
             Arc::new((Mutex::new(None), Condvar::new()));
@@ -293,7 +294,7 @@ impl ControllerService {
         let worker_latency_metrics = Arc::clone(&latency_metrics);
         let join = thread::Builder::new()
             .name("controller-hub-hid".into())
-            .spawn(move || worker_loop(receiver, output_sender.clone(), worker_report, worker_state_cache, worker_latency_metrics))
+            .spawn(move || worker_loop(receiver, worker_output_sender, worker_report, worker_state_cache, worker_latency_metrics))
             .map_err(|error| format!("HID-Controller-Dienst konnte nicht gestartet werden: {error}"))?;
 
         let haptics = Arc::new(HapticWorkerHandle::new(output_sender)?);
