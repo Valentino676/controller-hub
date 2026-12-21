@@ -14,7 +14,12 @@ const MAX_BODY_BYTES: usize = 1024;
 #[derive(serde::Deserialize)]
 struct IncomingEvent {
     event: String,
+    #[serde(default)]
     intensity: f32,
+    #[serde(default)]
+    throttle: f32,
+    #[serde(default)]
+    brake: f32,
 }
 
 pub fn start(service: ControllerService) {
@@ -97,6 +102,24 @@ fn handle_connection(stream: TcpStream, service: &ControllerService) {
             return;
         }
     };
+    if event.event == "vehicle" {
+        if !event.throttle.is_finite() || !event.brake.is_finite()
+            || !(0.0..=1.0).contains(&event.throttle)
+            || !(0.0..=1.0).contains(&event.brake)
+        {
+            respond(stream, "400 Bad Request");
+            return;
+        }
+        match service.set_vehicle_trigger_input(event.throttle, event.brake) {
+            Ok(()) => respond(stream, "204 No Content"),
+            Err(error) => {
+                crate::diagnostics::record("fivem_bridge", &format!("vehicle_trigger_rejected error={error}"));
+                respond(stream, "503 Service Unavailable");
+            }
+        }
+        return;
+    }
+
     let kind = match event.event.as_str() {
         "damage" => HapticEventKind::Damage,
         _ => {
