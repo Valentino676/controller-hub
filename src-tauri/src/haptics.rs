@@ -190,6 +190,10 @@ impl HapticEngine {
             .max_by_key(|(_, queued)| event_priority(queued.event.kind))
             .map(|(index, _)| index)?;
         let queued = self.pending.remove(index)?;
+        // One coalesced burst produces one prioritized pulse. Discard the lower
+        // priority events from that same burst rather than leaving them stranded
+        // until an unrelated future event wakes the evaluator.
+        self.pending.clear();
         let event = queued.event;
         let scaled = (event.intensity * self.profile.intensity).clamp(0.0, 1.0);
         if scaled < self.profile.minimum_intensity {
@@ -276,7 +280,7 @@ mod tests {
         engine.push(event(HapticEventKind::MenuNavigation, 1.0, 10), 10);
         engine.push(event(HapticEventKind::Damage, 1.0, 11), 11);
         assert_eq!(engine.next_output(11).unwrap().priority, 5);
-        assert_eq!(engine.next_output(11).unwrap().priority, 1);
+        assert_eq!(engine.next_output(11), None);
     }
 
     #[test]
