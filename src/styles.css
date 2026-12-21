@@ -1838,14 +1838,30 @@ body { background: var(--hub-bg); }
 .dashboard-welcome { min-height: 76px; }
 
 
-/* Keep the dashboard layout; only correct the welcome heading offset. */
-.dashboard-page.dashboard-reference { padding-top: 96px; }
-/* The controller asset is already a 1000px transparent WebP; render it cleanly at native proportions. */
-.reference-controller-visual:after { content: none; }
+/* Responsive dashboard sizing: scale with the available viewport, preserve aspect ratio. */
+.dashboard-page.dashboard-reference {
+  padding-top: clamp(72px, 8vh, 104px);
+}
+.reference-controller-visual {
+  height: clamp(180px, 22vw, 240px);
+  min-width: 0;
+}
 .reference-controller-visual img {
-  width: 100%;
-  max-height: 220px;
+  display: block;
+  width: min(100%, 560px);
+  height: 100%;
+  max-height: 100%;
   object-fit: contain;
+  object-position: center;
   filter: none;
+  transform: none;
   image-rendering: auto;
+}
+@media (max-width: 1100px) {
+  .reference-controller-visual { height: clamp(160px, 24vw, 210px); }
+  .reference-controller-visual img { width: 100%; }
+}
+@media (max-height: 760px) {
+  .dashboard-page.dashboard-reference { padding-top: clamp(58px, 7vh, 78px); }
+  .reference-controller-visual { height: clamp(145px, 25vh, 190px); }
 }
