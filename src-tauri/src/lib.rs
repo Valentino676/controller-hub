@@ -3,6 +3,8 @@
 mod controller;
 mod diagnostics;
 mod games;
+mod haptics;
+
 
 use serde::Serialize;
 use tauri::{Manager, State};
