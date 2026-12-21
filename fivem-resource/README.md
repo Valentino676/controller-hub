@@ -1,7 +1,8 @@
 # Controller Hub — FiveM Haptic Event Resource
 
 This resource forwards the local player's damage events to Controller Hub over
-loopback HTTP. It does not read game memory and does not touch controller input.
+a small NUI-to-localhost bridge. It does not read game memory and does not
+touch controller input.
 
 ## Install
 
@@ -10,9 +11,11 @@ loopback HTTP. It does not read game memory and does not touch controller input.
 3. Start Controller Hub DEV and enable Haptic Intelligence.
 4. Join FiveM and test by taking damage.
 
-Controller Hub listens only on `127.0.0.1:47831`. The bridge accepts only
-small JSON POST requests for the `damage` event. If Controller Hub is closed
-or Haptic Intelligence is disabled, gameplay continues normally.
+FiveM client Lua does not expose arbitrary HTTP requests. The client event is
+therefore sent to a tiny, hidden NUI page, which posts it to
+`http://127.0.0.1:47831/event`. Controller Hub listens on loopback only and
+accepts only small JSON POST requests for the `damage` event. If Controller Hub
+is closed or Haptic Intelligence is disabled, gameplay continues normally.
 
 ## Current scope
 
