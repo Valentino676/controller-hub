@@ -131,23 +131,47 @@ impl HapticEngine {
             return EnqueueResult::InvalidIntensity;
         }
 
+        // Event timestamps use the same monotonic clock as the evaluator. A zero
+        // timestamp means "stamp on receipt" for integrations that cannot supply one.
+        let event_at_ms = if event.occurred_at_ms == 0 {
+            now_ms
+        } else {
+            event.occurred_at_ms.min(now_ms)
+        };
+        if now_ms.saturating_sub(event_at_ms) > EVENT_TTL.as_millis() as u64 {
+            return EnqueueResult::Duplicate;
+        }
         self.expire(now_ms);
         if self.last_event.is_some_and(|(kind, at)| {
-            kind == event.kind && now_ms.saturating_sub(at) <= DEDUP_WINDOW.as_millis() as u64
+            kind == event.kind && event_at_ms.saturating_sub(at) <= DEDUP_WINDOW.as_millis() as u64
         }) {
             return EnqueueResult::Duplicate;
         }
 
-        let queued = QueuedEvent { event, queued_at_ms: now_ms };
+        let queued = QueuedEvent { event, queued_at_ms: event_at_ms };
         let result = if self.pending.len() == MAX_PENDING_EVENTS {
-            self.pending.pop_front();
+            // Preserve high-value events under bursts: replace the oldest event
+            // among the lowest priority, but never evict a higher-priority event.
+            let lowest_priority = self.pending.iter()
+                .map(|item| event_priority(item.event.kind))
+                .min()
+                .unwrap_or(0);
+            if event_priority(event.kind) < lowest_priority {
+                return EnqueueResult::ReplacedOldest;
+            }
+            let replace_index = self.pending.iter().enumerate()
+                .filter(|(_, item)| event_priority(item.event.kind) == lowest_priority)
+                .min_by_key(|(_, item)| item.queued_at_ms)
+                .map(|(index, _)| index)
+                .unwrap_or(0);
+            self.pending.remove(replace_index);
             self.pending.push_back(queued);
             EnqueueResult::ReplacedOldest
         } else {
             self.pending.push_back(queued);
             EnqueueResult::Accepted
         };
-        self.last_event = Some((event.kind, now_ms));
+        self.last_event = Some((event.kind, event_at_ms));
         result
     }
 
@@ -262,7 +286,7 @@ mod tests {
     }
 
     #[test]
-    fn queue_is_bounded_and_replaces_oldest_event() {
+    fn queue_is_bounded_and_replaces_lowest_priority_oldest_event() {
         let mut engine = enabled_engine();
         // Keep all entries inside the 500ms TTL and space repeated event
         // kinds beyond the 45ms deduplication window.
@@ -280,6 +304,7 @@ mod tests {
         assert_eq!(engine.pending_len(), MAX_PENDING_EVENTS);
         assert_eq!(engine.push(event(HapticEventKind::Impact, 0.8, 400), 400), EnqueueResult::ReplacedOldest);
         assert_eq!(engine.pending_len(), MAX_PENDING_EVENTS);
+        assert_eq!(engine.next_output(400).unwrap().priority, 5);
     }
 
     #[test]
