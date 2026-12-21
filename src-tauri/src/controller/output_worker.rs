@@ -31,7 +31,18 @@ impl OutputWorkerHandle {
             .spawn(move || {
                 let mut runtime = OutputRuntime::new();
                 loop {
-                    match receiver.recv_timeout(Duration::from_millis(5)) {
+                    let received = match runtime.next_deadline_wait() {
+                        Some(wait) => receiver.recv_timeout(wait),
+                        None => match receiver.recv() {
+                            Ok(command) => {
+                                runtime.handle(command);
+                                runtime.tick();
+                                continue;
+                            }
+                            Err(_) => break,
+                        },
+                    };
+                    match received {
                         Ok(OutputCommand::Shutdown) => break,
                         Ok(command) => runtime.handle(command),
                         Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -135,6 +146,21 @@ impl OutputRuntime {
         }
     }
 
+    #[cfg(target_os = "windows")]
+    fn next_deadline_wait(&self) -> Option<Duration> {
+        let now = Instant::now();
+        [self.rumble_stop_at, self.next_open_attempt]
+            .into_iter()
+            .flatten()
+            .map(|deadline| deadline.saturating_duration_since(now))
+            .min()
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    fn next_deadline_wait(&self) -> Option<Duration> {
+        None
+    }
+
     fn tick(&mut self) {
         #[cfg(target_os = "windows")]
         {
@@ -227,10 +253,12 @@ impl OutputRuntime {
             match hidapi::HidApi::new() {
                 Ok(api) => self.api = Some(api),
                 Err(error) => {
-                    crate::diagnostics::record(
-                        "hid_output",
-                        &format!("hidapi_init_failed_attempt_{}: {error}", self.open_attempts),
-                    );
+                    if self.open_attempts == 1 || self.open_attempts % 10 == 0 {
+                        crate::diagnostics::record(
+                            "hid_output",
+                            &format!("hidapi_init_retry_{}: {error}", self.open_attempts),
+                        );
+                    }
                     self.schedule_open_retry();
                     return;
                 }
@@ -243,6 +271,8 @@ impl OutputRuntime {
                 self.device = Some(device);
                 self.path = Some(path);
                 self.product_id = Some(product_id);
+                self.open_attempts = 0;
+                self.next_open_attempt = None;
                 crate::diagnostics::record("hid_output", "separate_output_handle_opened");
                 if let Err(error) = self.initialize_default_leds() {
                     crate::diagnostics::record("hid_output", &format!("led_init_failed: {error}"));
@@ -251,10 +281,12 @@ impl OutputRuntime {
                 }
             }
             Err(error) => {
-                crate::diagnostics::record(
-                    "hid_output",
-                    &format!("separate_output_handle_open_failed_attempt_{}: {error}", self.open_attempts),
-                );
+                if self.open_attempts == 1 || self.open_attempts % 10 == 0 {
+                    crate::diagnostics::record(
+                        "hid_output",
+                        &format!("separate_output_handle_retry_{}: {error}", self.open_attempts),
+                    );
+                }
                 self.schedule_open_retry();
             }
         }
@@ -263,7 +295,11 @@ impl OutputRuntime {
     #[cfg(target_os = "windows")]
     fn schedule_open_retry(&mut self) {
         if self.pending_path.is_some() {
-            self.next_open_attempt = Some(Instant::now() + Duration::from_millis(500));
+            // Back off retries (0.5s, 1s, 2s, 4s, then 5s) to avoid
+            // repeatedly waking the output worker or flooding diagnostics.
+            let exponent = self.open_attempts.saturating_sub(1).min(4);
+            let delay_ms = (500u64.saturating_mul(1u64 << exponent)).min(5_000);
+            self.next_open_attempt = Some(Instant::now() + Duration::from_millis(delay_ms));
         }
     }
 
