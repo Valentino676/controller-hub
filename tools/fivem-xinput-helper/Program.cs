@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO.Pipes;
 using System.Security.AccessControl;
 using System.Security.Principal;
@@ -69,13 +70,25 @@ internal static class Program
                 WritePipeLine(pipe, "READY:Treiber vorhanden · Version " + driverVersion);
 
                 var report = new byte[ReportLength];
+                var stageMetrics = new HelperStageMetrics(startupLog);
                 while (true)
                 {
                     try { pipe.ReadExactly(report); }
                     catch (EndOfStreamException) { break; }
 
+                    // Measure only work after the complete report reaches the
+                    // elevated helper. Aggregation is in-memory; disk I/O occurs
+                    // once per reporting window, never on every controller input.
+                    var mappingStarted = Stopwatch.GetTimestamp();
                     var state = MapDualSenseReport(report, profile);
-                    if (state.HasValue) controller.SubmitState(state.Value);
+                    var mappingTicks = Stopwatch.GetTimestamp() - mappingStarted;
+                    if (state.HasValue)
+                    {
+                        var submitStarted = Stopwatch.GetTimestamp();
+                        controller.SubmitState(state.Value);
+                        var submitTicks = Stopwatch.GetTimestamp() - submitStarted;
+                        stageMetrics.Record(mappingTicks, submitTicks);
+                    }
                 }
             }
             catch (Exception ex)
@@ -132,6 +145,54 @@ internal static class Program
         {
             Console.Error.WriteLine(ex.GetType().Name + ": " + ex.Message);
             return 1;
+        }
+    }
+
+    private sealed class HelperStageMetrics
+    {
+        private readonly string _logPath;
+        private long _samples;
+        private long _mappingTicks;
+        private long _submitTicks;
+        private long _maxMappingTicks;
+        private long _maxSubmitTicks;
+        private long _windowStarted = Stopwatch.GetTimestamp();
+
+        public HelperStageMetrics(string logPath) => _logPath = logPath;
+
+        public void Record(long mappingTicks, long submitTicks)
+        {
+            _samples++;
+            _mappingTicks += mappingTicks;
+            _submitTicks += submitTicks;
+            _maxMappingTicks = Math.Max(_maxMappingTicks, mappingTicks);
+            _maxSubmitTicks = Math.Max(_maxSubmitTicks, submitTicks);
+
+            if (Stopwatch.GetElapsedTime(_windowStarted) < TimeSpan.FromSeconds(5))
+                return;
+
+            var frequency = (double)Stopwatch.Frequency;
+            var mappingAverageMs = _samples == 0 ? 0 : _mappingTicks * 1000.0 / frequency / _samples;
+            var submitAverageMs = _samples == 0 ? 0 : _submitTicks * 1000.0 / frequency / _samples;
+            var mappingMaxMs = _maxMappingTicks * 1000.0 / frequency;
+            var submitMaxMs = _maxSubmitTicks * 1000.0 / frequency;
+            try
+            {
+                File.AppendAllText(_logPath,
+                    $"helper_latency samples={_samples} map_avg_ms={mappingAverageMs:F4} map_max_ms={mappingMaxMs:F4} submit_avg_ms={submitAverageMs:F4} submit_max_ms={submitMaxMs:F4}{Environment.NewLine}",
+                    Encoding.UTF8);
+            }
+            catch
+            {
+                // Diagnostics must never interrupt controller forwarding.
+            }
+
+            _samples = 0;
+            _mappingTicks = 0;
+            _submitTicks = 0;
+            _maxMappingTicks = 0;
+            _maxSubmitTicks = 0;
+            _windowStarted = Stopwatch.GetTimestamp();
         }
     }
 

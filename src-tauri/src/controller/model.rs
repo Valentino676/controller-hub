@@ -155,6 +155,12 @@ pub struct HidLatencyMetrics {
     pub forward_count: u64,
     pub average_forward_age_us: Option<f64>,
     pub maximum_forward_age_us: Option<u64>,
+    pub p50_forward_age_us: Option<u64>,
+    pub p95_forward_age_us: Option<u64>,
+    pub p99_forward_age_us: Option<u64>,
     pub average_pipe_write_us: Option<f64>,
     pub maximum_pipe_write_us: Option<u64>,
+    pub p50_pipe_write_us: Option<u64>,
+    pub p95_pipe_write_us: Option<u64>,
+    pub p99_pipe_write_us: Option<u64>,
 }

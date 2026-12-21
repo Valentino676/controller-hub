@@ -29,8 +29,10 @@ struct LatencyAccumulator {
     forward_count: u64,
     forward_age_total_us: u128,
     maximum_forward_age_us: u64,
+    forward_ages_us: VecDeque<u64>,
     pipe_write_total_us: u128,
     maximum_pipe_write_us: u64,
+    pipe_write_durations_us: VecDeque<u64>,
     expected_interval_us: Option<f64>,
 }
 
@@ -38,6 +40,7 @@ impl LatencyAccumulator {
     const MAX_INTERVALS: usize = 4096;
     const DELAY_THRESHOLD: f64 = 1.5;
     const BASELINE_ALPHA: f64 = 0.05;
+    const MAX_STAGE_SAMPLES: usize = 4096;
 
     fn record_report(&mut self, received_at: Instant) {
         self.report_count = self.report_count.saturating_add(1);
@@ -86,6 +89,15 @@ impl LatencyAccumulator {
             let variance = sorted.iter().map(|v| (*v as f64 - mean).powi(2)).sum::<f64>() / count as f64;
             variance.sqrt()
         });
+        let mut forward_ages: Vec<u64> = self.forward_ages_us.iter().copied().collect();
+        forward_ages.sort_unstable();
+        let mut pipe_writes: Vec<u64> = self.pipe_write_durations_us.iter().copied().collect();
+        pipe_writes.sort_unstable();
+        let stage_percentile = |values: &[u64], p: f64| -> Option<u64> {
+            (!values.is_empty()).then(|| {
+                values[((values.len() as f64 * p).ceil() as usize).saturating_sub(1).min(values.len() - 1)]
+            })
+        };
         HidLatencyMetrics {
             connected: self.last_report_at.is_some(),
             report_count: self.report_count,
@@ -102,8 +114,14 @@ impl LatencyAccumulator {
             forward_count: self.forward_count,
             average_forward_age_us: (self.forward_count > 0).then(|| self.forward_age_total_us as f64 / self.forward_count as f64),
             maximum_forward_age_us: (self.forward_count > 0).then_some(self.maximum_forward_age_us),
+            p50_forward_age_us: stage_percentile(&forward_ages, 0.50),
+            p95_forward_age_us: stage_percentile(&forward_ages, 0.95),
+            p99_forward_age_us: stage_percentile(&forward_ages, 0.99),
             average_pipe_write_us: (self.forward_count > 0).then(|| self.pipe_write_total_us as f64 / self.forward_count as f64),
             maximum_pipe_write_us: (self.forward_count > 0).then_some(self.maximum_pipe_write_us),
+            p50_pipe_write_us: stage_percentile(&pipe_writes, 0.50),
+            p95_pipe_write_us: stage_percentile(&pipe_writes, 0.95),
+            p99_pipe_write_us: stage_percentile(&pipe_writes, 0.99),
         }
     }
 
@@ -111,8 +129,16 @@ impl LatencyAccumulator {
         self.forward_count = self.forward_count.saturating_add(1);
         self.forward_age_total_us = self.forward_age_total_us.saturating_add(report_age_us as u128);
         self.maximum_forward_age_us = self.maximum_forward_age_us.max(report_age_us);
+        self.forward_ages_us.push_back(report_age_us);
+        if self.forward_ages_us.len() > Self::MAX_STAGE_SAMPLES {
+            self.forward_ages_us.pop_front();
+        }
         self.pipe_write_total_us = self.pipe_write_total_us.saturating_add(pipe_write_us as u128);
         self.maximum_pipe_write_us = self.maximum_pipe_write_us.max(pipe_write_us);
+        self.pipe_write_durations_us.push_back(pipe_write_us);
+        if self.pipe_write_durations_us.len() > Self::MAX_STAGE_SAMPLES {
+            self.pipe_write_durations_us.pop_front();
+        }
     }
 
     fn reset_connection(&mut self) {
@@ -275,18 +301,44 @@ fn worker_loop(
     let mut runtime = HidRuntime::new(latest_report, Arc::clone(&latency_metrics));
 
     loop {
-        match receiver.recv_timeout(Duration::from_millis(1)) {
-            Ok(WorkerCommand::ApplyTriggerPreset { name, reply }) => {
-                let result = runtime.apply_trigger_preset(&name);
-                let _ = reply.send(result);
+        #[cfg(target_os = "windows")]
+        {
+            // Do not put an extra 1 ms command-channel wait in front of every HID
+            // read. The HID read itself is already bounded by read_timeout(1), so
+            // checking commands non-blockingly removes an avoidable wait from the
+            // input hot path while preserving prompt shutdown and output commands.
+            match receiver.try_recv() {
+                Ok(WorkerCommand::ApplyTriggerPreset { name, reply }) => {
+                    let result = runtime.apply_trigger_preset(&name);
+                    let _ = reply.send(result);
+                }
+                Ok(WorkerCommand::TestRumble(reply)) => {
+                    let result = runtime.start_rumble_test();
+                    let _ = reply.send(result);
+                }
+                Ok(WorkerCommand::Shutdown) => break,
+                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Disconnected) => break,
             }
-            Ok(WorkerCommand::TestRumble(reply)) => {
-                let result = runtime.start_rumble_test();
-                let _ = reply.send(result);
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            // Non-Windows builds do not run the HID polling tick. Keep the
+            // command worker parked instead of spinning when no device backend
+            // is available on this platform.
+            match receiver.recv_timeout(Duration::from_millis(10)) {
+                Ok(WorkerCommand::ApplyTriggerPreset { name, reply }) => {
+                    let result = runtime.apply_trigger_preset(&name);
+                    let _ = reply.send(result);
+                }
+                Ok(WorkerCommand::TestRumble(reply)) => {
+                    let result = runtime.start_rumble_test();
+                    let _ = reply.send(result);
+                }
+                Ok(WorkerCommand::Shutdown) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
-            Ok(WorkerCommand::Shutdown) => break,
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
 
         // All discovery, input reads and output writes happen on this one thread.
@@ -732,7 +784,7 @@ fn parse_input_report(data: &[u8], bus: hidapi::BusType) -> Option<ControllerInp
 
 #[cfg(test)]
 mod tests {
-    use super::ControllerService;
+    use super::{ControllerService, LatencyAccumulator};
     use std::thread;
 
     #[test]
@@ -758,6 +810,33 @@ mod tests {
 
         assert!(service.state().is_ok());
         assert!(clone.state().is_ok());
+    }
+
+    #[test]
+    fn latency_stage_percentiles_report_p50_p95_and_p99() {
+        let mut metrics = LatencyAccumulator::default();
+        for value in [10, 20, 30, 40] {
+            metrics.record_forward(value, value * 2);
+        }
+
+        let snapshot = metrics.snapshot();
+        assert_eq!(snapshot.p50_forward_age_us, Some(20));
+        assert_eq!(snapshot.p95_forward_age_us, Some(40));
+        assert_eq!(snapshot.p99_forward_age_us, Some(40));
+        assert_eq!(snapshot.p50_pipe_write_us, Some(40));
+        assert_eq!(snapshot.p95_pipe_write_us, Some(80));
+        assert_eq!(snapshot.p99_pipe_write_us, Some(80));
+    }
+
+    #[test]
+    fn latency_stage_samples_remain_bounded() {
+        let mut metrics = LatencyAccumulator::default();
+        for value in 0..(LatencyAccumulator::MAX_STAGE_SAMPLES as u64 + 100) {
+            metrics.record_forward(value, value);
+        }
+
+        assert_eq!(metrics.forward_ages_us.len(), LatencyAccumulator::MAX_STAGE_SAMPLES);
+        assert_eq!(metrics.pipe_write_durations_us.len(), LatencyAccumulator::MAX_STAGE_SAMPLES);
     }
 
     #[test]
