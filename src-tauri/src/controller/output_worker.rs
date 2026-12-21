@@ -187,7 +187,7 @@ impl OutputRuntime {
             let effect = |value: u8| {
                 if value < 12 { return TriggerEffect::Off; }
                 let level = u16::from(value);
-                let strength = (1 + (level * 7 / 255)) as u8;
+                let strength = (2 + (level * 6 / 255)) as u8;
                 let position = (9 - (level * 6 / 255)) as u8;
                 TriggerEffect::Feedback { position, strength }
             };
@@ -217,7 +217,9 @@ impl OutputRuntime {
     fn apply_trigger_preset(&mut self, name: &str) -> Result<(), String> {
         #[cfg(target_os = "windows")]
         {
-            self.write_feedback(super::output::preset(name)?)
+            let result = self.write_feedback(super::output::preset(name)?);
+            if result.is_ok() { self.vehicle_triggers = None; }
+            result
         }
         #[cfg(not(target_os = "windows"))]
         {
@@ -369,6 +371,7 @@ impl OutputRuntime {
         self.path = None;
         self.product_id = None;
         self.rumble_stop_at = None;
+        self.vehicle_triggers = None;
     }
 
     #[cfg(target_os = "windows")]
