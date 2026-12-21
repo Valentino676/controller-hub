@@ -8,20 +8,33 @@
 <body>
 <script>
   const endpoint = 'http://127.0.0.1:47831/event';
+  let lastVehiclePostAt = 0;
 
   window.addEventListener('message', async (event) => {
     const message = event.data;
-    if (!message || message.type !== 'controller-hub:damage') return;
+    if (!message) return;
+    let payload;
+    if (message.type === 'controller-hub:damage') {
+      payload = { event: 'damage', intensity: Number(message.intensity) };
+    } else if (message.type === 'controller-hub:vehicle') {
+      const now = Date.now();
+      if (now - lastVehiclePostAt < 90) return;
+      lastVehiclePostAt = now;
+      payload = {
+        event: 'vehicle',
+        throttle: Number(message.throttle),
+        brake: Number(message.brake)
+      };
+    } else {
+      return;
+    }
 
     try {
       await fetch(endpoint, {
         method: 'POST',
         mode: 'cors',
         headers: { 'Content-Type': 'text/plain' },
-        body: JSON.stringify({
-          event: 'damage',
-          intensity: Number(message.intensity)
-        }),
+        body: JSON.stringify(payload),
         cache: 'no-store'
       });
     } catch (_) {
