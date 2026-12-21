@@ -143,6 +143,8 @@ pub struct HidLatencyMetrics {
     pub connected: bool,
     pub report_count: u64,
     pub interval_samples: usize,
+    /// Most recent USB report intervals, oldest first, for the live dashboard sparkline.
+    pub recent_intervals_us: Vec<u64>,
     pub average_interval_us: Option<f64>,
     pub median_interval_us: Option<f64>,
     pub p95_interval_us: Option<f64>,
