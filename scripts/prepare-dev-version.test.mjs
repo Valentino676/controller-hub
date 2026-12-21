@@ -44,10 +44,10 @@ test('updates every manifest and lockfile to the same increasing development ver
     const cargoToml = readFileSync(join(directory, 'src-tauri/Cargo.toml'), 'utf8');
     const cargoLock = readFileSync(join(directory, 'src-tauri/Cargo.lock'), 'utf8');
 
-    assert.equal(packageJson.version, '0.2.1-dev.1.0.0');
-    assert.equal(packageLock.version, '0.2.1-dev.1.0.0');
-    assert.equal(packageLock.packages[''].version, '0.2.1-dev.1.0.0');
-    assert.equal(tauri.version, '0.2.1-dev.1.0.0');
+    assert.equal(packageJson.version, '0.2.1-dev.1.1.0');
+    assert.equal(packageLock.version, '0.2.1-dev.1.1.0');
+    assert.equal(packageLock.packages[''].version, '0.2.1-dev.1.1.0');
+    assert.equal(tauri.version, '0.2.1-dev.1.1.0');
     assert.match(cargoToml, /^version = "0\.2\.1-dev\.1\.0\.0"$/m);
     assert.match(cargoLock, /^version = "0\.2\.1-dev\.1\.0\.0"$/m);
   } finally {
@@ -73,9 +73,9 @@ test('rejects mismatched source lockfiles before changing any file', () => {
 test('rejects invalid base versions and missing run metadata', () => {
   const directory = createFixture();
   try {
-    const invalidVersion = run(directory, ['0.2'], '37', '1');
+    const invalidVersion = run(directory, ['0.2'], '37');
     assert.notEqual(invalidVersion.status, 0);
-    assert.match(invalidVersion.stderr, /stable SemVer/);
+    assert.match(invalidVersion.stderr, /development version prefix/);
 
     const missingSequence = run(directory, ['0.2.1-dev.1.1'], '');
     assert.notEqual(missingSequence.status, 0);
