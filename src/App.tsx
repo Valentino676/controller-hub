@@ -75,7 +75,7 @@ const nav = [
   { id: "profiles", label: "Profile", Icon: SlidersHorizontal },
   { id: "games", label: "Spiele", Icon: Gamepad2 },
   { id: "controller", label: "Controller", Icon: Gamepad2 },
-  { id: "haptics", label: "Haptik-Intelligenz", Icon: BrainCircuit },
+  { id: "haptics", label: "HAPTIC INTELLIGENCE", Icon: BrainCircuit },
   ...(FIVEM_ENABLED ? [{ id: "latency", label: "Latency Lab", Icon: Activity }] : []),
   { id: "updates", label: "Updates", Icon: Download },
   { id: "settings", label: "Einstellungen", Icon: Settings },
