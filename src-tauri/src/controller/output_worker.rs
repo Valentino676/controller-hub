@@ -195,6 +195,12 @@ impl OutputRuntime {
             let left = effect(brake);
             let next = (right, left);
             if self.vehicle_triggers == Some(next) { return; }
+            // While disconnected, remember the latest requested state without
+            // repeatedly attempting writes. A successful reopen clears this cache.
+            if self.device.is_none() {
+                self.vehicle_triggers = Some(next);
+                return;
+            }
             let mut feedback = super::output::UsbFeedback::default();
             if self.vehicle_triggers.map(|old| old.0) != Some(right) {
                 feedback.right_trigger = right;
@@ -303,6 +309,7 @@ impl OutputRuntime {
                 self.product_id = Some(product_id);
                 self.open_attempts = 0;
                 self.next_open_attempt = None;
+                self.vehicle_triggers = None;
                 crate::diagnostics::record("hid_output", "separate_output_handle_opened");
                 if let Err(error) = self.initialize_default_leds() {
                     crate::diagnostics::record("hid_output", &format!("led_init_failed: {error}"));
