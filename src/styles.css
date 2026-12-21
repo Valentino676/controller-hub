@@ -1527,3 +1527,213 @@ html, body, #root { min-width: 0; width: 100%; }
     radial-gradient(ellipse 95% 22% at -20% 100%, transparent 58%, rgba(0,105,255,.10) 60%, rgba(0,153,255,.36) 61%, rgba(0,88,255,.12) 63%, transparent 68%),
     linear-gradient(180deg, #050c1b 0%, #061329 70%, #07152b 100%);
 }
+
+
+/* Final dashboard tile system: consistent proportions across every card and inner tile. */
+.dashboard-page.dashboard-reference {
+  gap: 18px;
+}
+.reference-top-grid,
+.reference-middle-grid,
+.reference-bottom-grid {
+  display: grid;
+  align-items: stretch;
+  gap: 18px;
+  min-width: 0;
+}
+.reference-top-grid {
+  grid-template-columns: minmax(0, 1.08fr) minmax(360px, .92fr);
+}
+.reference-middle-grid {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+.reference-bottom-grid {
+  grid-template-columns: minmax(0, 1.12fr) minmax(0, .94fr) minmax(0, 1.12fr);
+}
+.reference-panel {
+  min-width: 0;
+  height: 100%;
+  border-radius: 16px;
+  padding: 18px;
+  border: 1px solid rgba(76, 151, 238, .34);
+  background: linear-gradient(145deg, rgba(10, 28, 52, .96), rgba(4, 14, 29, .98));
+  box-shadow: 0 10px 28px rgba(0, 0, 0, .22), inset 0 1px rgba(255,255,255,.045);
+}
+.reference-controller,
+.reference-profile {
+  min-height: 270px;
+}
+.reference-controller {
+  grid-template-columns: minmax(0, 1fr) minmax(230px, .9fr);
+  gap: 18px;
+}
+.reference-controller-visual {
+  min-height: 220px;
+  height: 100%;
+}
+.reference-controller-visual img {
+  max-width: 100%;
+  max-height: 220px;
+  object-fit: contain;
+}
+.reference-controller-info {
+  gap: 11px;
+}
+.reference-profile {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+}
+.reference-profile-current {
+  min-height: 72px;
+  border-radius: 13px;
+}
+.reference-profile-actions {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 9px;
+  margin-top: auto;
+  padding-top: 16px;
+}
+.reference-profile-actions button {
+  min-width: 0;
+  min-height: 42px;
+  padding: 0 8px;
+  white-space: nowrap;
+  border-radius: 11px;
+}
+.reference-quick,
+.reference-games {
+  min-height: 196px;
+  padding: 17px 18px;
+}
+.reference-panel-heading {
+  gap: 12px;
+  margin-bottom: 15px;
+}
+.reference-panel-heading h2 {
+  font-size: 18px;
+  letter-spacing: -.2px;
+}
+.reference-action-grid,
+.reference-game-grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+.reference-action-grid button,
+.reference-game-grid button {
+  min-width: 0;
+  min-height: 112px;
+  padding: 10px 7px;
+  gap: 9px;
+  border-radius: 12px;
+  border: 1px solid rgba(81, 151, 225, .34);
+  background: linear-gradient(145deg, rgba(19, 45, 77, .92), rgba(7, 20, 39, .98));
+  transition: border-color .16s ease, background .16s ease, transform .16s ease;
+}
+.reference-action-grid button:hover,
+.reference-game-grid button:hover {
+  border-color: rgba(0, 157, 255, .9);
+  background: linear-gradient(145deg, rgba(20, 66, 111, .96), rgba(8, 29, 55, .98));
+  transform: translateY(-1px);
+}
+.reference-action-grid button svg,
+.reference-game-grid button svg {
+  width: 25px;
+  height: 25px;
+}
+.reference-action-grid button span,
+.reference-game-grid button span {
+  font-size: 11px;
+  line-height: 1.3;
+}
+.reference-games-heading {
+  min-height: 48px;
+  margin-bottom: 12px;
+  padding-inline: 3px;
+}
+.reference-games-heading strong {
+  font-size: 18px;
+}
+.reference-games-heading small {
+  font-size: 11px;
+}
+.reference-game-grid button {
+  min-height: 110px;
+}
+.reference-bottom-grid .reference-panel {
+  min-height: 174px;
+  padding: 16px 17px;
+  border-radius: 15px;
+}
+.reference-bottom-grid .reference-panel-heading {
+  margin-bottom: 13px;
+}
+.reference-driver,
+.reference-updates {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+.reference-driver p,
+.reference-updates p {
+  margin: 0 0 12px 37px;
+  line-height: 1.45;
+}
+.reference-driver button,
+.reference-updates button {
+  min-height: 38px;
+  margin: auto 0 0 37px;
+  border-radius: 10px;
+}
+.reference-updates .reference-version-pill {
+  margin: 0 0 12px 37px;
+}
+.reference-latency {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+}
+.reference-latency-visual {
+  min-height: 62px;
+}
+.reference-latency-footer {
+  margin-top: auto;
+}
+@media (min-width: 1500px) {
+  .reference-top-grid { grid-template-columns: minmax(0, 1.08fr) minmax(390px, .92fr); }
+  .reference-controller, .reference-profile { min-height: 286px; }
+  .reference-quick, .reference-games { min-height: 204px; }
+  .reference-bottom-grid .reference-panel { min-height: 180px; }
+}
+@media (max-width: 1100px) {
+  .reference-top-grid { grid-template-columns: minmax(0, 1fr) minmax(0, .9fr); }
+  .reference-profile-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .reference-action-grid, .reference-game-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 820px) {
+  .reference-top-grid, .reference-middle-grid, .reference-bottom-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .reference-controller, .reference-profile,
+  .reference-quick, .reference-games,
+  .reference-bottom-grid .reference-panel {
+    min-height: 0;
+  }
+  .reference-controller {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+  .reference-profile-actions { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .reference-action-grid, .reference-game-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+@media (max-width: 560px) {
+  .dashboard-page.dashboard-reference { gap: 12px; }
+  .reference-top-grid, .reference-middle-grid, .reference-bottom-grid { gap: 12px; }
+  .reference-panel { padding: 14px; border-radius: 13px; }
+  .reference-controller { grid-template-columns: minmax(0, 1fr); }
+  .reference-controller-visual { min-height: 150px; height: 150px; }
+  .reference-controller-visual img { max-height: 150px; }
+  .reference-profile-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .reference-action-grid, .reference-game-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .reference-bottom-grid .reference-panel { padding: 14px; }
+}
