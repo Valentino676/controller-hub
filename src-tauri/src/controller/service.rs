@@ -177,8 +177,31 @@ impl HapticWorkerHandle {
                     match command {
                         HapticWorkerCommand::SetProfile(profile) => engine.set_profile(profile),
                         HapticWorkerCommand::Event(event) => {
+                            // Drain only already-queued haptic messages. This lets the
+                            // engine rank a burst of events together without adding a
+                            // timer/sleep or touching the controller input thread.
                             let now_ms = clock_origin.elapsed().as_millis().min(u64::MAX as u128) as u64;
                             let _ = engine.push(event, now_ms);
+                            let mut shutting_down = false;
+                            loop {
+                                match receiver.try_recv() {
+                                    Ok(HapticWorkerCommand::Event(next)) => {
+                                        let at_ms = clock_origin.elapsed().as_millis().min(u64::MAX as u128) as u64;
+                                        let _ = engine.push(next, at_ms);
+                                    }
+                                    Ok(HapticWorkerCommand::SetProfile(profile)) => engine.set_profile(profile),
+                                    Ok(HapticWorkerCommand::Shutdown) => {
+                                        shutting_down = true;
+                                        break;
+                                    }
+                                    Err(mpsc::TryRecvError::Empty) => break,
+                                    Err(mpsc::TryRecvError::Disconnected) => {
+                                        shutting_down = true;
+                                        break;
+                                    }
+                                }
+                            }
+
                             let now_ms = clock_origin.elapsed().as_millis().min(u64::MAX as u128) as u64;
                             if let Some(output) = engine.next_output(now_ms) {
                                 if !is_silent(output) {
@@ -189,6 +212,7 @@ impl HapticWorkerHandle {
                                     });
                                 }
                             }
+                            if shutting_down { break; }
                         }
                         HapticWorkerCommand::Shutdown => break,
                     }
