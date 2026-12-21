@@ -759,6 +759,30 @@ mod tests {
         assert!(service.state().is_ok());
         assert!(clone.state().is_ok());
     }
+
+    #[test]
+    fn report_waiter_wakes_when_hid_report_is_published() {
+        use std::time::{Duration, Instant};
+
+        let service = ControllerService::new().expect("worker should start");
+        let publisher = service.clone();
+        let waiter = thread::spawn(move || {
+            publisher.wait_for_input_report_with_age(None, Duration::from_secs(2))
+        });
+
+        // Allow the waiter to enter the condition-variable wait before publishing.
+        thread::sleep(Duration::from_millis(20));
+        let report = [0x01; 64];
+        let received_at = Instant::now();
+        *service.latest_report.0.lock().unwrap() = Some((report, received_at));
+        service.latest_report.1.notify_one();
+
+        let received = waiter.join().expect("waiter thread should finish")
+            .expect("published report should wake waiter");
+        assert_eq!(received.0, report);
+        assert!(received.1 < 100_000, "report should be returned without a polling delay");
+        assert_eq!(received.2, received_at);
+    }
 }
 
 #[cfg(all(test, target_os = "windows"))]
