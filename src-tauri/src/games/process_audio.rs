@@ -115,6 +115,9 @@ mod platform {
         client.start_stream()
             .map_err(|error| format!("WASAPI-Audioaufnahme konnte nicht gestartet werden: {error}"))?;
 
+        let mut bytes = vec![0_u8; 8_192 * 2 * std::mem::size_of::<f32>()];
+        let mut mono = Vec::with_capacity(8_192);
+
         while !stop.load(Ordering::Acquire) {
             let packet_frames = capture.get_next_packet_size()
                 .map_err(|error| format!("WASAPI-Paketstatus fehlgeschlagen: {error}"))?
@@ -131,16 +134,15 @@ mod platform {
                 return Err(format!("Ungewöhnlich großes Audio-Paket verworfen: {packet_frames} Frames."));
             }
 
-            let mut bytes = vec![0_u8; packet_frames as usize * 2 * std::mem::size_of::<f32>()];
-            let (frames_read, _info) = capture.read_from_device(&mut bytes)
+            let required_bytes = packet_frames as usize * 2 * std::mem::size_of::<f32>();
+            let (frames_read, _info) = capture.read_from_device(&mut bytes[..required_bytes])
                 .map_err(|error| format!("WASAPI-Audio konnte nicht gelesen werden: {error}"))?;
 
             if frames_read == 0 {
                 continue;
             }
 
-            let sample_count = frames_read as usize * 2;
-            let mut mono = Vec::with_capacity(frames_read as usize);
+            mono.clear();
             for frame in 0..frames_read as usize {
                 let left_offset = frame * 8;
                 let right_offset = left_offset + 4;
@@ -152,7 +154,7 @@ mod platform {
                 mono.push(((left + right) * 0.5).clamp(-1.0, 1.0));
             }
 
-            if mono.is_empty() || sample_count == 0 {
+            if mono.is_empty() {
                 continue;
             }
 
