@@ -69,6 +69,7 @@ impl HapticOutput {
 pub enum EnqueueResult {
     Accepted,
     ReplacedOldest,
+    DroppedLowPriority,
     Duplicate,
     Disabled,
     InvalidIntensity,
@@ -158,7 +159,7 @@ impl HapticEngine {
                 .min()
                 .unwrap_or(0);
             if event_priority(event.kind) < lowest_priority {
-                return EnqueueResult::ReplacedOldest;
+                return EnqueueResult::DroppedLowPriority;
             }
             let replace_index = self.pending.iter().enumerate()
                 .filter(|(_, item)| event_priority(item.event.kind) == lowest_priority)
@@ -304,6 +305,27 @@ mod tests {
         }
         assert_eq!(engine.pending_len(), MAX_PENDING_EVENTS);
         assert_eq!(engine.push(event(HapticEventKind::Impact, 0.8, 400), 400), EnqueueResult::ReplacedOldest);
+        assert_eq!(engine.pending_len(), MAX_PENDING_EVENTS);
+        assert_eq!(engine.next_output(400).unwrap().priority, 5);
+    }
+
+    #[test]
+    fn low_priority_event_cannot_evict_higher_priority_events() {
+        let mut engine = enabled_engine();
+        let kinds = [
+            HapticEventKind::Damage,
+            HapticEventKind::Impact,
+            HapticEventKind::Landing,
+            HapticEventKind::WeaponFire,
+        ];
+        for index in 0..MAX_PENDING_EVENTS {
+            let at = index as u64 * 10;
+            engine.push(event(kinds[index % kinds.len()], 0.5, at), at);
+        }
+        assert_eq!(
+            engine.push(event(HapticEventKind::MenuNavigation, 0.9, 400), 400),
+            EnqueueResult::DroppedLowPriority
+        );
         assert_eq!(engine.pending_len(), MAX_PENDING_EVENTS);
         assert_eq!(engine.next_output(400).unwrap().priority, 5);
     }
