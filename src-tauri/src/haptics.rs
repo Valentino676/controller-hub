@@ -264,12 +264,21 @@ mod tests {
     #[test]
     fn queue_is_bounded_and_replaces_oldest_event() {
         let mut engine = enabled_engine();
+        // Keep all entries inside the 500ms TTL and space repeated event
+        // kinds beyond the 45ms deduplication window.
+        let kinds = [
+            HapticEventKind::MenuNavigation,
+            HapticEventKind::Impact,
+            HapticEventKind::WeaponFire,
+            HapticEventKind::Landing,
+            HapticEventKind::Damage,
+        ];
         for index in 0..MAX_PENDING_EVENTS {
-            let at = index as u64 * 100;
-            engine.push(event(HapticEventKind::MenuNavigation, 0.5, at), at);
+            let at = index as u64 * 10;
+            engine.push(event(kinds[index % kinds.len()], 0.5, at), at);
         }
         assert_eq!(engine.pending_len(), MAX_PENDING_EVENTS);
-        assert_eq!(engine.push(event(HapticEventKind::Damage, 0.8, 10_000), 10_000), EnqueueResult::ReplacedOldest);
+        assert_eq!(engine.push(event(HapticEventKind::Impact, 0.8, 400), 400), EnqueueResult::ReplacedOldest);
         assert_eq!(engine.pending_len(), MAX_PENDING_EVENTS);
     }
 
