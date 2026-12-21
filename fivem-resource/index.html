@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Controller Hub Bridge</title>
+</head>
+<body>
+<script>
+  const endpoint = 'http://127.0.0.1:47831/event';
+
+  window.addEventListener('message', async (event) => {
+    const message = event.data;
+    if (!message || message.type !== 'controller-hub:damage') return;
+
+    try {
+      await fetch(endpoint, {
+        method: 'POST',
+        mode: 'cors',
+        headers: { 'Content-Type': 'text/plain' },
+        body: JSON.stringify({
+          event: 'damage',
+          intensity: Number(message.intensity)
+        }),
+        cache: 'no-store'
+      });
+    } catch (_) {
+      // Controller Hub may be closed. Never interrupt gameplay for haptics.
+    }
+  });
+</script>
+</body>
+</html>
