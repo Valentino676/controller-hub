@@ -3,6 +3,8 @@
 mod controller;
 mod diagnostics;
 mod games;
+mod haptics;
+
 
 use serde::Serialize;
 use tauri::{Manager, State};
@@ -245,6 +247,51 @@ async fn save_game_profile(
     .map_err(|error| format!("Spielprofil konnte nicht gespeichert werden: {error}"))?
 }
 
+
+#[derive(Debug, Clone, Copy, Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HapticSettings {
+    enabled: bool,
+    intensity: u8,
+}
+
+impl Default for HapticSettings {
+    fn default() -> Self { Self { enabled: false, intensity: 70 } }
+}
+
+#[tauri::command]
+async fn get_haptic_settings(
+    app: tauri::AppHandle,
+    service: State<'_, controller::ControllerService>,
+) -> Result<HapticSettings, String> {
+    let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
+    let settings = tauri::async_runtime::spawn_blocking(move || {
+        let file = dir.join("haptics.json");
+        if !file.exists() { return Ok(HapticSettings::default()); }
+        let raw = std::fs::read_to_string(file).map_err(|e| e.to_string())?;
+        serde_json::from_str(&raw).map_err(|e| format!("Haptik-Einstellungen sind beschädigt: {e}"))
+    }).await.map_err(|e| e.to_string())??;
+    service.set_haptic_profile(settings.enabled, settings.intensity)?;
+    Ok(settings)
+}
+
+#[tauri::command]
+async fn save_haptic_settings(
+    app: tauri::AppHandle,
+    service: State<'_, controller::ControllerService>,
+    settings: HapticSettings,
+) -> Result<(), String> {
+    if settings.intensity > 100 { return Err("Haptik-Intensität muss zwischen 0 und 100 liegen.".into()); }
+    let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let raw = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
+        std::fs::write(dir.join("haptics.json"), raw).map_err(|e| e.to_string())
+    }).await.map_err(|e| e.to_string())??;
+    service.set_haptic_profile(settings.enabled, settings.intensity)?;
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     diagnostics::record("native", "run_entered");
@@ -287,6 +334,8 @@ pub fn run() {
     #[cfg(feature = "fivem-xinput")]
     let builder = builder.invoke_handler(tauri::generate_handler![
         write_startup_diagnostic,
+        get_haptic_settings,
+        save_haptic_settings,
         get_runtime_status,
         get_controller_state,
         get_hid_latency_metrics,
@@ -310,6 +359,8 @@ pub fn run() {
     #[cfg(not(feature = "fivem-xinput"))]
     let builder = builder.invoke_handler(tauri::generate_handler![
         write_startup_diagnostic,
+        get_haptic_settings,
+        save_haptic_settings,
         get_runtime_status,
         get_controller_state,
         get_hid_latency_metrics,

@@ -1,0 +1,377 @@
+//! Lightweight, deterministic core for Controller Hub's intelligent haptics.
+//!
+//! This module deliberately performs no device I/O and owns no HID handles.
+//! Callers should run it on a dedicated worker and forward the resulting compact
+//! output to the existing HID worker. The controller input path must never call
+//! the evaluator directly.
+
+use std::collections::VecDeque;
+use std::time::Duration;
+
+pub const MAX_PENDING_EVENTS: usize = 32;
+const EVENT_TTL: Duration = Duration::from_millis(500);
+const DEDUP_WINDOW: Duration = Duration::from_millis(45);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HapticEventKind {
+    Impact,
+    Damage,
+    WeaponFire,
+    Landing,
+    MenuNavigation,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HapticEvent {
+    pub kind: HapticEventKind,
+    /// Normalized event strength. Invalid values are rejected at enqueue time.
+    pub intensity: f32,
+    pub occurred_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HapticProfile {
+    pub enabled: bool,
+    /// Global intensity multiplier, clamped to 0.0..=1.0.
+    pub intensity: f32,
+    /// Suppress effects below this normalized threshold.
+    pub minimum_intensity: f32,
+}
+
+impl Default for HapticProfile {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            intensity: 0.7,
+            minimum_intensity: 0.08,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HapticOutput {
+    pub left_motor: u8,
+    pub right_motor: u8,
+    pub duration_ms: u16,
+    pub priority: u8,
+}
+
+impl HapticOutput {
+    pub const SILENT: Self = Self {
+        left_motor: 0,
+        right_motor: 0,
+        duration_ms: 0,
+        priority: 0,
+    };
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnqueueResult {
+    Accepted,
+    ReplacedOldest,
+    DroppedLowPriority,
+    Duplicate,
+    Disabled,
+    InvalidIntensity,
+    Expired,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct QueuedEvent {
+    event: HapticEvent,
+    queued_at_ms: u64,
+}
+
+/// Bounded, allocation-free-after-construction event buffer and deterministic
+/// rule evaluator. It does not spawn threads or perform I/O.
+pub struct HapticEngine {
+    profile: HapticProfile,
+    pending: VecDeque<QueuedEvent>,
+    last_event: Option<(HapticEventKind, u64)>,
+}
+
+impl HapticEngine {
+    pub fn new(profile: HapticProfile) -> Self {
+        Self {
+            profile: sanitize_profile(profile),
+            pending: VecDeque::with_capacity(MAX_PENDING_EVENTS),
+            last_event: None,
+        }
+    }
+
+    pub fn profile(&self) -> HapticProfile {
+        self.profile
+    }
+
+    pub fn set_enabled(&mut self, enabled: bool) {
+        self.profile.enabled = enabled;
+        if !enabled {
+            self.pending.clear();
+            self.last_event = None;
+        }
+    }
+
+    pub fn set_profile(&mut self, profile: HapticProfile) {
+        self.profile = sanitize_profile(profile);
+        if !self.profile.enabled {
+            self.pending.clear();
+            self.last_event = None;
+        }
+    }
+
+    pub fn pending_len(&self) -> usize {
+        self.pending.len()
+    }
+
+    /// Enqueues one event. The caller supplies a monotonic millisecond clock;
+    /// wall-clock timestamps must not be used.
+    pub fn push(&mut self, event: HapticEvent, now_ms: u64) -> EnqueueResult {
+        if !self.profile.enabled {
+            return EnqueueResult::Disabled;
+        }
+        if !event.intensity.is_finite() || !(0.0..=1.0).contains(&event.intensity) {
+            return EnqueueResult::InvalidIntensity;
+        }
+
+        // Event timestamps use the same monotonic clock as the evaluator. A zero
+        // timestamp means "stamp on receipt" for integrations that cannot supply one.
+        let event_at_ms = if event.occurred_at_ms == 0 {
+            now_ms
+        } else {
+            event.occurred_at_ms.min(now_ms)
+        };
+        self.expire(now_ms);
+        if now_ms.saturating_sub(event_at_ms) > EVENT_TTL.as_millis() as u64 {
+            return EnqueueResult::Expired;
+        }
+        if self.last_event.is_some_and(|(kind, at)| {
+            kind == event.kind && event_at_ms.saturating_sub(at) <= DEDUP_WINDOW.as_millis() as u64
+        }) {
+            return EnqueueResult::Duplicate;
+        }
+
+        let queued = QueuedEvent { event, queued_at_ms: event_at_ms };
+        let result = if self.pending.len() == MAX_PENDING_EVENTS {
+            // Preserve high-value events under bursts: replace the oldest event
+            // among the lowest priority, but never evict a higher-priority event.
+            let lowest_priority = self.pending.iter()
+                .map(|item| event_priority(item.event.kind))
+                .min()
+                .unwrap_or(0);
+            if event_priority(event.kind) < lowest_priority {
+                return EnqueueResult::DroppedLowPriority;
+            }
+            let replace_index = self.pending.iter().enumerate()
+                .filter(|(_, item)| event_priority(item.event.kind) == lowest_priority)
+                .min_by_key(|(_, item)| item.queued_at_ms)
+                .map(|(index, _)| index)
+                .unwrap_or(0);
+            self.pending.remove(replace_index);
+            self.pending.push_back(queued);
+            EnqueueResult::ReplacedOldest
+        } else {
+            self.pending.push_back(queued);
+            EnqueueResult::Accepted
+        };
+        self.last_event = Some((event.kind, event_at_ms));
+        result
+    }
+
+    /// Evaluates the highest-priority non-expired event and returns one compact
+    /// motor command. At most one event is consumed per call.
+    pub fn next_output(&mut self, now_ms: u64) -> Option<HapticOutput> {
+        if !self.profile.enabled {
+            self.pending.clear();
+            return None;
+        }
+        self.expire(now_ms);
+
+        let index = self.pending.iter().enumerate()
+            .max_by_key(|(_, queued)| event_priority(queued.event.kind))
+            .map(|(index, _)| index)?;
+        let queued = self.pending.remove(index)?;
+        // One coalesced burst produces one prioritized pulse. Discard the lower
+        // priority events from that same burst rather than leaving them stranded
+        // until an unrelated future event wakes the evaluator.
+        self.pending.clear();
+        let event = queued.event;
+        let scaled = (event.intensity * self.profile.intensity).clamp(0.0, 1.0);
+        if scaled < self.profile.minimum_intensity {
+            return Some(HapticOutput::SILENT);
+        }
+
+        let (left, right, duration) = match event.kind {
+            HapticEventKind::Impact => (0.90, 0.72, 85),
+            HapticEventKind::Damage => (0.72, 1.00, 115),
+            HapticEventKind::WeaponFire => (0.48, 0.82, 45),
+            HapticEventKind::Landing => (1.00, 0.88, 125),
+            HapticEventKind::MenuNavigation => (0.18, 0.18, 18),
+        };
+
+        Some(HapticOutput {
+            left_motor: (left * scaled * 255.0).round() as u8,
+            right_motor: (right * scaled * 255.0).round() as u8,
+            duration_ms: duration,
+            priority: event_priority(event.kind),
+        })
+    }
+
+    fn expire(&mut self, now_ms: u64) {
+        let ttl = EVENT_TTL.as_millis() as u64;
+        self.pending.retain(|queued| now_ms.saturating_sub(queued.queued_at_ms) <= ttl);
+    }
+}
+
+fn sanitize_profile(mut profile: HapticProfile) -> HapticProfile {
+    profile.intensity = if profile.intensity.is_finite() {
+        profile.intensity.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    profile.minimum_intensity = if profile.minimum_intensity.is_finite() {
+        profile.minimum_intensity.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    profile
+}
+
+fn event_priority(kind: HapticEventKind) -> u8 {
+    match kind {
+        HapticEventKind::Damage => 5,
+        HapticEventKind::Impact => 4,
+        HapticEventKind::Landing => 3,
+        HapticEventKind::WeaponFire => 2,
+        HapticEventKind::MenuNavigation => 1,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn enabled_engine() -> HapticEngine {
+        HapticEngine::new(HapticProfile { enabled: true, intensity: 1.0, minimum_intensity: 0.0 })
+    }
+
+    fn event(kind: HapticEventKind, intensity: f32, at: u64) -> HapticEvent {
+        HapticEvent { kind, intensity, occurred_at_ms: at }
+    }
+
+    #[test]
+    fn disabled_by_default_and_ignores_events() {
+        let mut engine = HapticEngine::new(HapticProfile::default());
+        assert_eq!(engine.push(event(HapticEventKind::Impact, 1.0, 10), 10), EnqueueResult::Disabled);
+        assert_eq!(engine.next_output(10), None);
+    }
+
+    #[test]
+    fn disabling_clears_queued_events() {
+        let mut engine = enabled_engine();
+        assert_eq!(engine.push(event(HapticEventKind::Impact, 1.0, 10), 10), EnqueueResult::Accepted);
+        engine.set_enabled(false);
+        assert_eq!(engine.pending_len(), 0);
+        assert_eq!(engine.next_output(10), None);
+    }
+
+    #[test]
+    fn higher_priority_events_are_evaluated_first() {
+        let mut engine = enabled_engine();
+        engine.push(event(HapticEventKind::MenuNavigation, 1.0, 10), 10);
+        engine.push(event(HapticEventKind::Damage, 1.0, 11), 11);
+        assert_eq!(engine.next_output(11).unwrap().priority, 5);
+        assert_eq!(engine.next_output(11), None);
+    }
+
+    #[test]
+    fn duplicate_events_within_window_are_coalesced() {
+        let mut engine = enabled_engine();
+        assert_eq!(engine.push(event(HapticEventKind::WeaponFire, 0.5, 10), 10), EnqueueResult::Accepted);
+        assert_eq!(engine.push(event(HapticEventKind::WeaponFire, 0.5, 20), 20), EnqueueResult::Duplicate);
+        assert_eq!(engine.pending_len(), 1);
+    }
+
+    #[test]
+    fn queue_is_bounded_and_replaces_lowest_priority_oldest_event() {
+        let mut engine = enabled_engine();
+        // Keep all entries inside the 500ms TTL and space repeated event
+        // kinds beyond the 45ms deduplication window.
+        let kinds = [
+            HapticEventKind::MenuNavigation,
+            HapticEventKind::Impact,
+            HapticEventKind::WeaponFire,
+            HapticEventKind::Landing,
+            HapticEventKind::Damage,
+        ];
+        for index in 0..MAX_PENDING_EVENTS {
+            let at = index as u64 * 10;
+            engine.push(event(kinds[index % kinds.len()], 0.5, at), at);
+        }
+        assert_eq!(engine.pending_len(), MAX_PENDING_EVENTS);
+        assert_eq!(engine.push(event(HapticEventKind::Impact, 0.8, 400), 400), EnqueueResult::ReplacedOldest);
+        assert_eq!(engine.pending_len(), MAX_PENDING_EVENTS);
+        assert_eq!(engine.next_output(400).unwrap().priority, 5);
+    }
+
+    #[test]
+    fn low_priority_event_cannot_evict_higher_priority_events() {
+        let mut engine = enabled_engine();
+        let kinds = [
+            HapticEventKind::Damage,
+            HapticEventKind::Impact,
+            HapticEventKind::Landing,
+            HapticEventKind::WeaponFire,
+        ];
+        for index in 0..MAX_PENDING_EVENTS {
+            let at = index as u64 * 10;
+            engine.push(event(kinds[index % kinds.len()], 0.5, at), at);
+        }
+        assert_eq!(
+            engine.push(event(HapticEventKind::MenuNavigation, 0.9, 400), 400),
+            EnqueueResult::DroppedLowPriority
+        );
+        assert_eq!(engine.pending_len(), MAX_PENDING_EVENTS);
+        assert_eq!(engine.next_output(400).unwrap().priority, 5);
+    }
+
+    #[test]
+    fn expired_events_are_discarded() {
+        let mut engine = enabled_engine();
+        engine.push(event(HapticEventKind::Impact, 1.0, 10), 10);
+        assert_eq!(engine.next_output(511), None);
+    }
+
+    #[test]
+    fn stale_events_are_rejected() {
+        let mut engine = enabled_engine();
+        assert_eq!(engine.push(event(HapticEventKind::Impact, 1.0, 1), 600), EnqueueResult::Expired);
+        assert_eq!(engine.pending_len(), 0);
+    }
+
+    #[test]
+    fn invalid_intensities_are_rejected() {
+        let mut engine = enabled_engine();
+        assert_eq!(engine.push(event(HapticEventKind::Impact, f32::NAN, 1), 1), EnqueueResult::InvalidIntensity);
+        assert_eq!(engine.push(event(HapticEventKind::Impact, 1.5, 1), 1), EnqueueResult::InvalidIntensity);
+    }
+
+    #[test]
+    fn profile_values_are_clamped_and_non_finite_values_are_safe() {
+        let engine = HapticEngine::new(HapticProfile {
+            enabled: true, intensity: f32::INFINITY, minimum_intensity: -2.0,
+        });
+        assert_eq!(engine.profile().intensity, 0.0);
+        assert_eq!(engine.profile().minimum_intensity, 0.0);
+    }
+
+    #[test]
+    fn output_is_scaled_by_profile_intensity() {
+        let mut engine = HapticEngine::new(HapticProfile {
+            enabled: true, intensity: 0.5, minimum_intensity: 0.0,
+        });
+        engine.push(event(HapticEventKind::Impact, 1.0, 1), 1);
+        let output = engine.next_output(1).unwrap();
+        assert_eq!(output.left_motor, 115);
+        assert_eq!(output.right_motor, 92);
+    }
+}

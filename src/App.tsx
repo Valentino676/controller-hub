@@ -5,7 +5,7 @@ import { relaunch } from "@tauri-apps/plugin-process";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
 import {
-  Activity, Battery, ChevronRight, Download, Gamepad2, Home, Layers3,
+  Activity, Battery, BrainCircuit, ChevronRight, Download, Gamepad2, Home, Layers3,
   RefreshCw, Settings, ShieldCheck, SlidersHorizontal, Usb, Zap, Minus, Square, X, Gauge
 } from "lucide-react";
 
@@ -75,6 +75,7 @@ const nav = [
   { id: "profiles", label: "Profile", Icon: SlidersHorizontal },
   { id: "games", label: "Spiele", Icon: Gamepad2 },
   { id: "controller", label: "Controller", Icon: Gamepad2 },
+  { id: "haptics", label: "Haptik-Intelligenz", Icon: BrainCircuit },
   ...(FIVEM_ENABLED ? [{ id: "latency", label: "Latency Lab", Icon: Activity }] : []),
   { id: "updates", label: "Updates", Icon: Download },
   { id: "settings", label: "Einstellungen", Icon: Settings },
@@ -132,6 +133,10 @@ function PlaystationMark({ className = "" }: { className?: string }) {
 export default function App() {
   const appWindow = getCurrentWindow();
   const [active, setActive] = useState("overview");
+  const [hapticEnabled, setHapticEnabled] = useState(false);
+  const [hapticIntensity, setHapticIntensity] = useState(70);
+  const [hapticLoading, setHapticLoading] = useState(true);
+  const [hapticMessage, setHapticMessage] = useState("");
   const [status, setStatus] = useState<RuntimeStatus | null>(null);
   const [devices, setDevices] = useState<Device[]>([]);
   const [input, setInput] = useState<ControllerInput | null>(null);
@@ -162,6 +167,31 @@ export default function App() {
     try { return JSON.parse(localStorage.getItem("controllerHubLatencySessions") ?? "[]"); } catch { return []; }
   });
   const latencyRef = useRef({ lastAt: 0, intervals: [] as number[], lastInput: "", changes: 0 });
+
+  useEffect(() => {
+    let mounted = true;
+    void invoke<{ enabled: boolean; intensity: number }>("get_haptic_settings")
+      .then((settings) => {
+        if (!mounted) return;
+        setHapticEnabled(settings.enabled);
+        setHapticIntensity(settings.intensity);
+      })
+      .catch((error) => { if (mounted) setHapticMessage("Einstellungen konnten nicht geladen werden: " + String(error)); })
+      .finally(() => { if (mounted) setHapticLoading(false); });
+    return () => { mounted = false; };
+  }, []);
+
+  const persistHapticSettings = async (enabled: boolean, intensity: number) => {
+    setHapticMessage("");
+    try {
+      await invoke("save_haptic_settings", { settings: { enabled, intensity } });
+      setHapticEnabled(enabled);
+      setHapticIntensity(intensity);
+      setHapticMessage("Einstellungen gespeichert.");
+    } catch (error) {
+      setHapticMessage("Speichern fehlgeschlagen: " + String(error));
+    }
+  };
 
   useEffect(() => {
     let mounted = true;
@@ -793,6 +823,27 @@ export default function App() {
             </div>
             <section className="tester-card latency-explainer"><div className="tester-card-heading"><div><div className="console-eyebrow">MESSGRENZEN</div><h2>Was diese Messung aussagt</h2></div><span className="tester-output-tag">SOFTWAREMESSUNG</span></div><p>Die nativen Werte werden direkt nach dem erfolgreichen USB-HID-Report-Empfang mit einer monotonen Hochleistungsuhr erfasst. Angezeigt werden die Abstände zwischen empfangenen Reports – nicht die elektrische Bus-Pollingrate und nicht die physische Taste-zu-Report-Latenz. Die App-Abfragewerte sind davon getrennt.</p><p>Die Report-Statistik wertet ein rollierendes Fenster der letzten 4.096 Intervalle aus. Verspätete Report-Abstände werden relativ zum beobachteten Median (über 1,5×) gezählt. Im FiveM-XInput-Pfad messen wir zusätzlich das Alter des Reports beim Weiterleiten und die Dauer des Named-Pipe-Schreibvorgangs. Windows-Treiber, virtuelle Geräteverarbeitung und die Reaktion des Spiels liegen außerhalb dieser Messgrenze.</p></section>
             <section className="tester-card latency-history-card"><div className="tester-card-heading"><div><div className="console-eyebrow">VERLAUF</div><h2>Gespeicherte Messsitzungen</h2></div><button className="profile-cancel-button" onClick={() => { setLatencySessions([]); try { localStorage.removeItem("controllerHubLatencySessions"); } catch { /* Storage is optional. */ } }}>Verlauf löschen</button></div>{latencySessions.length ? <div className="latency-history-list">{latencySessions.map((session, index) => <div className="latency-history-row" key={session.date + index}><div><strong>{session.date}</strong><small>{session.samples.toLocaleString("de-DE")} Intervalle · {session.changes.toLocaleString("de-DE")} Änderungen</small></div><span>Ø {session.average.toFixed(2)} ms</span><span>P95 {session.p95.toFixed(2)} ms</span><span>Jitter {session.jitter.toFixed(2)} ms</span>{session.usbAverage != null && <span>USB Ø {session.usbAverage.toFixed(2)} ms</span>}{session.usbP95 != null && <span>USB P95 {session.usbP95.toFixed(2)} ms</span>}{session.usbP99 != null && <span>USB P99 {session.usbP99.toFixed(2)} ms</span>}{session.usbDelayed != null && <span>Verspätete Abstände {session.usbDelayed}</span>}{session.forwardCount != null && <span>Weiterleitungen {session.forwardCount}</span>}{session.forwardAge != null && <span>Weiterleitungsalter Ø {session.forwardAge.toFixed(2)} ms</span>}{session.pipeWrite != null && <span>Pipe Ø {session.pipeWrite.toFixed(3)} ms</span>}</div>)}</div> : <p className="tester-footnote">Noch keine gespeicherten Messungen. Starte eine Messung und beende sie, um eine Sitzung abzulegen.</p>}</section>
+          </div>
+        ) : active === "haptics" ? (
+          <div className="console-page">
+            <div className="console-page-heading"><div className="console-eyebrow">CONTROLLER HUB / HAPTIC INTELLIGENCE</div><h1>Haptik-Intelligenz</h1><p>Regelbasierte, ressourcenschonende Grundlage für kontextabhängiges DualSense-Feedback.</p></div>
+            <section className="tester-card">
+              <div className="tester-card-heading">
+                <div><div className="console-eyebrow">SYSTEMSTATUS</div><h2>Haptic Intelligence</h2></div>
+                <span className={"tester-output-tag " + (hapticEnabled ? "channel-state" : "")}>{hapticEnabled ? "AKTIVIERT" : "DEAKTIVIERT"}</span>
+              </div>
+              <p>Die Funktion ist standardmäßig ausgeschaltet. Deine Auswahl wird lokal gespeichert und bleibt nach einem Neustart erhalten.</p>
+              <div className="settings-row">
+                <div><strong>Haptik-Intelligenz</strong><span>Systemweite Aktivierung der intelligenten Haptik-Engine</span></div>
+                <button className="console-primary-button" disabled={hapticLoading} onClick={() => void persistHapticSettings(!hapticEnabled, hapticIntensity)}>{hapticLoading ? "Lädt …" : hapticEnabled ? "Deaktivieren" : "Aktivieren"}</button>
+              </div>
+              <label className="profile-field">Intensität: {hapticIntensity} %
+                <input type="range" min="0" max="100" value={hapticIntensity} disabled={hapticLoading} onChange={(event) => setHapticIntensity(Number(event.target.value))} />
+              <button className="console-primary-button" disabled={hapticLoading} onClick={() => void persistHapticSettings(hapticEnabled, hapticIntensity)}>Intensität speichern</button>
+              </label>
+              <p className="tester-footnote">Hinweis: Die Einstellungsseite und Speicherung sind integriert. Die automatische Erkennung von Spielereignissen und die Ausgabe an die Controller-Motoren sind noch nicht freigeschaltet.</p>
+              {hapticMessage && <p className="output-feedback">{hapticMessage}</p>}
+            </section>
           </div>
         ) : active === "profiles" ? (
           <div className="console-page">

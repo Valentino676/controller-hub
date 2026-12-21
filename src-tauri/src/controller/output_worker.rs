@@ -1,0 +1,387 @@
+use std::sync::{mpsc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+#[cfg(target_os = "windows")]
+use std::ffi::CString;
+
+pub(super) enum OutputCommand {
+    #[cfg(target_os = "windows")]
+    Connect { path: CString, product_id: u16 },
+    Disconnect,
+    ApplyTriggerPreset {
+        name: String,
+        reply: mpsc::SyncSender<Result<(), String>>,
+    },
+    TestRumble(mpsc::SyncSender<Result<(), String>>),
+    HapticRumble { left: u8, right: u8, duration_ms: u16 },
+    Shutdown,
+}
+
+pub(super) struct OutputWorkerHandle {
+    pub(super) sender: mpsc::Sender<OutputCommand>,
+    join: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl OutputWorkerHandle {
+    pub(super) fn new() -> Result<Self, String> {
+        let (sender, receiver) = mpsc::channel();
+        let join = thread::Builder::new()
+            .name("controller-hub-hid-output".into())
+            .spawn(move || {
+                let mut runtime = OutputRuntime::new();
+                loop {
+                    let wait = runtime.next_deadline_wait()
+                        .unwrap_or(Duration::from_secs(3_600));
+                    let received = receiver.recv_timeout(wait);
+                    match received {
+                        Ok(OutputCommand::Shutdown) => break,
+                        Ok(command) => runtime.handle(command),
+                        Err(mpsc::RecvTimeoutError::Timeout) => {}
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    }
+                    runtime.tick();
+                }
+                runtime.stop_all();
+            })
+            .map_err(|error| format!("HID-Ausgabe-Worker konnte nicht gestartet werden: {error}"))?;
+        Ok(Self { sender, join: Mutex::new(Some(join)) })
+    }
+}
+
+impl Drop for OutputWorkerHandle {
+    fn drop(&mut self) {
+        let _ = self.sender.send(OutputCommand::Shutdown);
+        if let Ok(join) = self.join.get_mut() {
+            if let Some(handle) = join.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+}
+
+struct OutputRuntime {
+    #[cfg(target_os = "windows")]
+    api: Option<hidapi::HidApi>,
+    #[cfg(target_os = "windows")]
+    device: Option<hidapi::HidDevice>,
+    #[cfg(target_os = "windows")]
+    path: Option<CString>,
+    #[cfg(target_os = "windows")]
+    product_id: Option<u16>,
+    #[cfg(target_os = "windows")]
+    rumble_stop_at: Option<Instant>,
+    #[cfg(target_os = "windows")]
+    pending_path: Option<CString>,
+    #[cfg(target_os = "windows")]
+    pending_product_id: Option<u16>,
+    #[cfg(target_os = "windows")]
+    next_open_attempt: Option<Instant>,
+    #[cfg(target_os = "windows")]
+    open_attempts: u32,
+}
+
+impl OutputRuntime {
+    fn new() -> Self {
+        Self {
+            #[cfg(target_os = "windows")]
+            api: None,
+            #[cfg(target_os = "windows")]
+            device: None,
+            #[cfg(target_os = "windows")]
+            path: None,
+            #[cfg(target_os = "windows")]
+            product_id: None,
+            #[cfg(target_os = "windows")]
+            rumble_stop_at: None,
+            #[cfg(target_os = "windows")]
+            pending_path: None,
+            #[cfg(target_os = "windows")]
+            pending_product_id: None,
+            #[cfg(target_os = "windows")]
+            next_open_attempt: None,
+            #[cfg(target_os = "windows")]
+            open_attempts: 0,
+        }
+    }
+
+    fn handle(&mut self, command: OutputCommand) {
+        match command {
+            #[cfg(target_os = "windows")]
+            OutputCommand::Connect { path, product_id } => {
+                if self.pending_path.as_ref() == Some(&path)
+                    && self.pending_product_id == Some(product_id)
+                    && (self.device.is_some() || self.next_open_attempt.is_some())
+                {
+                    return;
+                }
+                self.disconnect();
+                self.pending_path = Some(path);
+                self.pending_product_id = Some(product_id);
+                self.open_attempts = 0;
+                self.next_open_attempt = Some(Instant::now());
+                self.try_open_pending();
+            }
+            OutputCommand::Disconnect => self.disconnect(),
+            OutputCommand::ApplyTriggerPreset { name, reply } => {
+                let result = self.apply_trigger_preset(&name);
+                let _ = reply.send(result);
+            }
+            OutputCommand::TestRumble(reply) => {
+                let result = self.start_rumble_test();
+                let _ = reply.send(result);
+            }
+            OutputCommand::HapticRumble { left, right, duration_ms } => {
+                self.start_haptic_rumble(left, right, duration_ms);
+            }
+            OutputCommand::Shutdown => {}
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn next_deadline_wait(&self) -> Option<Duration> {
+        let now = Instant::now();
+        [self.rumble_stop_at, self.next_open_attempt]
+            .into_iter()
+            .flatten()
+            .map(|deadline| deadline.saturating_duration_since(now))
+            .min()
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    fn next_deadline_wait(&self) -> Option<Duration> {
+        None
+    }
+
+    fn tick(&mut self) {
+        #[cfg(target_os = "windows")]
+        {
+            self.stop_rumble_when_due();
+            if self.device.is_none()
+                && self.pending_path.is_some()
+                && self.next_open_attempt.is_some_and(|deadline| Instant::now() >= deadline)
+            {
+                self.try_open_pending();
+            }
+        }
+    }
+
+    fn stop_all(&mut self) {
+        // disconnect() sends exactly one zero-rumble report before closing an
+        // available device. Avoid a duplicate HID write during normal shutdown.
+        self.disconnect();
+    }
+
+    fn apply_trigger_preset(&mut self, name: &str) -> Result<(), String> {
+        #[cfg(target_os = "windows")]
+        {
+            self.write_feedback(super::output::preset(name)?)
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = name;
+            Err("DualSense-Ausgabe ist nur unter Windows verfügbar.".into())
+        }
+    }
+
+    fn start_haptic_rumble(&mut self, left: u8, right: u8, duration_ms: u16) {
+        #[cfg(target_os = "windows")]
+        {
+            if duration_ms == 0 { return; }
+            let mut feedback = super::output::UsbFeedback::default();
+            feedback.update_rumble = true;
+            feedback.rumble_left = left;
+            feedback.rumble_right = right;
+            if self.write_feedback(feedback).is_ok() {
+                self.rumble_stop_at = Some(Instant::now() + Duration::from_millis(u64::from(duration_ms.min(500))));
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        { let _ = (left, right, duration_ms); }
+    }
+
+    fn start_rumble_test(&mut self) -> Result<(), String> {
+        #[cfg(target_os = "windows")]
+        {
+            let mut feedback = super::output::UsbFeedback::default();
+            feedback.update_rumble = true;
+            feedback.rumble_left = 150;
+            feedback.rumble_right = 210;
+            self.write_feedback(feedback)?;
+            self.rumble_stop_at = Some(Instant::now() + Duration::from_millis(350));
+            Ok(())
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            Err("DualSense-Ausgabe ist nur unter Windows verfügbar.".into())
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn initialize_default_leds(&mut self) -> Result<(), String> {
+        self.write_feedback(super::output::lightbar_setup_reset())?;
+        self.write_feedback(super::output::startup_leds())
+    }
+
+    #[cfg(target_os = "windows")]
+    fn try_open_pending(&mut self) {
+        let (Some(path), Some(product_id)) =
+            (self.pending_path.clone(), self.pending_product_id)
+        else {
+            self.next_open_attempt = None;
+            return;
+        };
+
+        self.open_attempts = self.open_attempts.saturating_add(1);
+        self.next_open_attempt = None;
+
+        if self.api.is_none() {
+            match hidapi::HidApi::new() {
+                Ok(api) => self.api = Some(api),
+                Err(error) => {
+                    if self.open_attempts == 1 || self.open_attempts % 10 == 0 {
+                        crate::diagnostics::record(
+                            "hid_output",
+                            &format!("hidapi_init_retry_{}: {error}", self.open_attempts),
+                        );
+                    }
+                    self.schedule_open_retry();
+                    return;
+                }
+            }
+        }
+
+        let opened = self.api.as_ref().expect("HIDAPI initialized").open_path(&path);
+        match opened {
+            Ok(device) => {
+                self.device = Some(device);
+                self.path = Some(path);
+                self.product_id = Some(product_id);
+                self.open_attempts = 0;
+                self.next_open_attempt = None;
+                crate::diagnostics::record("hid_output", "separate_output_handle_opened");
+                if let Err(error) = self.initialize_default_leds() {
+                    crate::diagnostics::record("hid_output", &format!("led_init_failed: {error}"));
+                    self.close_handle();
+                    self.schedule_open_retry();
+                }
+            }
+            Err(error) => {
+                if self.open_attempts == 1 || self.open_attempts % 10 == 0 {
+                    crate::diagnostics::record(
+                        "hid_output",
+                        &format!("separate_output_handle_retry_{}: {error}", self.open_attempts),
+                    );
+                }
+                self.schedule_open_retry();
+            }
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn schedule_open_retry(&mut self) {
+        if self.pending_path.is_some() {
+            // Back off retries (0.5s, 1s, 2s, 4s, then 5s) to avoid
+            // repeatedly waking the output worker or flooding diagnostics.
+            self.next_open_attempt = Some(Instant::now() + retry_delay(self.open_attempts));
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn write_feedback(&mut self, feedback: super::output::UsbFeedback) -> Result<(), String> {
+        let product_id = self.product_id
+            .ok_or_else(|| "Kein unterstützter DualSense per USB verbunden.".to_string())?;
+        let report = super::output::build_usb_output_report_for_product(feedback, product_id)?;
+        let result = match self.device.as_ref() {
+            Some(device) => device.write(&report)
+                .map_err(|error| error.to_string())
+                .and_then(|written| {
+                    if written == report.len() { Ok(()) }
+                    else { Err(format!("Unvollständiger HID-Ausgabereport: {written}/{} Bytes", report.len())) }
+                }),
+            None => Err("Der separate DualSense-Ausgabehandle ist nicht geöffnet.".into()),
+        };
+        if let Err(error) = &result {
+            crate::diagnostics::record("hid_output", &format!("output_write_failed: {error}"));
+            self.close_handle();
+            self.schedule_open_retry();
+        }
+        result
+    }
+
+    #[cfg(target_os = "windows")]
+    fn stop_rumble_when_due(&mut self) {
+        let Some(deadline) = self.rumble_stop_at else { return; };
+        if Instant::now() < deadline { return; }
+        self.rumble_stop_at = None;
+        let mut feedback = super::output::UsbFeedback::default();
+        feedback.update_rumble = true;
+        if let Err(error) = self.write_feedback(feedback) {
+            crate::diagnostics::record("hid_output", &format!("rumble_stop_failed: {error}"));
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn close_handle(&mut self) {
+        self.device = None;
+        self.path = None;
+        self.product_id = None;
+        self.rumble_stop_at = None;
+    }
+
+    #[cfg(target_os = "windows")]
+    fn disconnect(&mut self) {
+        if self.device.is_some() {
+            let mut stop = super::output::UsbFeedback::default();
+            stop.update_rumble = true;
+            if let Err(error) = self.write_feedback(stop) {
+                crate::diagnostics::record("hid_output", &format!("disconnect_rumble_stop_failed: {error}"));
+            }
+        }
+        self.close_handle();
+        self.pending_path = None;
+        self.pending_product_id = None;
+        self.next_open_attempt = None;
+        self.open_attempts = 0;
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    fn disconnect(&mut self) {}
+}
+
+
+/// Bounded exponential retry delay shared by the Windows output-handle recovery
+/// path and cross-platform unit tests. Attempt numbering starts at one.
+fn retry_delay(attempt: u32) -> Duration {
+    let exponent = attempt.saturating_sub(1).min(4);
+    let delay_ms = (500u64.saturating_mul(1u64 << exponent)).min(5_000);
+    Duration::from_millis(delay_ms)
+}
+
+#[cfg(test)]
+mod retry_tests {
+    use super::retry_delay;
+    use std::time::Duration;
+
+    #[test]
+    fn output_handle_retry_uses_bounded_exponential_backoff() {
+        let delays = (1..=7).map(retry_delay).collect::<Vec<_>>();
+        assert_eq!(
+            delays,
+            vec![
+                Duration::from_millis(500),
+                Duration::from_secs(1),
+                Duration::from_secs(2),
+                Duration::from_secs(4),
+                Duration::from_secs(5),
+                Duration::from_secs(5),
+                Duration::from_secs(5),
+            ]
+        );
+    }
+
+    #[test]
+    fn zero_attempt_is_safe_and_uses_initial_delay() {
+        assert_eq!(retry_delay(0), Duration::from_millis(500));
+    }
+}

@@ -1,5 +1,6 @@
 pub mod model;
 pub mod output;
+mod output_worker;
 pub mod service;
 #[cfg(feature = "fivem-xinput")]
 pub mod virtual_output;
