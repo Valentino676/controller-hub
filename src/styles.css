@@ -1820,3 +1820,19 @@ body { background: var(--hub-bg); }
   .reference-middle-grid .reference-panel { min-height: 180px; }
   .reference-bottom-grid .reference-panel { min-height: 158px; }
 }
+
+
+/* Requested dashboard cleanup: no PS symbols, upper-right mark or controller reflections. */
+.sidebar-playstation-marks { display: none !important; }
+.main-area::before,
+.main-area::after { content: none !important; display: none !important; }
+.reference-controller-visual::before,
+.reference-controller-visual::after { content: none !important; display: none !important; }
+.reference-controller-visual img {
+  filter: none !important;
+  box-shadow: none !important;
+  object-fit: contain;
+}
+/* Move the greeting below the top version badge without changing its horizontal alignment. */
+.dashboard-page.dashboard-reference { padding-top: 70px; }
+.dashboard-welcome { min-height: 76px; }
