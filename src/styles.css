@@ -1836,3 +1836,152 @@ body { background: var(--hub-bg); }
 /* Move the greeting below the top version badge without changing its horizontal alignment. */
 .dashboard-page.dashboard-reference { padding-top: 70px; }
 .dashboard-welcome { min-height: 76px; }
+
+
+/* Responsive dashboard sizing: scale with the available viewport, preserve aspect ratio. */
+.dashboard-page.dashboard-reference {
+  padding-top: clamp(72px, 8vh, 104px);
+}
+.reference-controller-visual {
+  height: clamp(180px, 22vw, 240px);
+  min-width: 0;
+}
+.reference-controller-visual img {
+  display: block;
+  width: min(100%, 560px);
+  height: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  object-position: center;
+  filter: none;
+  transform: none;
+  image-rendering: auto;
+}
+@media (max-width: 1100px) {
+  .reference-controller-visual { height: clamp(160px, 24vw, 210px); }
+  .reference-controller-visual img { width: 100%; }
+}
+@media (max-height: 760px) {
+  .dashboard-page.dashboard-reference { padding-top: clamp(58px, 7vh, 78px); }
+  .reference-controller-visual { height: clamp(145px, 25vh, 190px); }
+}
+
+
+/* Full responsive layout: the whole interface adapts, not just the controller image. */
+.app-shell {
+  grid-template-columns: clamp(176px, 17vw, 240px) minmax(0, 1fr);
+  min-width: 0;
+  min-height: 100dvh;
+}
+.sidebar, .main-area { min-width: 0; }
+.main-area { min-height: 100dvh; }
+.dashboard-page.dashboard-reference {
+  width: 100%;
+  max-width: 1680px;
+  min-width: 0;
+  margin-inline: auto;
+  padding-inline: clamp(14px, 2.2vw, 36px);
+  padding-bottom: clamp(18px, 3vh, 34px);
+  gap: clamp(12px, 1.35vw, 22px);
+}
+.dashboard-welcome { min-width: 0; }
+.dashboard-welcome h1 { font-size: clamp(24px, 2.2vw, 36px); line-height: 1.12; }
+.dashboard-welcome p { font-size: clamp(12px, 1vw, 15px); }
+.reference-top-grid, .reference-middle-grid, .reference-bottom-grid {
+  min-width: 0;
+  gap: clamp(12px, 1.35vw, 20px);
+}
+.reference-panel { min-width: 0; }
+.reference-controller { grid-template-columns:minmax(0, 1.05fr) minmax(0, .95fr); }
+.reference-controller-visual { min-width:0; width:100%; }
+.reference-controller-visual img { width:100%; height:100%; object-fit:contain; }
+.reference-controller-info { min-width:0; }
+.reference-status-line { min-width:0; }
+.reference-status-line span { min-width:0; }
+.reference-status-line strong { min-width:0; text-align:right; }
+.reference-action-grid, .reference-game-grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  min-width:0;
+}
+.reference-action-grid button, .reference-game-grid button { min-width:0; }
+.reference-profile-actions { min-width:0; flex-wrap:wrap; }
+.reference-latency-visual, .reference-latency-footer { min-width:0; }
+
+/* Medium desktops and small laptops */
+@media (max-width: 1280px) {
+  .app-shell { grid-template-columns: 196px minmax(0,1fr); }
+  .dashboard-page.dashboard-reference { padding-inline:18px; }
+  .reference-top-grid { grid-template-columns:minmax(0,1.1fr) minmax(280px,.9fr); }
+  .reference-controller { grid-template-columns:minmax(0,1fr) minmax(0,.95fr); padding:16px; }
+  .reference-status-line { gap:8px; }
+  .reference-status-line strong { font-size:11px; }
+  .reference-action-grid button, .reference-game-grid button { padding-inline:8px; }
+}
+
+/* Tablets / narrow windows: cards stack and internal grids reflow. */
+@media (max-width: 980px) {
+  .app-shell { grid-template-columns:168px minmax(0,1fr); }
+  .sidebar { padding-inline:10px; }
+  .dashboard-page.dashboard-reference { padding-inline:14px; }
+  .reference-top-grid, .reference-middle-grid, .reference-bottom-grid {
+    grid-template-columns:minmax(0,1fr);
+  }
+  .reference-controller { grid-template-columns:minmax(0,1fr) minmax(0,1fr); }
+  .reference-profile { min-height:0; }
+  .reference-bottom-grid .reference-latency { grid-column:auto; }
+  .reference-action-grid, .reference-game-grid { grid-template-columns:repeat(4,minmax(0,1fr)); }
+  .reference-panel { min-height:0; }
+}
+
+/* Phones and compact app windows: use a compact top navigation and single-column content. */
+@media (max-width: 680px) {
+  .app-shell { display:flex; flex-direction:column; min-height:100dvh; }
+  .sidebar {
+    position:relative;
+    top:auto; left:auto;
+    width:100%; height:auto; min-height:0;
+    padding:76px 10px 8px;
+    display:block;
+    overflow:visible;
+  }
+  .sidebar nav, .sidebar .sidebar-nav {
+    display:flex;
+    flex-direction:row;
+    flex-wrap:nowrap;
+    gap:6px;
+    overflow-x:auto;
+    padding:6px 0;
+    scrollbar-width:thin;
+  }
+  .sidebar .nav-link { flex:0 0 auto; min-height:42px; padding:8px 10px; }
+  .sidebar-footer { display:none; }
+  .main-area { width:100%; min-height:0; overflow:visible; }
+  .dashboard-page.dashboard-reference {
+    min-height:0;
+    padding:22px 12px 20px;
+    gap:12px;
+  }
+  .dashboard-welcome { min-height:0; }
+  .dashboard-welcome h1 { font-size:clamp(22px,6vw,30px); }
+  .reference-controller { grid-template-columns:minmax(0,1fr); padding:14px; gap:10px; }
+  .reference-controller-visual { height:clamp(150px,48vw,210px); }
+  .reference-controller-info h2 { white-space:normal; }
+  .reference-status-line { grid-template-columns:20px minmax(0,1fr) auto; }
+  .reference-action-grid, .reference-game-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .reference-quick, .reference-games { padding:14px; }
+  .reference-action-grid button, .reference-game-grid button { min-height:104px; }
+  .reference-latency-visual { flex-wrap:wrap; }
+  .reference-latency-value { margin-left:0; }
+  .reference-latency-chart { width:42%; }
+  .reference-latency-footer { margin-left:0; flex-wrap:wrap; }
+  .reference-profile-actions { gap:6px; }
+  .reference-profile-actions button { flex:1 1 auto; }
+}
+
+/* Very short viewports: reduce vertical whitespace while keeping content scrollable. */
+@media (max-height: 760px) and (min-width: 681px) {
+  .dashboard-page.dashboard-reference { padding-top:clamp(58px,7vh,76px); gap:12px; }
+  .reference-controller, .reference-profile { min-height:220px; }
+  .reference-controller-visual { height:clamp(145px,24vh,190px); }
+  .reference-middle-grid .reference-panel, .reference-bottom-grid .reference-panel { min-height:0; }
+}
