@@ -1,8 +1,6 @@
 local lastSentAt = 0
-local sendIntervalMs = 100
-local wasInVehicle = false
-local lastThrottle = -1.0
-local lastBrake = -1.0
+local heartbeatIntervalMs = 250
+local wasDriving = false
 local lastDamageAt = 0
 local damageCooldownMs = 100
 
@@ -16,32 +14,34 @@ end
 
 CreateThread(function()
     while true do
-        Wait(25)
+        Wait(50)
         local ped = PlayerPedId()
-        local inVehicle = ped ~= 0 and IsPedInAnyVehicle(ped, false)
+        local driving = false
         local now = GetGameTimer()
-
-        if inVehicle then
+        if ped ~= 0 and IsPedInAnyVehicle(ped, false) then
             local vehicle = GetVehiclePedIsIn(ped, false)
-            local driver = GetPedInVehicleSeat(vehicle, -1) == ped
-            if driver and now - lastSentAt >= sendIntervalMs then
+            driving = vehicle ~= 0 and GetPedInVehicleSeat(vehicle, -1) == ped
+        end
+
+        if driving then
+            -- Heartbeat continues even when pedal values are unchanged.
+            if now - lastSentAt >= heartbeatIntervalMs then
                 local throttle = math.max(0.0, math.min(1.0, GetControlNormal(0, 71)))
                 local brake = math.max(0.0, math.min(1.0, GetControlNormal(0, 72)))
-                -- Send only meaningful changes; the native HID worker also deduplicates trigger states.
-                if math.abs(throttle - lastThrottle) >= 0.035 or math.abs(brake - lastBrake) >= 0.035 then
-                    sendVehicleState(throttle, brake)
-                    lastThrottle = throttle
-                    lastBrake = brake
-                end
+                sendVehicleState(throttle, brake)
                 lastSentAt = now
             end
-            wasInVehicle = true
-        elseif wasInVehicle then
+        elseif wasDriving then
+            -- Reset when leaving the car, changing seats, or losing driver status.
             sendVehicleState(0.0, 0.0)
-            lastThrottle = 0.0
-            lastBrake = 0.0
-            wasInVehicle = false
         end
+        wasDriving = driving
+    end
+end)
+
+AddEventHandler('onResourceStop', function(resourceName)
+    if resourceName == GetCurrentResourceName() then
+        sendVehicleState(0.0, 0.0)
     end
 end)
 
