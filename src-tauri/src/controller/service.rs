@@ -211,7 +211,7 @@ impl HapticWorkerHandle {
 
 impl Drop for HapticWorkerHandle {
     fn drop(&mut self) {
-        let _ = self.sender.try_send(HapticWorkerCommand::Shutdown);
+        let _ = self.sender.send(HapticWorkerCommand::Shutdown);
         if let Ok(join) = self.join.get_mut() {
             if let Some(handle) = join.take() { let _ = handle.join(); }
         }
