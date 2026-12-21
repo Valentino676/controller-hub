@@ -31,10 +31,10 @@ on:
   workflow_dispatch:
     inputs:
       base_version:
-        description: "Development version prefix; next numeric suffix is appended (e.g. 0.3.0-dev.1.1)"
+        description: "Development version prefix; next numeric suffix is appended (e.g. 0.3.1-dev.1.1)"
         required: true
         type: string
-        default: "0.3.0-dev.1.1"
+        default: "0.3.1-dev.1.1"
 
 permissions:
   contents: write
@@ -126,7 +126,7 @@ jobs:
       - name: Determine next sequential development version
         shell: pwsh
         env:
-          BASE_VERSION: ${{ github.event.inputs.base_version || '0.3.0-dev.1.1' }}
+          BASE_VERSION: ${{ github.event.inputs.base_version || '0.3.1-dev.1.1' }}
         run: |
           git fetch --force --tags
           $prefix = "dev-version/$($env:BASE_VERSION)."
@@ -140,7 +140,7 @@ jobs:
         id: version
         shell: pwsh
         env:
-          BASE_VERSION: ${{ github.event.inputs.base_version || '0.3.0-dev.1.1' }}
+          BASE_VERSION: ${{ github.event.inputs.base_version || '0.3.1-dev.1.1' }}
         run: |
           $version = node scripts/prepare-dev-version.mjs $env:BASE_VERSION
           if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($version)) { throw "Development version preparation failed." }
