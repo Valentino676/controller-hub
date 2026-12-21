@@ -15,11 +15,12 @@ use std::ffi::CString;
 
 #[derive(Clone)]
 pub struct ControllerService {
+    // Drop the haptic producer before the HID worker it sends commands to.
+    haptics: Arc<HapticWorkerHandle>,
     worker: Arc<WorkerHandle>,
     latest_report: Arc<(Mutex<Option<([u8; 64], std::time::Instant)>>, Condvar)>,
     state_cache: Arc<Mutex<ControllerState>>,
     latency_metrics: Arc<Mutex<LatencyAccumulator>>,
-    haptics: Arc<HapticWorkerHandle>,
 }
 
 #[derive(Default)]
@@ -203,13 +204,16 @@ impl HapticWorkerHandle {
                             }
 
                             let now_ms = clock_origin.elapsed().as_millis().min(u64::MAX as u128) as u64;
-                            if let Some(output) = engine.next_output(now_ms) {
-                                if !is_silent(output) {
-                                    let _ = hid_sender.send(WorkerCommand::HapticRumble {
-                                        left: output.left_motor,
-                                        right: output.right_motor,
-                                        duration_ms: output.duration_ms.min(500),
-                                    });
+                            // Never enqueue a fresh rumble command while shutting down.
+                            if !shutting_down {
+                                if let Some(output) = engine.next_output(now_ms) {
+                                    if !is_silent(output) {
+                                        let _ = hid_sender.send(WorkerCommand::HapticRumble {
+                                            left: output.left_motor,
+                                            right: output.right_motor,
+                                            duration_ms: output.duration_ms.min(500),
+                                        });
+                                    }
                                 }
                             }
                             if shutting_down { break; }
