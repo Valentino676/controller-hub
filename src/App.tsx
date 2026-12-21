@@ -825,24 +825,64 @@ export default function App() {
             <section className="tester-card latency-history-card"><div className="tester-card-heading"><div><div className="console-eyebrow">VERLAUF</div><h2>Gespeicherte Messsitzungen</h2></div><button className="profile-cancel-button" onClick={() => { setLatencySessions([]); try { localStorage.removeItem("controllerHubLatencySessions"); } catch { /* Storage is optional. */ } }}>Verlauf löschen</button></div>{latencySessions.length ? <div className="latency-history-list">{latencySessions.map((session, index) => <div className="latency-history-row" key={session.date + index}><div><strong>{session.date}</strong><small>{session.samples.toLocaleString("de-DE")} Intervalle · {session.changes.toLocaleString("de-DE")} Änderungen</small></div><span>Ø {session.average.toFixed(2)} ms</span><span>P95 {session.p95.toFixed(2)} ms</span><span>Jitter {session.jitter.toFixed(2)} ms</span>{session.usbAverage != null && <span>USB Ø {session.usbAverage.toFixed(2)} ms</span>}{session.usbP95 != null && <span>USB P95 {session.usbP95.toFixed(2)} ms</span>}{session.usbP99 != null && <span>USB P99 {session.usbP99.toFixed(2)} ms</span>}{session.usbDelayed != null && <span>Verspätete Abstände {session.usbDelayed}</span>}{session.forwardCount != null && <span>Weiterleitungen {session.forwardCount}</span>}{session.forwardAge != null && <span>Weiterleitungsalter Ø {session.forwardAge.toFixed(2)} ms</span>}{session.pipeWrite != null && <span>Pipe Ø {session.pipeWrite.toFixed(3)} ms</span>}</div>)}</div> : <p className="tester-footnote">Noch keine gespeicherten Messungen. Starte eine Messung und beende sie, um eine Sitzung abzulegen.</p>}</section>
           </div>
         ) : active === "haptics" ? (
-          <div className="console-page">
-            <div className="console-page-heading"><div className="console-eyebrow">CONTROLLER HUB / HAPTIC INTELLIGENCE</div><h1>Haptik-Intelligenz</h1><p>Regelbasierte, ressourcenschonende Grundlage für kontextabhängiges DualSense-Feedback.</p></div>
-            <section className="tester-card">
-              <div className="tester-card-heading">
-                <div><div className="console-eyebrow">SYSTEMSTATUS</div><h2>Haptic Intelligence</h2></div>
-                <span className={"tester-output-tag " + (hapticEnabled ? "channel-state" : "")}>{hapticEnabled ? "AKTIVIERT" : "DEAKTIVIERT"}</span>
+          <div className="console-page haptics-page">
+            <div className="console-page-heading haptics-page-heading">
+              <div className="console-eyebrow">CONTROLLER HUB / INTELLIGENT FEEDBACK</div>
+              <div className="haptics-title-row">
+                <div className="haptics-title-icon"><BrainCircuit size={27} /></div>
+                <div><h1>Haptik-Intelligenz</h1><p>Kontextabhängiges DualSense-Feedback – effizient, kontrolliert und jederzeit abschaltbar.</p></div>
               </div>
-              <p>Die Funktion ist standardmäßig ausgeschaltet. Deine Auswahl wird lokal gespeichert und bleibt nach einem Neustart erhalten.</p>
-              <div className="settings-row">
-                <div><strong>Haptik-Intelligenz</strong><span>Systemweite Aktivierung der intelligenten Haptik-Engine</span></div>
-                <button className="console-primary-button" disabled={hapticLoading} onClick={() => void persistHapticSettings(!hapticEnabled, hapticIntensity)}>{hapticLoading ? "Lädt …" : hapticEnabled ? "Deaktivieren" : "Aktivieren"}</button>
+            </div>
+
+            <section className={"haptics-hero-card " + (hapticEnabled ? "is-enabled" : "is-disabled")}>
+              <div className="haptics-hero-glow" />
+              <div className="haptics-hero-main">
+                <div className="haptics-status-line"><span className="haptics-status-dot" />{hapticEnabled ? "SYSTEM AKTIV" : "SYSTEM BEREIT"}</div>
+                <h2>{hapticEnabled ? "Haptik-Intelligenz ist eingeschaltet" : "Dein Feedback. Deine Kontrolle."}</h2>
+                <p>{hapticEnabled ? "Die Funktion ist aktiviert. Die Spielereignis-Erkennung und Motor-Ausgabe werden separat integriert." : "Aktiviere die Haptik-Engine, sobald du kontextabhängiges Feedback nutzen möchtest."}</p>
               </div>
-              <label className="profile-field">Intensität: {hapticIntensity} %
-                <input type="range" min="0" max="100" value={hapticIntensity} disabled={hapticLoading} onChange={(event) => setHapticIntensity(Number(event.target.value))} />
-              <button className="console-primary-button" disabled={hapticLoading} onClick={() => void persistHapticSettings(hapticEnabled, hapticIntensity)}>Intensität speichern</button>
-              </label>
-              <p className="tester-footnote">Hinweis: Die Einstellungsseite und Speicherung sind integriert. Die automatische Erkennung von Spielereignissen und die Ausgabe an die Controller-Motoren sind noch nicht freigeschaltet.</p>
-              {hapticMessage && <p className="output-feedback">{hapticMessage}</p>}
+              <div className="haptics-hero-action">
+                <span className="haptics-state-label">{hapticEnabled ? "AKTIVIERT" : "DEAKTIVIERT"}</span>
+                <button className={"haptics-toggle-button " + (hapticEnabled ? "enabled" : "")} disabled={hapticLoading} onClick={() => void persistHapticSettings(!hapticEnabled, hapticIntensity)}>
+                  <span className="haptics-toggle-track"><span /></span>
+                  {hapticLoading ? "Lädt …" : hapticEnabled ? "Deaktivieren" : "Aktivieren"}
+                </button>
+              </div>
+            </section>
+
+            <div className="haptics-content-grid">
+              <section className="tester-card haptics-intensity-card">
+                <div className="haptics-section-heading">
+                  <div className="haptics-section-icon"><Zap size={19} /></div>
+                  <div><div className="console-eyebrow">FEEDBACK-STEUERUNG</div><h2>Intensität</h2></div>
+                  <strong className="haptics-intensity-value">{hapticIntensity}<small>%</small></strong>
+                </div>
+                <p>Lege fest, wie stark die späteren Haptik-Effekte ausgegeben werden sollen.</p>
+                <label className="haptics-range-wrap">
+                  <span className="haptics-range-labels"><span>Dezent</span><span>Kräftig</span></span>
+                  <input type="range" min="0" max="100" value={hapticIntensity} disabled={hapticLoading} onChange={(event) => setHapticIntensity(Number(event.target.value))} />
+                  <span className="haptics-range-scale"><span>0 %</span><span>50 %</span><span>100 %</span></span>
+                </label>
+                <button className="console-primary-button haptics-save-button" disabled={hapticLoading} onClick={() => void persistHapticSettings(hapticEnabled, hapticIntensity)}>
+                  Einstellungen speichern <ChevronRight size={16} />
+                </button>
+                {hapticMessage && <p className="haptics-feedback">{hapticMessage}</p>}
+              </section>
+
+              <section className="tester-card haptics-engine-card">
+                <div className="haptics-section-heading">
+                  <div className="haptics-section-icon"><BrainCircuit size={19} /></div>
+                  <div><div className="console-eyebrow">ENGINE-STATUS</div><h2>Regelbasierter Kern</h2></div>
+                </div>
+                <div className="haptics-engine-status"><span className="haptics-engine-indicator" /><strong>Grundlage integriert</strong></div>
+                <p>Die lokale Einstellungsverwaltung und der regelbasierte Verarbeitungskern sind vorhanden. Die automatische Erkennung von FiveM-Spielereignissen und die finale Motor-Ausgabe sind noch nicht freigeschaltet.</p>
+                <div className="haptics-engine-tags"><span><ShieldCheck size={13} /> Lokal gespeichert</span><span><Activity size={13} /> Ereignisbasiert geplant</span></div>
+              </section>
+            </div>
+
+            <section className="haptics-info-strip">
+              <div className="haptics-info-icon"><ShieldCheck size={20} /></div>
+              <div><strong>Ressourcenschonend entwickelt</strong><span>Die Haptik-Verarbeitung soll unabhängig vom Eingabepfad laufen. CPU-, RAM- und Latenzwerte werden vor der Freigabe gemessen – nicht geschätzt.</span></div>
             </section>
           </div>
         ) : active === "profiles" ? (
