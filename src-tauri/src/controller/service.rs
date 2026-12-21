@@ -3,6 +3,7 @@ use super::model::{
     DetectedController, InputCapabilities,
 };
 use std::sync::{mpsc, Arc, Condvar, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use std::collections::VecDeque;
@@ -185,11 +186,9 @@ impl HapticWorkerHandle {
                                 // Explicitly stop an in-flight motor pulse when the
                                 // user disables haptics; clearing the event queue alone
                                 // would leave the last rumble running until its timeout.
-                                let _ = output_sender.send(OutputCommand::HapticRumble {
-                                    left: 0,
-                                    right: 0,
-                                    duration_ms: 1,
-                                });
+                                send_output_command(&output_sender, OutputCommand::HapticRumble {
+                                    left: 0, right: 0, duration_ms: 1,
+                                }, "haptics_disable");
                             }
                         },
                         HapticWorkerCommand::Event(event) => {
@@ -209,11 +208,9 @@ impl HapticWorkerHandle {
                                         let disable = !profile.enabled;
                                         engine.set_profile(profile);
                                         if disable {
-                                            let _ = output_sender.send(OutputCommand::HapticRumble {
-                                                left: 0,
-                                                right: 0,
-                                                duration_ms: 1,
-                                            });
+                                            send_output_command(&output_sender, OutputCommand::HapticRumble {
+                                                left: 0, right: 0, duration_ms: 1,
+                                            }, "haptics_disable");
                                         }
                                     },
                                     Ok(HapticWorkerCommand::Shutdown) => {
@@ -233,11 +230,11 @@ impl HapticWorkerHandle {
                             if !shutting_down {
                                 if let Some(output) = engine.next_output(now_ms) {
                                     if !is_silent(output) {
-                                        let _ = output_sender.send(OutputCommand::HapticRumble {
+                                        send_output_command(&output_sender, OutputCommand::HapticRumble {
                                             left: output.left_motor,
                                             right: output.right_motor,
                                             duration_ms: output.duration_ms.min(500),
-                                        });
+                                        }, "haptics_event");
                                     }
                                 }
                             }
@@ -268,6 +265,25 @@ impl Drop for HapticWorkerHandle {
         if let Ok(join) = self.join.get_mut() {
             if let Some(handle) = join.take() { let _ = handle.join(); }
         }
+    }
+}
+
+static OUTPUT_CHANNEL_FAILURE_REPORTED: AtomicBool = AtomicBool::new(false);
+
+/// Report a disconnected output worker once rather than silently dropping
+/// feedback or flooding diagnostics on repeated haptic events.
+fn send_output_command(
+    sender: &mpsc::Sender<OutputCommand>,
+    command: OutputCommand,
+    source: &'static str,
+) {
+    if sender.send(command).is_err()
+        && !OUTPUT_CHANNEL_FAILURE_REPORTED.swap(true, Ordering::Relaxed)
+    {
+        crate::diagnostics::record(
+            "hid_output",
+            &format!("output_worker_channel_disconnected source={source}"),
+        );
     }
 }
 
@@ -662,10 +678,10 @@ impl HidRuntime {
                 crate::diagnostics::record("hid", "open_device_succeeded");
 
                 // The output worker opens its own handle; this input worker never writes.
-                let _ = self.output_sender.send(OutputCommand::Connect {
+                send_output_command(&self.output_sender, OutputCommand::Connect {
                     path: self.active_path.as_ref().expect("path set above").clone(),
                     product_id,
-                });
+                }, "controller_connected");
             }
             Err(error) => {
                 crate::diagnostics::record("hid", &format!("open_device_failed: {error}"));
@@ -718,7 +734,7 @@ impl HidRuntime {
     #[cfg(target_os = "windows")]
     fn clear_active_device(&mut self) {
         if self.active_path.take().is_some() {
-            let _ = self.output_sender.send(OutputCommand::Disconnect);
+            send_output_command(&self.output_sender, OutputCommand::Disconnect, "controller_disconnected");
         }
         self.active_device = None;
         self.active_product_id = None;
