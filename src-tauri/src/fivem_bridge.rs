@@ -128,6 +128,7 @@ fn handle_connection(stream: TcpStream, service: &ControllerService, state: &Bri
     }
 
     let mut content_length = None;
+    let mut content_length_seen = false;
     let mut origin: Option<String> = None;
     let mut total_header_bytes = 0usize;
     let mut header_count = 0usize;
@@ -155,8 +156,16 @@ fn handle_connection(stream: TcpStream, service: &ControllerService, state: &Bri
             return;
         }
         if name.eq_ignore_ascii_case("content-length") {
-            if content_length.is_some() { respond(reader.get_mut(), "400 Bad Request", None); return; }
-            content_length = value.trim().parse::<usize>().ok();
+            if content_length_seen {
+                respond(reader.get_mut(), "400 Bad Request", None);
+                return;
+            }
+            content_length_seen = true;
+            let Ok(parsed_length) = value.trim().parse::<usize>() else {
+                respond(reader.get_mut(), "400 Bad Request", None);
+                return;
+            };
+            content_length = Some(parsed_length);
         }
         if name.eq_ignore_ascii_case("origin") { origin = Some(value.trim().to_string()); }
     }
