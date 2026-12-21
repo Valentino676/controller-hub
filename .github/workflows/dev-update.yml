@@ -126,7 +126,7 @@ jobs:
       - name: Determine next sequential development version
         shell: pwsh
         env:
-          BASE_VERSION: '0.3.0-dev.1.1'
+          BASE_VERSION: ${{ github.event.inputs.base_version || '0.3.0-dev.1.1' }}
         run: |
           git fetch --force --tags
           $prefix = "dev-version/$($env:BASE_VERSION)."
@@ -134,13 +134,13 @@ jobs:
           git tag --list "$prefix*" | ForEach-Object {
             if ($_ -match ([regex]::Escape($prefix) + '([0-9]+)$')) { $numbers += [int]$Matches[1] }
           }
-          $next = if ($numbers.Count -eq 0) { 0 } else { (($numbers | Measure-Object -Maximum).Maximum + 1) }
+          $next = if ($numbers.Count -eq 0) { 1 } else { (($numbers | Measure-Object -Maximum).Maximum + 1) }
           "DEV_VERSION_SEQUENCE=$next" >> $env:GITHUB_ENV
       - name: Prepare and validate increasing development version
         id: version
         shell: pwsh
         env:
-          BASE_VERSION: '0.3.1'
+          BASE_VERSION: ${{ github.event.inputs.base_version || '0.3.0-dev.1.1' }}
         run: |
           $version = node scripts/prepare-dev-version.mjs $env:BASE_VERSION
           if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($version)) { throw "Development version preparation failed." }
