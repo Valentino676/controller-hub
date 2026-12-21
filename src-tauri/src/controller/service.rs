@@ -176,7 +176,20 @@ impl HapticWorkerHandle {
                 let clock_origin = Instant::now();
                 while let Ok(command) = receiver.recv() {
                     match command {
-                        HapticWorkerCommand::SetProfile(profile) => engine.set_profile(profile),
+                        HapticWorkerCommand::SetProfile(profile) => {
+                            let disable = !profile.enabled;
+                            engine.set_profile(profile);
+                            if disable {
+                                // Explicitly stop an in-flight motor pulse when the
+                                // user disables haptics; clearing the event queue alone
+                                // would leave the last rumble running until its timeout.
+                                let _ = hid_sender.send(WorkerCommand::HapticRumble {
+                                    left: 0,
+                                    right: 0,
+                                    duration_ms: 1,
+                                });
+                            }
+                        },
                         HapticWorkerCommand::Event(event) => {
                             // Drain only already-queued haptic messages. This lets the
                             // engine rank a burst of events together without adding a
@@ -190,7 +203,17 @@ impl HapticWorkerHandle {
                                         let at_ms = clock_origin.elapsed().as_millis().min(u64::MAX as u128) as u64;
                                         let _ = engine.push(next, at_ms);
                                     }
-                                    Ok(HapticWorkerCommand::SetProfile(profile)) => engine.set_profile(profile),
+                                    Ok(HapticWorkerCommand::SetProfile(profile)) => {
+                                        let disable = !profile.enabled;
+                                        engine.set_profile(profile);
+                                        if disable {
+                                            let _ = hid_sender.send(WorkerCommand::HapticRumble {
+                                                left: 0,
+                                                right: 0,
+                                                duration_ms: 1,
+                                            });
+                                        }
+                                    },
                                     Ok(HapticWorkerCommand::Shutdown) => {
                                         shutting_down = true;
                                         break;
