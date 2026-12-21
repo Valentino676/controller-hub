@@ -158,6 +158,7 @@ enum WorkerCommand {
         reply: mpsc::SyncSender<Result<(), String>>,
     },
     TestRumble(mpsc::SyncSender<Result<(), String>>),
+    HapticRumble { left: u8, right: u8, duration_ms: u16 },
     Shutdown,
 }
 
@@ -269,6 +270,13 @@ impl ControllerService {
             .map_err(|error| format!("Zeitüberschreitung beim Senden des Trigger-Befehls: {error}"))?
     }
 
+    /// Queue a compact haptic motor update without waiting for HID I/O.
+    /// The caller is the dedicated haptic evaluator, never the controller input path.
+    pub(crate) fn queue_haptic_output(&self, left: u8, right: u8, duration_ms: u16) -> Result<(), String> {
+        self.worker.sender.send(WorkerCommand::HapticRumble { left, right, duration_ms })
+            .map_err(|error| format!("HID-Controller-Dienst ist nicht erreichbar: {error}"))
+    }
+
     pub fn test_rumble(&self) -> Result<(), String> {
         let (reply, response) = mpsc::sync_channel(1);
         self.worker
@@ -317,6 +325,8 @@ fn worker_loop(
                     let result = runtime.start_rumble_test();
                     let _ = reply.send(result);
                 }
+                Ok(WorkerCommand::HapticRumble { left, right, duration_ms }) => { runtime.start_haptic_rumble(left, right, duration_ms); }
+                Ok(WorkerCommand::HapticRumble { left, right, duration_ms }) => { runtime.start_haptic_rumble(left, right, duration_ms); }
                 Ok(WorkerCommand::Shutdown) => break,
                 Err(mpsc::TryRecvError::Empty) => {}
                 Err(mpsc::TryRecvError::Disconnected) => break,
@@ -433,6 +443,22 @@ impl HidRuntime {
             let _ = name;
             Err("DualSense-Ausgabe ist nur unter Windows verfügbar.".into())
         }
+    }
+
+    fn start_haptic_rumble(&mut self, left: u8, right: u8, duration_ms: u16) {
+        #[cfg(target_os = "windows")]
+        {
+            if duration_ms == 0 { return; }
+            let mut feedback = super::output::UsbFeedback::default();
+            feedback.update_rumble = true;
+            feedback.rumble_left = left;
+            feedback.rumble_right = right;
+            if self.write_feedback(feedback).is_ok() {
+                self.rumble_stop_at = Some(Instant::now() + Duration::from_millis(u64::from(duration_ms.min(500))));
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        { let _ = (left, right, duration_ms); }
     }
 
     fn start_rumble_test(&mut self) -> Result<(), String> {
