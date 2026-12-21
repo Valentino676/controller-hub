@@ -139,10 +139,10 @@ impl HapticEngine {
         } else {
             event.occurred_at_ms.min(now_ms)
         };
+        self.expire(now_ms);
         if now_ms.saturating_sub(event_at_ms) > EVENT_TTL.as_millis() as u64 {
             return EnqueueResult::Expired;
         }
-        self.expire(now_ms);
         if self.last_event.is_some_and(|(kind, at)| {
             kind == event.kind && event_at_ms.saturating_sub(at) <= DEDUP_WINDOW.as_millis() as u64
         }) {
