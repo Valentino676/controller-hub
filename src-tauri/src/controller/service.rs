@@ -29,8 +29,10 @@ struct LatencyAccumulator {
     forward_count: u64,
     forward_age_total_us: u128,
     maximum_forward_age_us: u64,
+    forward_ages_us: VecDeque<u64>,
     pipe_write_total_us: u128,
     maximum_pipe_write_us: u64,
+    pipe_write_durations_us: VecDeque<u64>,
     expected_interval_us: Option<f64>,
 }
 
@@ -38,6 +40,7 @@ impl LatencyAccumulator {
     const MAX_INTERVALS: usize = 4096;
     const DELAY_THRESHOLD: f64 = 1.5;
     const BASELINE_ALPHA: f64 = 0.05;
+    const MAX_STAGE_SAMPLES: usize = 4096;
 
     fn record_report(&mut self, received_at: Instant) {
         self.report_count = self.report_count.saturating_add(1);
@@ -86,6 +89,15 @@ impl LatencyAccumulator {
             let variance = sorted.iter().map(|v| (*v as f64 - mean).powi(2)).sum::<f64>() / count as f64;
             variance.sqrt()
         });
+        let mut forward_ages: Vec<u64> = self.forward_ages_us.iter().copied().collect();
+        forward_ages.sort_unstable();
+        let mut pipe_writes: Vec<u64> = self.pipe_write_durations_us.iter().copied().collect();
+        pipe_writes.sort_unstable();
+        let stage_percentile = |values: &[u64], p: f64| -> Option<u64> {
+            (!values.is_empty()).then(|| {
+                values[((values.len() as f64 * p).ceil() as usize).saturating_sub(1).min(values.len() - 1)]
+            })
+        };
         HidLatencyMetrics {
             connected: self.last_report_at.is_some(),
             report_count: self.report_count,
@@ -102,8 +114,14 @@ impl LatencyAccumulator {
             forward_count: self.forward_count,
             average_forward_age_us: (self.forward_count > 0).then(|| self.forward_age_total_us as f64 / self.forward_count as f64),
             maximum_forward_age_us: (self.forward_count > 0).then_some(self.maximum_forward_age_us),
+            p50_forward_age_us: stage_percentile(&forward_ages, 0.50),
+            p95_forward_age_us: stage_percentile(&forward_ages, 0.95),
+            p99_forward_age_us: stage_percentile(&forward_ages, 0.99),
             average_pipe_write_us: (self.forward_count > 0).then(|| self.pipe_write_total_us as f64 / self.forward_count as f64),
             maximum_pipe_write_us: (self.forward_count > 0).then_some(self.maximum_pipe_write_us),
+            p50_pipe_write_us: stage_percentile(&pipe_writes, 0.50),
+            p95_pipe_write_us: stage_percentile(&pipe_writes, 0.95),
+            p99_pipe_write_us: stage_percentile(&pipe_writes, 0.99),
         }
     }
 
@@ -111,8 +129,16 @@ impl LatencyAccumulator {
         self.forward_count = self.forward_count.saturating_add(1);
         self.forward_age_total_us = self.forward_age_total_us.saturating_add(report_age_us as u128);
         self.maximum_forward_age_us = self.maximum_forward_age_us.max(report_age_us);
+        self.forward_ages_us.push_back(report_age_us);
+        if self.forward_ages_us.len() > Self::MAX_STAGE_SAMPLES {
+            self.forward_ages_us.pop_front();
+        }
         self.pipe_write_total_us = self.pipe_write_total_us.saturating_add(pipe_write_us as u128);
         self.maximum_pipe_write_us = self.maximum_pipe_write_us.max(pipe_write_us);
+        self.pipe_write_durations_us.push_back(pipe_write_us);
+        if self.pipe_write_durations_us.len() > Self::MAX_STAGE_SAMPLES {
+            self.pipe_write_durations_us.pop_front();
+        }
     }
 
     fn reset_connection(&mut self) {
