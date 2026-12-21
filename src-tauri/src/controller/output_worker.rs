@@ -167,15 +167,9 @@ impl OutputRuntime {
     }
 
     fn stop_all(&mut self) {
-        #[cfg(target_os = "windows")]
-        {
-            if self.device.is_some() {
-                let mut feedback = super::output::UsbFeedback::default();
-                feedback.update_rumble = true;
-                let _ = self.write_feedback(feedback);
-            }
-            self.disconnect();
-        }
+        // disconnect() sends exactly one zero-rumble report before closing an
+        // available device. Avoid a duplicate HID write during normal shutdown.
+        self.disconnect();
     }
 
     fn apply_trigger_preset(&mut self, name: &str) -> Result<(), String> {
@@ -289,9 +283,7 @@ impl OutputRuntime {
         if self.pending_path.is_some() {
             // Back off retries (0.5s, 1s, 2s, 4s, then 5s) to avoid
             // repeatedly waking the output worker or flooding diagnostics.
-            let exponent = self.open_attempts.saturating_sub(1).min(4);
-            let delay_ms = (500u64.saturating_mul(1u64 << exponent)).min(5_000);
-            self.next_open_attempt = Some(Instant::now() + Duration::from_millis(delay_ms));
+            self.next_open_attempt = Some(Instant::now() + retry_delay(self.open_attempts));
         }
     }
 
@@ -355,4 +347,41 @@ impl OutputRuntime {
 
     #[cfg(not(target_os = "windows"))]
     fn disconnect(&mut self) {}
+}
+
+
+/// Bounded exponential retry delay shared by the Windows output-handle recovery
+/// path and cross-platform unit tests. Attempt numbering starts at one.
+fn retry_delay(attempt: u32) -> Duration {
+    let exponent = attempt.saturating_sub(1).min(4);
+    let delay_ms = (500u64.saturating_mul(1u64 << exponent)).min(5_000);
+    Duration::from_millis(delay_ms)
+}
+
+#[cfg(test)]
+mod retry_tests {
+    use super::retry_delay;
+    use std::time::Duration;
+
+    #[test]
+    fn output_handle_retry_uses_bounded_exponential_backoff() {
+        let delays = (1..=7).map(retry_delay).collect::<Vec<_>>();
+        assert_eq!(
+            delays,
+            vec![
+                Duration::from_millis(500),
+                Duration::from_secs(1),
+                Duration::from_secs(2),
+                Duration::from_secs(4),
+                Duration::from_secs(5),
+                Duration::from_secs(5),
+                Duration::from_secs(5),
+            ]
+        );
+    }
+
+    #[test]
+    fn zero_attempt_is_safe_and_uses_initial_delay() {
+        assert_eq!(retry_delay(0), Duration::from_millis(500));
+    }
 }
