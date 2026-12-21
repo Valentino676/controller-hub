@@ -102,6 +102,7 @@ impl LatencyAccumulator {
             connected: self.last_report_at.is_some(),
             report_count: self.report_count,
             interval_samples: count,
+            recent_intervals_us: self.intervals_us.iter().rev().take(48).copied().collect::<Vec<_>>().into_iter().rev().collect(),
             average_interval_us: average,
             median_interval_us: percentile(0.50).map(|v| v as f64),
             p95_interval_us: percentile(0.95).map(|v| v as f64),
