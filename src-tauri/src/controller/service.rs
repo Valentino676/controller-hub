@@ -432,7 +432,7 @@ impl ControllerService {
         }
         let throttle = (throttle.clamp(0.0, 1.0) * 255.0).round() as u8;
         let brake = (brake.clamp(0.0, 1.0) * 255.0).round() as u8;
-        self.output.sender.try_send(OutputCommand::VehicleTriggers { throttle, brake })
+        self.output.sender.send(OutputCommand::VehicleTriggers { throttle, brake })
             .map_err(|error| format!("Fahrzeug-Trigger konnten nicht übergeben werden: {error}"))
     }
 
