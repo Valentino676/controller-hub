@@ -1836,3 +1836,23 @@ body { background: var(--hub-bg); }
 /* Move the greeting below the top version badge without changing its horizontal alignment. */
 .dashboard-page.dashboard-reference { padding-top: 70px; }
 .dashboard-welcome { min-height: 76px; }
+
+
+/* Follow-up from the installed 0.3.1-dev.1.0.8 screenshot. */
+.dashboard-page.dashboard-reference { padding-top: 96px; }
+.reference-controller-visual { height: 236px; }
+.reference-controller-visual img {
+  width: 108%;
+  max-height: 236px;
+  transform: scale(1.14);
+  image-rendering: auto;
+}
+@media (max-height: 900px) {
+  .dashboard-page.dashboard-reference { padding-top: 96px; }
+  .reference-controller-visual { height: 226px; }
+  .reference-controller-visual img { max-height: 226px; }
+}
+@media (max-width: 760px) {
+  .reference-controller-visual { height: 190px; }
+  .reference-controller-visual img { width: 100%; max-height: 190px; transform: scale(1.08); }
+}
