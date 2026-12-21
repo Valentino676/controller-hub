@@ -838,7 +838,8 @@ export default function App() {
                 <button className="console-primary-button" disabled={hapticLoading} onClick={() => void persistHapticSettings(!hapticEnabled, hapticIntensity)}>{hapticLoading ? "Lädt …" : hapticEnabled ? "Deaktivieren" : "Aktivieren"}</button>
               </div>
               <label className="profile-field">Intensität: {hapticIntensity} %
-                <input type="range" min="0" max="100" value={hapticIntensity} disabled={hapticLoading} onChange={(event) => setHapticIntensity(Number(event.target.value))} onMouseUp={() => void persistHapticSettings(hapticEnabled, hapticIntensity)} onTouchEnd={() => void persistHapticSettings(hapticEnabled, hapticIntensity)} />
+                <input type="range" min="0" max="100" value={hapticIntensity} disabled={hapticLoading} onChange={(event) => setHapticIntensity(Number(event.target.value))} />
+              <button className="console-primary-button" disabled={hapticLoading} onClick={() => void persistHapticSettings(hapticEnabled, hapticIntensity)}>Intensität speichern</button>
               </label>
               <p className="tester-footnote">Hinweis: Die Einstellungsseite und Speicherung sind integriert. Die automatische Erkennung von Spielereignissen und die Ausgabe an die Controller-Motoren sind noch nicht freigeschaltet.</p>
               {hapticMessage && <p className="output-feedback">{hapticMessage}</p>}
