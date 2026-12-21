@@ -68,9 +68,13 @@ struct OutputRuntime {
     product_id: Option<u16>,
     #[cfg(target_os = "windows")]
     rumble_stop_at: Option<Instant>,
+    #[cfg(target_os = "windows")]
     pending_path: Option<CString>,
+    #[cfg(target_os = "windows")]
     pending_product_id: Option<u16>,
+    #[cfg(target_os = "windows")]
     next_open_attempt: Option<Instant>,
+    #[cfg(target_os = "windows")]
     open_attempts: u32,
 }
 
@@ -87,9 +91,13 @@ impl OutputRuntime {
             product_id: None,
             #[cfg(target_os = "windows")]
             rumble_stop_at: None,
+            #[cfg(target_os = "windows")]
             pending_path: None,
+            #[cfg(target_os = "windows")]
             pending_product_id: None,
+            #[cfg(target_os = "windows")]
             next_open_attempt: None,
+            #[cfg(target_os = "windows")]
             open_attempts: 0,
         }
     }
