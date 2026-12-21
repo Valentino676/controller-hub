@@ -784,7 +784,7 @@ fn parse_input_report(data: &[u8], bus: hidapi::BusType) -> Option<ControllerInp
 
 #[cfg(test)]
 mod tests {
-    use super::ControllerService;
+    use super::{ControllerService, LatencyAccumulator};
     use std::thread;
 
     #[test]
@@ -810,6 +810,33 @@ mod tests {
 
         assert!(service.state().is_ok());
         assert!(clone.state().is_ok());
+    }
+
+    #[test]
+    fn latency_stage_percentiles_report_p50_p95_and_p99() {
+        let mut metrics = LatencyAccumulator::default();
+        for value in [10, 20, 30, 40] {
+            metrics.record_forward(value, value * 2);
+        }
+
+        let snapshot = metrics.snapshot();
+        assert_eq!(snapshot.p50_forward_age_us, Some(20));
+        assert_eq!(snapshot.p95_forward_age_us, Some(40));
+        assert_eq!(snapshot.p99_forward_age_us, Some(40));
+        assert_eq!(snapshot.p50_pipe_write_us, Some(40));
+        assert_eq!(snapshot.p95_pipe_write_us, Some(80));
+        assert_eq!(snapshot.p99_pipe_write_us, Some(80));
+    }
+
+    #[test]
+    fn latency_stage_samples_remain_bounded() {
+        let mut metrics = LatencyAccumulator::default();
+        for value in 0..(LatencyAccumulator::MAX_STAGE_SAMPLES as u64 + 100) {
+            metrics.record_forward(value, value);
+        }
+
+        assert_eq!(metrics.forward_ages_us.len(), LatencyAccumulator::MAX_STAGE_SAMPLES);
+        assert_eq!(metrics.pipe_write_durations_us.len(), LatencyAccumulator::MAX_STAGE_SAMPLES);
     }
 
     #[test]
