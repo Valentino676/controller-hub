@@ -15,6 +15,7 @@ pub(super) enum OutputCommand {
     },
     TestRumble(mpsc::SyncSender<Result<(), String>>),
     HapticRumble { left: u8, right: u8, duration_ms: u16 },
+    VehicleTriggers { throttle: u8, brake: u8 },
     Shutdown,
 }
 
@@ -79,6 +80,8 @@ struct OutputRuntime {
     next_open_attempt: Option<Instant>,
     #[cfg(target_os = "windows")]
     open_attempts: u32,
+    #[cfg(target_os = "windows")]
+    vehicle_triggers: Option<(super::output::TriggerEffect, super::output::TriggerEffect)>,
 }
 
 impl OutputRuntime {
@@ -102,6 +105,8 @@ impl OutputRuntime {
             next_open_attempt: None,
             #[cfg(target_os = "windows")]
             open_attempts: 0,
+            #[cfg(target_os = "windows")]
+            vehicle_triggers: None,
         }
     }
 
@@ -133,6 +138,9 @@ impl OutputRuntime {
             }
             OutputCommand::HapticRumble { left, right, duration_ms } => {
                 self.start_haptic_rumble(left, right, duration_ms);
+            }
+            OutputCommand::VehicleTriggers { throttle, brake } => {
+                self.apply_vehicle_triggers(throttle, brake);
             }
             OutputCommand::Shutdown => {}
         }
@@ -170,6 +178,40 @@ impl OutputRuntime {
         // disconnect() sends exactly one zero-rumble report before closing an
         // available device. Avoid a duplicate HID write during normal shutdown.
         self.disconnect();
+    }
+
+    fn apply_vehicle_triggers(&mut self, throttle: u8, brake: u8) {
+        #[cfg(target_os = "windows")]
+        {
+            use super::output::TriggerEffect;
+            let effect = |value: u8| {
+                if value < 12 { return TriggerEffect::Off; }
+                let level = u16::from(value);
+                let strength = (1 + (level * 7 / 255)) as u8;
+                let position = (9 - (level * 6 / 255)) as u8;
+                TriggerEffect::Feedback { position, strength }
+            };
+            let right = effect(throttle);
+            let left = effect(brake);
+            let next = (right, left);
+            if self.vehicle_triggers == Some(next) { return; }
+            let mut feedback = super::output::UsbFeedback::default();
+            if self.vehicle_triggers.map(|old| old.0) != Some(right) {
+                feedback.right_trigger = right;
+                feedback.update_right_trigger = true;
+            }
+            if self.vehicle_triggers.map(|old| old.1) != Some(left) {
+                feedback.left_trigger = left;
+                feedback.update_left_trigger = true;
+            }
+            if (feedback.update_right_trigger || feedback.update_left_trigger)
+                && self.write_feedback(feedback).is_ok()
+            {
+                self.vehicle_triggers = Some(next);
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        { let _ = (throttle, brake); }
     }
 
     fn apply_trigger_preset(&mut self, name: &str) -> Result<(), String> {
