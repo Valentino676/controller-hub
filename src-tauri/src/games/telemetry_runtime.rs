@@ -4,6 +4,7 @@ use super::{
     audio_features::AudioFeatures,
     process_audio::ProcessAudioCapture,
     telemetry::{VehicleEstimate, VehicleStateEstimator},
+    vehicle_attribution::{attribute_vehicle, VehicleAttribution, VehicleAttributionEvidence},
     vehicle_learning::{VehicleLearningStore, VehicleMatch},
 };
 use serde::Serialize;
@@ -26,6 +27,7 @@ pub struct FiveMTelemetrySnapshot {
     pub process_id: Option<u32>,
     pub estimate: VehicleEstimate,
     pub vehicle_match: Option<VehicleMatch>,
+    pub attribution: VehicleAttribution,
     pub last_error: Option<String>,
 }
 
@@ -60,7 +62,8 @@ impl FiveMTelemetryRuntime {
         let Some(session) = slot.as_mut() else {
             return Ok(FiveMTelemetrySnapshot {
                 running: false, process_id: None,
-                estimate: VehicleEstimate::stale(0, None), vehicle_match: None, last_error: None,
+                estimate: VehicleEstimate::stale(0, None), vehicle_match: None,
+                attribution: VehicleAttribution::stale(0, 0), last_error: None,
             });
         };
         let now_ms = session.started_at.elapsed().as_millis().min(u64::MAX as u128) as u64;
@@ -92,16 +95,32 @@ impl FiveMTelemetryRuntime {
                 process_id: None,
                 estimate: VehicleEstimate::stale(now_ms, None),
                 vehicle_match: None,
+                attribution: VehicleAttribution::stale(now_ms, now_ms),
                 last_error: ended.last_error,
             });
         }
         let estimate = session.estimator.latest_or_stale(now_ms);
+        // Process-loopback audio is a mixed scene feed. It does not identify
+        // which audible vehicle belongs to the local player, so never promote
+        // this estimate to self-vehicle telemetry without later corroboration.
+        let attribution = if estimate.valid {
+            attribute_vehicle(VehicleAttributionEvidence {
+                local_vehicle_context_confidence: None,
+                hud_self_vehicle_confidence: None,
+                audio_self_continuity_confidence: None,
+                ambient_pass_by_confidence: None,
+                competing_vehicle_sources: 0,
+                observed_at_ms: now_ms,
+            }, now_ms)
+        } else {
+            VehicleAttribution::stale(now_ms, now_ms.saturating_sub(estimate.sample_age_ms))
+        };
         let vehicle_match = session.latest_features.and_then(|f| {
             self.learning.lock().ok().map(|store| store.classify(f))
         });
         Ok(FiveMTelemetrySnapshot {
             running: true, process_id: Some(session.process_id), estimate,
-            vehicle_match, last_error: session.last_error.clone(),
+            vehicle_match, attribution, last_error: session.last_error.clone(),
         })
     }
 
