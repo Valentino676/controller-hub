@@ -259,6 +259,7 @@ mod tests {
         let mut sample = native();
         sample.confidence = 0.79;
         let result = fuse_vehicle_telemetry(&[sample], 1_100);
+        assert_eq!(result.status, FusionStatus::Unattributed);
         assert!(!result.may_drive_self_haptics);
     }
 
