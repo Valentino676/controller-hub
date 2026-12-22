@@ -87,7 +87,7 @@ impl VehicleAudioAttributor {
             || samples.windows(2).any(|pair|
                 pair[1].observed_at_ms.saturating_sub(pair[0].observed_at_ms) > MAX_SAMPLE_GAP_MS)
             || samples.iter().map(|sample| sample.engine_confidence).sum::<f32>()
-                / samples.len() as f32 < MIN_ENGINE_CONFIDENCE
+                / (samples.len() as f32) < MIN_ENGINE_CONFIDENCE
         {
             return false;
         }
@@ -165,6 +165,14 @@ mod tests {
             attributor.observe(0.2 + index as f32 * 0.07, features(350.0 + index as f32 * 180.0), index * 700, index * 700);
         }
         assert!(!attributor.confirms_player_engine(6_650));
+    }
+
+    #[test]
+    fn one_native_rpm_tick_cannot_be_reused_for_multiple_audio_blocks() {
+        let mut attributor = VehicleAudioAttributor::default();
+        attributor.observe(0.2, features(350.0), 100, 100);
+        attributor.observe(0.3, features(500.0), 200, 100);
+        assert_eq!(attributor.samples.len(), 1);
     }
 
     #[test]
