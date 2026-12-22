@@ -241,7 +241,7 @@ impl FiveMTelemetryRuntime {
     ) {
         let Ok(mut slot) = self.session.lock() else { return; };
         let Some(session) = slot.as_mut() else { return; };
-        if source != "fivem" || !is_driver || !throttle.is_finite() || !brake.is_finite()
+        if source != "fivem" || !throttle.is_finite() || !brake.is_finite()
             || !(0.0..=1.0).contains(&throttle) || !(0.0..=1.0).contains(&brake)
             || speed_kmh.is_some_and(|v| !v.is_finite() || !(0.0..=600.0).contains(&v))
             || rpm.is_some_and(|v| !v.is_finite() || !(0.0..=30_000.0).contains(&v))
@@ -251,6 +251,19 @@ impl FiveMTelemetryRuntime {
             return;
         }
         let observed_at_ms = now_ms(session.started_at);
+        if !is_driver {
+            // Preserve a bounded, explicitly ambient presence observation, but
+            // never attach the player's pedals or model identity to that entity.
+            session.scene.observe(VehicleObservation {
+                source_key: "fivem-local-occupied-vehicle".into(),
+                source: VehicleObservationSource::NativeGameTelemetry,
+                role: VehicleTrackRole::AmbientVehicle,
+                confidence: 0.99,
+                observed_at_ms,
+                model_key: None,
+            }, observed_at_ms);
+            return;
+        }
         let sample = TelemetrySample {
             source: TelemetrySource::NativeGame,
             scope: EntityScope::SelfVehicle,
