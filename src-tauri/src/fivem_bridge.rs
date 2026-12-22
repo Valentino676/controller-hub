@@ -40,6 +40,8 @@ struct IncomingEvent {
     gear: Option<i8>,
     #[serde(default)]
     vehicle_model: Option<String>,
+    #[serde(default)]
+    is_driver: bool,
 }
 fn default_schema_version() -> u8 { 1 }
 fn default_source() -> String { "legacy-fivem".to_string() }
@@ -229,7 +231,7 @@ fn handle_connection(stream: TcpStream, service: &ControllerService, state: &Bri
             state.heartbeat();
             telemetry.ingest_bridge_vehicle_state(
                 event.source.clone(), event.throttle, event.brake,
-                event.speed_kmh, event.rpm, event.gear, event.vehicle_model.clone(),
+                event.speed_kmh, event.rpm, event.gear, event.vehicle_model.clone(), event.is_driver,
             );
             // Vehicle output is only applied after the shared fusion gate confirms
             // a fresh local self sample. Never let raw adapter input bypass fusion.
