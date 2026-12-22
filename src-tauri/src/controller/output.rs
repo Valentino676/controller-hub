@@ -207,6 +207,16 @@ pub fn build_usb_output_report_for_product(
     Ok(report)
 }
 
+/// Explicitly clear both adaptive triggers on connect, disconnect, and recovery.
+pub fn trigger_reset() -> UsbFeedback {
+    let mut feedback = UsbFeedback::default();
+    feedback.right_trigger = TriggerEffect::Off;
+    feedback.left_trigger = TriggerEffect::Off;
+    feedback.update_right_trigger = true;
+    feedback.update_left_trigger = true;
+    feedback
+}
+
 pub fn preset(name: &str) -> Result<UsbFeedback, String> {
     let mut feedback = UsbFeedback::default();
     let effect = match name {
@@ -296,6 +306,15 @@ mod tests {
         assert_eq!(report[22], 0x05);
     }
 
+
+    #[test]
+    fn trigger_reset_updates_both_triggers_with_off_effects() {
+        let report = build_usb_output_report(trigger_reset());
+
+        assert_eq!(report[1] & 0x0c, 0x0c);
+        assert_eq!(report[11], 0x05);
+        assert_eq!(report[22], 0x05);
+    }
 
     #[test]
     fn zero_strength_trigger_effects_encode_off() {
