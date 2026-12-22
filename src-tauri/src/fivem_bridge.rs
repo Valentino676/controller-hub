@@ -201,8 +201,7 @@ fn handle_connection(stream: TcpStream, service: &ControllerService, state: &Bri
         Ok(event) => event,
         Err(_) => { respond(reader.get_mut(), "400 Bad Request", origin.as_deref()); return; }
     };
-    if event.schema_version != 1 || event.source.is_empty() || event.source.len() > 48
-        || !event.source.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.') {
+    if event.schema_version != 1 || event.source != "fivem" {
         respond(reader.get_mut(), "400 Bad Request", origin.as_deref());
         return;
     }
