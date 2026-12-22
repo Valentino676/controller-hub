@@ -52,6 +52,13 @@ struct IncomingEvent {
 fn default_schema_version() -> u8 { 1 }
 fn default_source() -> String { "legacy-fivem".to_string() }
 
+fn normalize_vehicle_model_hash(value: i64) -> Option<i32> {
+    if value < i32::MIN as i64 || value > u32::MAX as i64 {
+        return None;
+    }
+    Some(value as u32 as i32)
+}
+
 #[derive(Default)]
 struct RateWindow { started_at: Option<Instant>, requests: u32 }
 
@@ -241,14 +248,14 @@ fn handle_connection(stream: TcpStream, service: &ControllerService, state: &Bri
                 || event.gear.is_some_and(|v| !(-1..=16).contains(&v))
                 // GTA model hashes are unsigned 32-bit values; some runtimes
                 // serialize them as signed i32, others as positive u32.
-                || event.vehicle_model_hash.is_some_and(|v| v < i32::MIN as i64 || v > u32::MAX as i64) {
+                || event.vehicle_model_hash.is_some_and(|v| normalize_vehicle_model_hash(v).is_none()) {
                 respond(reader.get_mut(), "400 Bad Request", origin.as_deref());
                 return;
             }
             state.heartbeat();
             telemetry.ingest_bridge_vehicle_state(
                 event.source.clone(), event.throttle, event.brake,
-                event.speed_kmh, event.rpm, event.gear, event.vehicle_model_hash.map(|hash| hash as u32 as i32), event.engine_rev_ratio, event.is_driver && event.driving_vehicle, event.seated_vehicle,
+                event.speed_kmh, event.rpm, event.gear, event.vehicle_model_hash.and_then(normalize_vehicle_model_hash), event.engine_rev_ratio, event.is_driver && event.driving_vehicle, event.seated_vehicle,
             );
             // Vehicle output is only applied after the shared fusion gate confirms
             // a fresh local self sample. Never let raw adapter input bypass fusion.
@@ -342,5 +349,23 @@ mod origin_tests {
         assert!(!is_allowed_nui_origin("https://cfx-nui-resource:443"));
         assert!(!is_allowed_nui_origin("https://cfx-nui-"));
         assert!(!is_allowed_nui_origin("null"));
+    }
+}
+
+
+#[cfg(test)]
+mod vehicle_hash_tests {
+    use super::normalize_vehicle_model_hash;
+
+    #[test]
+    fn accepts_signed_and_unsigned_gta_hash_representations() {
+        assert_eq!(normalize_vehicle_model_hash(0xB779A091), Some(0xB779A091u32 as i32));
+        assert_eq!(normalize_vehicle_model_hash(0xB779A091u32 as i32 as i64), Some(0xB779A091u32 as i32));
+    }
+
+    #[test]
+    fn rejects_values_outside_the_gta_u32_hash_range() {
+        assert_eq!(normalize_vehicle_model_hash(i32::MIN as i64 - 1), None);
+        assert_eq!(normalize_vehicle_model_hash(u32::MAX as i64 + 1), None);
     }
 }
