@@ -4,7 +4,7 @@ local wasDriving = false
 local lastDamageAt = 0
 local damageCooldownMs = 100
 
-local function sendVehicleState(throttle, brake, speedKmh, gear, vehicleModel, isDriver)
+local function sendVehicleState(throttle, brake, speedKmh, gear, vehicleModel, isDriver, drivingVehicle)
     SendNUIMessage({
         type = 'controller-hub:vehicle',
         source = 'fivem',
@@ -13,7 +13,8 @@ local function sendVehicleState(throttle, brake, speedKmh, gear, vehicleModel, i
         speedKmh = speedKmh,
         gear = gear,
         vehicleModel = vehicleModel,
-        isDriver = isDriver == true
+        isDriver = isDriver == true,
+        drivingVehicle = drivingVehicle == true
     })
 end
 
@@ -41,12 +42,12 @@ CreateThread(function()
                 if type(GetEntityArchetypeName) == 'function' then
                     vehicleModel = GetEntityArchetypeName(vehicle)
                 end
-                sendVehicleState(throttle, brake, speedKmh, gear, vehicleModel, true)
+                sendVehicleState(throttle, brake, speedKmh, gear, vehicleModel, true, true)
                 lastSentAt = now
             end
         elseif wasDriving then
             -- Reset when leaving the car, changing seats, or losing driver status.
-            sendVehicleState(0.0, 0.0, nil, nil, nil, false)
+            sendVehicleState(0.0, 0.0, nil, nil, nil, false, false)
         end
         wasDriving = driving
     end
