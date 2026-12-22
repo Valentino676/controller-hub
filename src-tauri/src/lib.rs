@@ -281,7 +281,7 @@ async fn start_fivem_telemetry(
     let file = dir.join("fivem_vehicle_profiles.json");
     if file.exists() {
         let raw = std::fs::read_to_string(file).map_err(|e| format!("Fahrzeug-Lernprofile konnten nicht gelesen werden: {e}"))?;
-        let store = serde_json::from_str(&raw).map_err(|e| format!("Fahrzeug-Lernprofile sind beschädigt: {e}"))?;
+        let store: games::vehicle_learning::VehicleLearningStores = serde_json::from_str(&raw).map_err(|e| format!("Fahrzeug-Lernprofile sind beschädigt: {e}"))?;
         runtime.set_learning_store(store)?;
     }
     runtime.start(pid)?;
@@ -343,7 +343,7 @@ async fn label_fivem_vehicle(
         let raw = serde_json::to_vec_pretty(&store).map_err(|e| e.to_string())?;
         std::fs::write(&temp, raw).map_err(|e| e.to_string())?;
         replace_file_atomically(&temp, &target)?;
-        Ok(store.profiles.len())
+        Ok(store.self_store.profiles.len() + store.ambient_store.profiles.len())
     }).await.map_err(|e| e.to_string())?
 }
 
