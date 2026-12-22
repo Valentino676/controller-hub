@@ -99,8 +99,10 @@ mod platform {
                 if left.is_finite() && right.is_finite() { mono.push(((left + right) * 0.5).clamp(-1.0, 1.0)); }
             }
             if mono.is_empty() { continue; }
+            let observed_at_ms = Instant::now().saturating_duration_since(session_started_at)
+                .as_millis().min(u64::MAX as u128) as u64;
             let features = extractor.analyze(&mono).map_err(|e| format!("Audioanalyse fehlgeschlagen: {e:?}"))?;
-            match sender.try_send(Ok(CapturedAudioFeatures { features, observed_at_ms: Instant::now().saturating_duration_since(session_started_at).as_millis().min(u64::MAX as u128) as u64 })) {
+            match sender.try_send(Ok(CapturedAudioFeatures { features, observed_at_ms })) {
                 Ok(()) | Err(TrySendError::Full(_)) => {},
                 Err(TrySendError::Disconnected(_)) => break,
             }
