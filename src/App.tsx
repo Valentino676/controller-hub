@@ -69,6 +69,10 @@ type FiveMTelemetrySnapshot = {
     throttle: number | null; brake: number | null; gear: number | null;
     engineActivity: number | null; mayDriveSelfHaptics: boolean;
   };
+  scene: { tracks: Array<{ trackId: number; sourceKey: string; role: string; confidence: number; sampleCount: number; modelKey: string | null }>; droppedObservations: number };
+  vehicleModel: string | null;
+  vehicleReferenceFound: boolean;
+  selfLearningAuthorized: boolean;
   lastError: string | null;
 };
 
@@ -981,6 +985,8 @@ export default function App() {
                 <article className="latency-metric-card"><span>ANALYSE-KONFIDENZ</span><strong>{telemetry ? Math.round(telemetry.estimate.confidence * 100) + " %" : "—"}</strong><em>Konfidenz der aktuellen Audio-Inferenz</em></article>
                 <article className="latency-metric-card"><span>MOTORAKTIVITÄT</span><strong>{telemetry ? Math.round(telemetry.estimate.engineActivity * 100) + " %" : "—"}</strong><em>Signalstärke, keine Drehzahl</em></article>
                 <article className="latency-metric-card"><span>DATENALTER</span><strong>{telemetry && telemetry.estimate.sampleAgeMs < Number.MAX_SAFE_INTEGER ? telemetry.estimate.sampleAgeMs + " ms" : "—"}</strong><em>{telemetry?.processId ? "FiveM PID " + telemetry.processId : "Kein aktiver Capture-Prozess"}</em></article>
+                <article className="latency-metric-card"><span>GTA-LEGACY-REFERENZ</span><strong>{telemetry?.vehicleModel || "—"}</strong><em>{telemetry?.vehicleReferenceFound ? "In Legacy-Datenbank gefunden" : "Keine bestätigte Referenzzuordnung"}</em></article>
+                <article className="latency-metric-card"><span>SELF-LEARNING</span><strong>{telemetry?.selfLearningAuthorized ? "FREIGEGEBEN" : "GESPERRT"}</strong><em>{telemetry?.scene?.tracks?.length ?? 0} getrennte Szenenquelle(n) · {telemetry?.scene?.droppedObservations ?? 0} verworfen</em></article>
               </div>
               {telemetry?.attribution && <p className="tester-footnote">Zuordnungsgrund: {telemetry.attribution.reason.replace(/_/g, " ")} · {Math.round(telemetry.attribution.confidence * 100)} %. Audio allein wird niemals deinem eigenen Fahrzeug zugeordnet.</p>}
               {telemetry?.vehicleMatch?.label && <p className="output-feedback">Gelernter Fahrzeugtyp: {telemetry.vehicleMatch.label} · {Math.round(telemetry.vehicleMatch.confidence * 100)} %</p>}
