@@ -22,6 +22,7 @@ struct ActiveSession {
     scene: VehicleSceneRegistry,
     latest_features: Option<AudioFeatures>,
     native_samples: std::collections::VecDeque<TelemetrySample>,
+    latest_vehicle_model: Option<String>,
     last_error: Option<String>,
 }
 
@@ -35,6 +36,8 @@ pub struct FiveMTelemetrySnapshot {
     pub attribution: VehicleAttribution,
     pub fused_telemetry: FusedVehicleTelemetry,
     pub scene: VehicleSceneSnapshot,
+    pub vehicle_model: Option<String>,
+    pub vehicle_reference_found: bool,
     pub self_learning_authorized: bool,
     pub last_error: Option<String>,
 }
@@ -58,6 +61,8 @@ fn empty_snapshot(status: super::telemetry_fusion::FusionStatus) -> FiveMTelemet
         attribution: VehicleAttribution::stale(0, 0),
         fused_telemetry: FusedVehicleTelemetry::empty(0, status),
         scene: VehicleSceneSnapshot::default(),
+        vehicle_model: None,
+        vehicle_reference_found: false,
         self_learning_authorized: false,
         last_error: None,
     }
@@ -78,6 +83,7 @@ impl FiveMTelemetryRuntime {
             scene: VehicleSceneRegistry::default(),
             latest_features: None,
             native_samples: std::collections::VecDeque::with_capacity(16),
+            latest_vehicle_model: None,
             last_error: None,
         });
         Ok(())
@@ -198,6 +204,10 @@ impl FiveMTelemetryRuntime {
             && fused_telemetry.may_drive_self_haptics;
         let vehicle_match = if self_learning_authorized { candidate_match } else { None };
         let scene = session.scene.snapshot(timestamp);
+        let vehicle_model = session.latest_vehicle_model.clone();
+        let vehicle_reference_found = vehicle_model.as_ref().is_some_and(|model| {
+            super::vehicle_reference::lookup_reference(model, super::vehicle_reference::GameEdition::Legacy).is_some()
+        });
 
         Ok(FiveMTelemetrySnapshot {
             running: true,
@@ -207,6 +217,8 @@ impl FiveMTelemetryRuntime {
             attribution,
             fused_telemetry,
             scene,
+            vehicle_model,
+            vehicle_reference_found,
             self_learning_authorized,
             last_error: session.last_error.clone(),
         })
@@ -252,6 +264,7 @@ impl FiveMTelemetryRuntime {
         };
         if session.native_samples.len() == 16 { session.native_samples.pop_front(); }
         session.native_samples.push_back(sample);
+        if vehicle_model.is_some() { session.latest_vehicle_model = vehicle_model.clone(); }
         session.scene.observe(VehicleObservation {
             source_key: "fivem-local-player-vehicle".into(),
             source: VehicleObservationSource::NativeGameTelemetry,
