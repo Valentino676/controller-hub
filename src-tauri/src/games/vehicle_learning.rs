@@ -147,6 +147,21 @@ mod tests {
             high_band_energy: high, engine_like_confidence: 0.8 }
     }
 
+
+    #[test]
+    fn self_and_ambient_learning_stores_never_contaminate_each_other() {
+        let mut stores = VehicleLearningStores::default();
+        let sample = f(0.4, 0.7, 0.2, 0.1);
+        stores.label(LearningRole::SelfVehicle, "Self Coupe", sample).unwrap();
+        let self_match = stores.classify(LearningRole::SelfVehicle, sample);
+        let ambient_match = stores.classify(LearningRole::AmbientVehicle, sample);
+        assert_eq!(self_match.label.as_deref(), Some("Self Coupe"));
+        assert!(ambient_match.label.is_none());
+        stores.label(LearningRole::AmbientVehicle, "Passing SUV", sample).unwrap();
+        assert_eq!(stores.self_store.profiles.len(), 1);
+        assert_eq!(stores.ambient_store.profiles.len(), 1);
+    }
+
     #[test]
     fn only_explicitly_labelled_samples_create_profiles() {
         let mut store = VehicleLearningStore::default();
