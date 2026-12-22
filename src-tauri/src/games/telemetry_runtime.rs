@@ -206,6 +206,7 @@ impl FiveMTelemetryRuntime {
         speed_kmh: Option<f32>,
         rpm: Option<f32>,
         gear: Option<i8>,
+        vehicle_model: Option<String>,
     ) {
         let Ok(mut slot) = self.session.lock() else { return; };
         let Some(session) = slot.as_mut() else { return; };
@@ -213,7 +214,9 @@ impl FiveMTelemetryRuntime {
             || !(0.0..=1.0).contains(&throttle) || !(0.0..=1.0).contains(&brake)
             || speed_kmh.is_some_and(|v| !v.is_finite() || !(0.0..=600.0).contains(&v))
             || rpm.is_some_and(|v| !v.is_finite() || !(0.0..=30_000.0).contains(&v))
-            || gear.is_some_and(|v| !(-1..=16).contains(&v)) {
+            || gear.is_some_and(|v| !(-1..=16).contains(&v))
+            || vehicle_model.as_ref().is_some_and(|v| v.is_empty() || v.len() > 96
+                || !v.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')) {
             return;
         }
         let observed_at_ms = now_ms(session.started_at);
@@ -237,7 +240,7 @@ impl FiveMTelemetryRuntime {
             role: VehicleTrackRole::SelfVehicle,
             confidence: 0.99,
             observed_at_ms,
-            model_key: None,
+            model_key: vehicle_model,
         }, observed_at_ms);
     }
 
