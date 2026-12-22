@@ -67,7 +67,7 @@ end)
 
 AddEventHandler('onResourceStop', function(resourceName)
     if resourceName == GetCurrentResourceName() then
-        sendVehicleState(0.0, 0.0, nil, nil, nil, false, false, false)
+        sendVehicleState(0.0, 0.0, nil, nil, nil, nil, false, false, false)
     end
 end)
 
