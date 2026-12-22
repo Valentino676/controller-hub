@@ -63,6 +63,12 @@ type FiveMTelemetrySnapshot = {
   };
   vehicleMatch: { label: string; confidence: number } | null;
   attribution: { role: string; confidence: number; reason: string; mayDriveSelfHaptics: boolean; mayUpdateSelfProfile: boolean };
+  fusedTelemetry: {
+    status: string; confidence: number; sampleAgeMs: number;
+    scope: string; speedKmh: number | null; rpm: number | null;
+    throttle: number | null; brake: number | null; gear: number | null;
+    engineActivity: number | null; mayDriveSelfHaptics: boolean;
+  };
   lastError: string | null;
 };
 
@@ -970,6 +976,7 @@ export default function App() {
               <p className="tester-footnote">Lokale Prozess-Audioanalyse ohne Server-Script. Die Werte sind technische Schätzungen und noch keine echten RPM-, Gang- oder Geschwindigkeitsdaten.</p>
               <div className="latency-metric-grid">
                 <article className="latency-metric-card"><span>FAHRZEUG-ZUORDNUNG</span><strong>{telemetry?.attribution?.role ? telemetry.attribution.role.replace(/_/g, " ") : "—"}</strong><em>{telemetry?.attribution?.mayDriveSelfHaptics ? "Eigene Fahrzeugdaten freigegeben" : "Keine Freigabe für eigene Fahrzeug-Haptik"}</em></article>
+                <article className="latency-metric-card"><span>TELEMETRIE-FUSION</span><strong>{telemetry?.fusedTelemetry?.status ? telemetry.fusedTelemetry.status.replace(/_/g, " ") : "—"}</strong><em>{telemetry?.fusedTelemetry?.mayDriveSelfHaptics ? "Für eigene Fahrzeug-Haptik freigegeben" : "Nur Fallback / keine eigene Haptik"}</em></article>
                 <article className="latency-metric-card"><span>ERKANNTER ZUSTAND</span><strong>{telemetry?.estimate.state ? telemetry.estimate.state.replace(/_/g, " ") : "—"}</strong><em>{telemetry?.estimate.valid ? "Schätzung gültig" : "Keine sichere Motorerkennung"}</em></article>
                 <article className="latency-metric-card"><span>ANALYSE-KONFIDENZ</span><strong>{telemetry ? Math.round(telemetry.estimate.confidence * 100) + " %" : "—"}</strong><em>Konfidenz der aktuellen Audio-Inferenz</em></article>
                 <article className="latency-metric-card"><span>MOTORAKTIVITÄT</span><strong>{telemetry ? Math.round(telemetry.estimate.engineActivity * 100) + " %" : "—"}</strong><em>Signalstärke, keine Drehzahl</em></article>
