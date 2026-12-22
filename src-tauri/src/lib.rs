@@ -558,7 +558,7 @@ pub fn run() {
     diagnostics::record("native", "controller_service_created");
     let builder = tauri::Builder::default()
         .manage(controller_service)
-        .manage((*telemetry_runtime).clone())
+        .manage(telemetry_runtime.clone())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init());
 
