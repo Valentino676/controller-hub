@@ -319,9 +319,9 @@ fn is_allowed_nui_origin(origin: &str) -> bool {
 
 fn respond(stream: &mut TcpStream, status: &str, origin: Option<&str>) {
     let allowed_origin = origin.filter(|value| is_allowed_nui_origin(value));
-    let cors = allowed_origin.map(|value| format!("Access-Control-Allow-Origin: {value}\\r\\nVary: Origin\\r\\n")).unwrap_or_default();
+    let cors = allowed_origin.map(|value| format!("Access-Control-Allow-Origin: {value}\r\nVary: Origin\r\n")).unwrap_or_default();
     let body = if status == "204 No Content" { "" } else { " " };
-    let response = format!("HTTP/1.1 {status}\\r\\nContent-Length: {}\\r\\nConnection: close\\r\\n{cors}\\r\\n{body}", body.len());
+    let response = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n{cors}\r\n{body}", body.len());
     let _ = stream.write_all(response.as_bytes());
 }
 
