@@ -217,11 +217,25 @@ fn handle_connection(stream: TcpStream, service: &ControllerService, state: &Bri
                 respond(reader.get_mut(), "400 Bad Request", origin.as_deref());
                 return;
             }
-            match service.set_vehicle_trigger_input(event.throttle, event.brake) {
+            telemetry.ingest_bridge_vehicle_state(event.source.clone(), event.throttle, event.brake,
+                event.speed_kmh, event.rpm, event.gear, event.vehicle_model.clone());
+            // Vehicle output is only applied after the shared fusion gate confirms
+            // a fresh local self sample. Never let raw adapter input bypass fusion.
+            let fused = match telemetry.snapshot() {
+                Ok(snapshot) => snapshot,
+                Err(error) => {
+                    crate::diagnostics::record("game_bridge", &format!("telemetry_snapshot_failed error={error}"));
+                    respond(reader.get_mut(), "503 Service Unavailable", origin.as_deref());
+                    return;
+                }
+            };
+            let (throttle, brake) = if fused.fused_telemetry.may_drive_self_haptics
+                && fused.attribution.may_drive_self_haptics {
+                (event.throttle, event.brake)
+            } else { (0.0, 0.0) };
+            match service.set_vehicle_trigger_input(throttle, brake) {
                 Ok(()) => {
                     state.heartbeat();
-                    telemetry.ingest_bridge_vehicle_state(event.source.clone(), event.throttle, event.brake,
-                        event.speed_kmh, event.rpm, event.gear, event.vehicle_model.clone());
                     respond(reader.get_mut(), "204 No Content", origin.as_deref());
                 }
                 Err(error) => {
