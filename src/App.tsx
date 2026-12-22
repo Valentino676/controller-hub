@@ -71,6 +71,7 @@ type FiveMTelemetrySnapshot = {
   };
   scene: { tracks: Array<{ trackId: number; sourceKey: string; role: string; confidence: number; sampleCount: number; modelKey: string | null }>; droppedObservations: number };
   vehicleModel: string | null;
+  vehicleModelHash: number | null;
   vehicleReferenceFound: boolean;
   selfLearningAuthorized: boolean;
   lastError: string | null;

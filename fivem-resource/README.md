@@ -23,8 +23,8 @@ vehicle context.
 
 ## Normalized events emitted by this optional adapter
 
-- `vehicle.state`: normalized throttle/brake plus optional speed, gear and model
-  key, with explicit `driving_vehicle`, `is_driver` and `seated_vehicle` flags.
+- `vehicle.state`: normalized throttle/brake plus optional speed, gear and the game-provided
+  `GetEntityModel` hash (resolved locally against `modelName`), with explicit `driving_vehicle`, `is_driver` and `seated_vehicle` flags.
   A heartbeat is sent every 250 ms while the player occupies a vehicle. Only a
   confirmed driver-seat event can authorize own-vehicle haptics; passenger
   occupancy is retained as anonymous ambient scene presence.

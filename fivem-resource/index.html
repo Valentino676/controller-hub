@@ -30,7 +30,7 @@
         brake: Number(message.brake),
         speed_kmh: Number.isFinite(Number(message.speedKmh)) ? Number(message.speedKmh) : null,
         gear: Number.isFinite(Number(message.gear)) ? Number(message.gear) : null,
-        vehicle_model: typeof message.vehicleModel === 'string' ? message.vehicleModel : null,
+        vehicle_model_hash: message.vehicleModelHash != null && Number.isInteger(Number(message.vehicleModelHash)) ? Number(message.vehicleModelHash) : null,
         is_driver: message.isDriver === true,
         driving_vehicle: message.drivingVehicle === true,
         seated_vehicle: message.seatedVehicle === true

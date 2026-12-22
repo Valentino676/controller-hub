@@ -39,7 +39,7 @@ struct IncomingEvent {
     #[serde(default)]
     gear: Option<i8>,
     #[serde(default)]
-    vehicle_model: Option<String>,
+    vehicle_model_hash: Option<i32>,
     #[serde(default)]
     is_driver: bool,
     #[serde(default)]
@@ -235,7 +235,7 @@ fn handle_connection(stream: TcpStream, service: &ControllerService, state: &Bri
             state.heartbeat();
             telemetry.ingest_bridge_vehicle_state(
                 event.source.clone(), event.throttle, event.brake,
-                event.speed_kmh, event.rpm, event.gear, event.vehicle_model.clone(), event.is_driver && event.driving_vehicle, event.seated_vehicle,
+                event.speed_kmh, event.rpm, event.gear, event.vehicle_model_hash, event.is_driver && event.driving_vehicle, event.seated_vehicle,
             );
             // Vehicle output is only applied after the shared fusion gate confirms
             // a fresh local self sample. Never let raw adapter input bypass fusion.

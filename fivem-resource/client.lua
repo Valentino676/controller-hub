@@ -5,7 +5,7 @@ local wasSeated = false
 local lastDamageAt = 0
 local damageCooldownMs = 100
 
-local function sendVehicleState(throttle, brake, speedKmh, gear, vehicleModel, isDriver, drivingVehicle, seatedVehicle)
+local function sendVehicleState(throttle, brake, speedKmh, gear, vehicleModelHash, isDriver, drivingVehicle, seatedVehicle)
     SendNUIMessage({
         type = 'controller-hub:vehicle',
         source = 'fivem',
@@ -13,7 +13,7 @@ local function sendVehicleState(throttle, brake, speedKmh, gear, vehicleModel, i
         brake = brake,
         speedKmh = speedKmh,
         gear = gear,
-        vehicleModel = vehicleModel,
+        vehicleModelHash = vehicleModelHash,
         isDriver = isDriver == true,
         drivingVehicle = drivingVehicle == true,
         seatedVehicle = seatedVehicle == true
@@ -41,13 +41,10 @@ CreateThread(function()
                 local brake = math.max(0.0, math.min(1.0, GetControlNormal(0, 72)))
                 local speedKmh = GetEntitySpeed(vehicle) * 3.6
                 local gear = GetVehicleCurrentGear(vehicle)
-                -- Archetype name is a GTA model identifier where supported;
-                -- never substitute a localized display label for modelName.
-                local vehicleModel = nil
-                if type(GetEntityArchetypeName) == 'function' then
-                    vehicleModel = GetEntityArchetypeName(vehicle)
-                end
-                sendVehicleState(throttle, brake, speedKmh, gear, vehicleModel, true, true, true)
+                -- GetEntityModel returns the native GTA model hash. Resolve it
+                -- locally against the edition-scoped reference database.
+                local vehicleModelHash = GetEntityModel(vehicle)
+                sendVehicleState(throttle, brake, speedKmh, gear, vehicleModelHash, true, true, true)
                 lastSentAt = now
             end
         elseif seatedVehicle then
