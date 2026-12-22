@@ -28,9 +28,20 @@ Expose the actual source state in the app: process detected, audio capture state
 
 ### Stage 2 — explicit local driving session
 
-Add an explicit user-controlled driving mode (toggle/hotkey) for servers where no supported native source exists. The user confirms they are driving. Map the already-observed controller trigger input to gas/brake only when the user's profile explicitly defines those bindings. Audio may modulate scene/engine feel but cannot create pedal values or vehicle identity. This is a clearly-labelled assisted mode, not automatic native telemetry.
+**Prototype implemented on this feature branch:**
 
-The mode must fail closed on game exit, controller disconnect, stale input/audio, haptic master-off, or loss of the user's explicit driving-session state. It must reset both triggers immediately. No background polling beyond the existing bounded workers.
+- A visible, explicit "Ich fahre – Fahrassistenz aktivieren" control is available in the FiveM telemetry panel.
+- It requires FiveM running, a connected USB DualSense, and Haptic Intelligence enabled.
+- R2 input is mapped to accelerator resistance; L2 input is mapped to brake resistance. Output is scaled by the existing haptic intensity.
+- Input reports are handed off with a bounded, non-blocking `try_send` to a separate worker. No calculations or output writes run on the HID input hot path.
+- The worker sends only changed values and resets both triggers when disabled, when input becomes stale (>150 ms), when haptics are disabled, or when the input worker disconnects.
+- FiveM telemetry shutdown and the app's close action explicitly disable the assist mode.
+
+This is deliberately a **manual assisted mode**, not native telemetry. It does not know whether the user is actually in a vehicle, does not identify the driver seat, and does not infer RPM, speed, gear, throttle or brake from audio. The R2/L2 mapping is fixed in this first prototype; profile-based remapping is future work.
+
+**Not yet verified:** Windows CI/build, real DualSense adaptive-trigger output, perceived progressive resistance, and behavior under actual FiveM gameplay. Do not mark the feature production-ready until these tests pass.
+
+The mode must fail closed on game exit, controller disconnect, stale input, haptic master-off, or loss of the user's explicit driving-session state. It must reset both triggers immediately. No background polling beyond the existing bounded workers.
 
 ### Stage 3 — optional corroboration
 
