@@ -1,6 +1,7 @@
 local lastSentAt = 0
 local heartbeatIntervalMs = 250
 local wasDriving = false
+local wasSeated = false
 local lastDamageAt = 0
 local damageCooldownMs = 100
 
@@ -23,11 +24,12 @@ CreateThread(function()
     while true do
         Wait(50)
         local ped = PlayerPedId()
+        local vehicle = 0
         local driving = false
         local seatedVehicle = false
         local now = GetGameTimer()
         if ped ~= 0 and IsPedInAnyVehicle(ped, false) then
-            local vehicle = GetVehiclePedIsIn(ped, false)
+            vehicle = GetVehiclePedIsIn(ped, false)
             seatedVehicle = vehicle ~= 0
             driving = seatedVehicle and GetPedInVehicleSeat(vehicle, -1) == ped
         end
@@ -48,18 +50,26 @@ CreateThread(function()
                 sendVehicleState(throttle, brake, speedKmh, gear, vehicleModel, true, true, true)
                 lastSentAt = now
             end
-        elseif wasDriving or seatedVehicle then
-            -- Reset self controls on seat changes; retain only anonymous occupancy.
-            sendVehicleState(0.0, 0.0, nil, nil, nil, false, false, seatedVehicle)
+        elseif seatedVehicle then
+            -- Revoke driver authority immediately on driver-to-passenger changes,
+            -- then keep only a low-rate anonymous occupancy heartbeat.
+            if wasDriving or now - lastSentAt >= heartbeatIntervalMs then
+                sendVehicleState(0.0, 0.0, nil, nil, nil, false, false, true)
+                lastSentAt = now
+            end
+        elseif wasDriving or wasSeated then
+            -- Reset immediately on leaving the vehicle or losing seat context.
+            sendVehicleState(0.0, 0.0, nil, nil, nil, false, false, false)
             lastSentAt = now
         end
         wasDriving = driving
+        wasSeated = seatedVehicle
     end
 end)
 
 AddEventHandler('onResourceStop', function(resourceName)
     if resourceName == GetCurrentResourceName() then
-        sendVehicleState(0.0, 0.0)
+        sendVehicleState(0.0, 0.0, nil, nil, nil, false, false, false)
     end
 end)
 
