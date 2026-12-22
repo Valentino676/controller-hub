@@ -493,7 +493,7 @@ impl ControllerService {
     /// native vehicle telemetry. R2/L2 are treated as the user's configured
     /// accelerator/brake axes; this is not proof that the player is in a vehicle.
     pub fn set_local_drive_assist(&self, enabled: bool) -> Result<(), String> {
-        if enabled {
+        let current_input = if enabled {
             if !self.haptics_enabled.load(Ordering::Acquire) {
                 return Err("Aktiviere zuerst Haptic Intelligence.".into());
             }
@@ -501,9 +501,19 @@ impl ControllerService {
             if state.devices.is_empty() || state.input.is_none() {
                 return Err("Für die lokale Fahrassistenz muss ein DualSense per USB verbunden sein.".into());
             }
-        }
+            state.input
+        } else {
+            None
+        };
         self.local_drive_assist_enabled.store(enabled, Ordering::Release);
-        if !enabled {
+        if let Some(input) = current_input {
+            // Prime the output immediately. This also guarantees a fresh command
+            // after re-arming even if the physical trigger axes have not moved.
+            self.set_vehicle_trigger_input(
+                f32::from(input.right_trigger) / 255.0,
+                f32::from(input.left_trigger) / 255.0,
+            )?;
+        } else if !enabled {
             self.output.sender.send(OutputCommand::VehicleTriggers { throttle: 0, brake: 0 })
                 .map_err(|error| format!("Lokaler Trigger-Reset fehlgeschlagen: {error}"))?;
         }
