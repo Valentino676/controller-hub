@@ -273,6 +273,8 @@ async fn start_fivem_telemetry(
         .await.map_err(|e| e.to_string())??
         .ok_or("FiveM-GTA-Prozess wurde nicht gefunden.")?;
     let runtime = runtime.inner();
+    // Load the edition-separated GTA references before starting capture.
+    let _reference_reports = load_gta_vehicle_reference(app.clone()).await?;
     // Load and validate persisted profiles before opening the audio device. A
     // corrupt profile file must never leave a capture session running invisibly.
     let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
