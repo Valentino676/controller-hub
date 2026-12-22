@@ -153,6 +153,8 @@ mod tests {
             attributor.observe(rpm, features(350.0 + index as f32 * 180.0), index * 250, index * 250);
         }
         assert!(attributor.confirms_player_engine(2_250));
+        assert_eq!(attributor.confirmed_features(2_250), Some(features(1_970.0)));
+        assert_eq!(attributor.confirmed_features(2_601), None);
     }
 
     #[test]
