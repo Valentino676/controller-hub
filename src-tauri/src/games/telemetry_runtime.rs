@@ -296,7 +296,7 @@ impl FiveMTelemetryRuntime {
         Ok(())
     }
 
-    pub fn learning_store(&self) -> Result<VehicleLearningStore, String> {
+    pub fn learning_store(&self) -> Result<VehicleLearningStores, String> {
         self.learning.lock().map_err(|_| "Lernprofil-Sperre beschädigt.".to_owned()).map(|store| store.clone())
     }
 }
