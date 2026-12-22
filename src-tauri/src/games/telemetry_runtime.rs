@@ -3,6 +3,7 @@
 //! intentionally scene-only until another supported source verifies self attribution.
 use super::{
     audio_features::AudioFeatures,
+    audio_source_attribution::VehicleAudioAttributor,
     process_audio::ProcessAudioCapture,
     telemetry::{VehicleEstimate, VehicleStateEstimator},
     vehicle_attribution::{attribute_vehicle, VehicleAttribution, VehicleAttributionEvidence, VehicleEntityRole},
@@ -25,6 +26,8 @@ struct ActiveSession {
     native_samples: std::collections::VecDeque<TelemetrySample>,
     latest_vehicle_model_hash: Option<i32>,
     latest_engine_rev_ratio: Option<f32>,
+    latest_engine_rev_observed_at_ms: Option<u64>,
+    audio_attributor: VehicleAudioAttributor,
     last_error: Option<String>,
 }
 
@@ -43,6 +46,7 @@ pub struct FiveMTelemetrySnapshot {
     pub vehicle_reference_found: bool,
     pub adaptive_triggers: Option<AdaptiveTriggerOutput>,
     pub self_learning_authorized: bool,
+    pub self_audio_source_isolated: bool,
     pub last_error: Option<String>,
 }
 
@@ -70,6 +74,7 @@ fn empty_snapshot(status: super::telemetry_fusion::FusionStatus) -> FiveMTelemet
         vehicle_reference_found: false,
         adaptive_triggers: None,
         self_learning_authorized: false,
+        self_audio_source_isolated: false,
         last_error: None,
     }
 }
@@ -91,6 +96,8 @@ impl FiveMTelemetryRuntime {
             native_samples: std::collections::VecDeque::with_capacity(16),
             latest_vehicle_model_hash: None,
             latest_engine_rev_ratio: None,
+            latest_engine_rev_observed_at_ms: None,
+            audio_attributor: VehicleAudioAttributor::default(),
             last_error: None,
         });
         Ok(())
@@ -109,11 +116,13 @@ impl FiveMTelemetryRuntime {
         };
         let timestamp = now_ms(session.started_at);
         let mut capture_ended = false;
+        let mut received_new_features = false;
         loop {
             match session.capture.try_recv() {
                 Ok(Ok(features)) => {
                     session.estimator.ingest(features, timestamp);
                     session.latest_features = Some(features);
+                    received_new_features = true;
                 }
                 Ok(Err(error)) => {
                     session.last_error = Some(error);
@@ -138,6 +147,19 @@ impl FiveMTelemetryRuntime {
             return Ok(output);
         }
 
+        if received_new_features {
+            if let (Some(features), Some(engine_rev_ratio), Some(rev_observed_at_ms)) = (
+                session.latest_features,
+                session.latest_engine_rev_ratio,
+                session.latest_engine_rev_observed_at_ms,
+            ) {
+                if timestamp.saturating_sub(rev_observed_at_ms) <= 350 {
+                    session.audio_attributor.observe(engine_rev_ratio, features, timestamp);
+                }
+            }
+        }
+
+        let self_audio_source_isolated = session.audio_attributor.confirms_player_engine(timestamp);
         let estimate = session.estimator.latest_or_stale(timestamp);
         // A process-loopback stream is one mixed scene; never manufacture
         // per-vehicle identities from one combined audio signal.
@@ -201,7 +223,7 @@ impl FiveMTelemetryRuntime {
 
         // Matching is informational only until an explicit, fresh self source
         // agrees with the fusion gate. It cannot grant an attribution by itself.
-        let candidate_match = if estimate.valid {
+        let candidate_match = if estimate.valid && self_audio_source_isolated {
             session.latest_features.and_then(|features| {
                 self.learning.lock().ok().map(|stores| stores.classify(LearningRole::SelfVehicle, features))
             })
@@ -250,6 +272,7 @@ impl FiveMTelemetryRuntime {
             vehicle_reference_found,
             adaptive_triggers,
             self_learning_authorized,
+            self_audio_source_isolated,
             last_error: session.last_error.clone(),
         })
     }
@@ -289,6 +312,8 @@ impl FiveMTelemetryRuntime {
             session.native_samples.clear();
             session.latest_vehicle_model_hash = None;
             session.latest_engine_rev_ratio = None;
+            session.latest_engine_rev_observed_at_ms = None;
+            session.audio_attributor.reset();
             session.scene.remove_source("fivem-local-player-vehicle");
             // A passenger seat confirms only occupied-scene presence. Do not
             // attach player pedals or a self-model identity to this observation.
@@ -321,6 +346,7 @@ impl FiveMTelemetryRuntime {
         session.native_samples.push_back(sample);
         session.latest_vehicle_model_hash = vehicle_model_hash;
         session.latest_engine_rev_ratio = engine_rev_ratio;
+        session.latest_engine_rev_observed_at_ms = engine_rev_ratio.map(|_| observed_at_ms);
         session.scene.observe(VehicleObservation {
             source_key: "fivem-local-player-vehicle".into(),
             source: VehicleObservationSource::NativeGameTelemetry,
@@ -331,21 +357,26 @@ impl FiveMTelemetryRuntime {
         }, observed_at_ms);
     }
 
-    pub fn label_current_vehicle(&self, _label: &str) -> Result<VehicleLearningStores, String> {
-        let slot = self.session.lock().map_err(|_| "FiveM-Telemetrie-Sperre beschädigt.".to_owned())?;
-        let session = slot.as_ref().ok_or("Keine aktive FiveM-Telemetrie.")?;
-        let timestamp = now_ms(session.started_at);
-        let self_vehicle_fresh = session.native_samples.back().is_some_and(|sample|
-            timestamp.saturating_sub(sample.observed_at_ms) <= 750);
-        if !self_vehicle_fresh {
-            return Err("Fahrzeuglernen pausiert: Es liegt keine frische, bestätigte lokale Fahrzeugquelle vor.".into());
-        }
+    pub fn label_current_vehicle(&self, label: &str) -> Result<VehicleLearningStores, String> {
+        let features = {
+            let slot = self.session.lock().map_err(|_| "FiveM-Telemetrie-Sperre beschädigt.".to_owned())?;
+            let session = slot.as_ref().ok_or("Keine aktive FiveM-Telemetrie.")?;
+            let timestamp = now_ms(session.started_at);
+            let self_vehicle_fresh = session.native_samples.back().is_some_and(|sample|
+                timestamp.saturating_sub(sample.observed_at_ms) <= 750);
+            if !self_vehicle_fresh {
+                return Err("Fahrzeuglernen pausiert: Es liegt keine frische, bestätigte lokale Fahrzeugquelle vor.".into());
+            }
+            if !session.audio_attributor.confirms_player_engine(timestamp) {
+                return Err("Fahrzeuglernen pausiert: Der Motorsound korreliert noch nicht zuverlässig genug mit der lokalen Motor-Drehzahl. Bitte erst bei wechselnder Drehzahl eine längere Messung abwarten. Kein Trainingssample wurde gespeichert.".into());
+            }
+            session.latest_features.ok_or("Für das Fahrzeuglernen liegt noch kein gültiges Audio-Feature-Sample vor.")?
+        };
 
-        // Native telemetry confirms which vehicle the player controls, but the
-        // current process-loopback audio is still a mixture of game audio and
-        // potentially passing vehicles. Until source separation is available,
-        // storing those features as a self profile would contaminate training.
-        Err("Fahrzeuglernen pausiert: Die aktuelle Audioquelle ist ein gemischter FiveM-Soundmix. Das eigene Fahrzeug kann akustisch noch nicht zuverlässig isoliert werden. Kein Trainingssample wurde gespeichert.".into())
+        let mut stores = self.learning.lock().map_err(|_| "Lernprofil-Sperre beschädigt.".to_owned())?;
+        stores.label(LearningRole::SelfVehicle, label, features)
+            .map_err(str::to_owned)?;
+        Ok(stores.clone())
     }
 
 
