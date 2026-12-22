@@ -191,6 +191,14 @@ fn handle_connection(stream: TcpStream, service: &ControllerService, state: &Bri
         if name.eq_ignore_ascii_case("origin") { origin = Some(value.trim().to_string()); }
     }
 
+    // This listener is for the FiveM NUI adapter only. A loopback POST from
+    // an arbitrary website must not be able to trigger local haptics (simple
+    // text/plain requests do not require a browser CORS preflight).
+    if !origin.as_deref().is_some_and(is_allowed_nui_origin) {
+        respond(reader.get_mut(), "403 Forbidden", None);
+        return;
+    }
+
     let Some(length) = content_length.filter(|n| *n > 0 && *n <= MAX_BODY_BYTES) else {
         respond(reader.get_mut(), "413 Payload Too Large", origin.as_deref());
         return;
@@ -301,10 +309,35 @@ fn read_bounded_line<R: Read>(reader: &mut R, line: &mut Vec<u8>, limit: usize) 
     }
 }
 
+fn is_allowed_nui_origin(origin: &str) -> bool {
+    const PREFIX: &str = "https://cfx-nui-";
+    let Some(resource) = origin.strip_prefix(PREFIX) else { return false; };
+    !resource.is_empty()
+        && resource.len() <= 128
+        && resource.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
 fn respond(stream: &mut TcpStream, status: &str, origin: Option<&str>) {
-    let allowed_origin = origin.filter(|value| value.starts_with("https://cfx-nui-") && !value.contains('\r') && !value.contains('\n'));
-    let cors = allowed_origin.map(|value| format!("Access-Control-Allow-Origin: {value}\r\nVary: Origin\r\n")).unwrap_or_default();
+    let allowed_origin = origin.filter(|value| is_allowed_nui_origin(value));
+    let cors = allowed_origin.map(|value| format!("Access-Control-Allow-Origin: {value}\\r\\nVary: Origin\\r\\n")).unwrap_or_default();
     let body = if status == "204 No Content" { "" } else { " " };
-    let response = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n{cors}\r\n{body}", body.len());
+    let response = format!("HTTP/1.1 {status}\\r\\nContent-Length: {}\\r\\nConnection: close\\r\\n{cors}\\r\\n{body}", body.len());
     let _ = stream.write_all(response.as_bytes());
+}
+
+
+#[cfg(test)]
+mod origin_tests {
+    use super::is_allowed_nui_origin;
+
+    #[test]
+    fn accepts_only_plain_fivem_nui_resource_origins() {
+        assert!(is_allowed_nui_origin("https://cfx-nui-controller-hub"));
+        assert!(is_allowed_nui_origin("https://cfx-nui-my_resource-2"));
+        assert!(!is_allowed_nui_origin("https://example.com"));
+        assert!(!is_allowed_nui_origin("https://cfx-nui-resource.example.com"));
+        assert!(!is_allowed_nui_origin("https://cfx-nui-resource:443"));
+        assert!(!is_allowed_nui_origin("https://cfx-nui-"));
+        assert!(!is_allowed_nui_origin("null"));
+    }
 }
