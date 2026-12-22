@@ -78,14 +78,14 @@ impl VehicleLearningStore {
                 samples_seen: profile.samples_seen,
             },
             Some((_, distance)) => VehicleMatch { label: None, confidence: 0.0, distance, samples_seen: 0 },
-            None => VehicleMatch { label: None, confidence: 0.0, distance: f32::INFINITY, samples_seen: 0 },
+            None => VehicleMatch { label: None, confidence: 0.0, distance: 1.0, samples_seen: 0 },
         }
     }
 }
 
 fn feature_vector(f: AudioFeatures) -> Result<[f32; FEATURE_COUNT], &'static str> {
     let vector = [
-        f.rms.min(1.0),
+        f.rms.clamp(0.0, 1.0),
         f.zero_crossing_rate.clamp(0.0, 1.0),
         (f.spectral_centroid_hz / 8_000.0).clamp(0.0, 1.0),
         (f.dominant_frequency_hz / 8_000.0).clamp(0.0, 1.0),
