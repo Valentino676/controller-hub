@@ -32,6 +32,12 @@ struct IncomingEvent {
     throttle: f32,
     #[serde(default)]
     brake: f32,
+    #[serde(default)]
+    speed_kmh: Option<f32>,
+    #[serde(default)]
+    rpm: Option<f32>,
+    #[serde(default)]
+    gear: Option<i8>,
 }
 fn default_schema_version() -> u8 { 1 }
 fn default_source() -> String { "legacy-fivem".to_string() }
@@ -202,8 +208,19 @@ fn handle_connection(stream: TcpStream, service: &ControllerService, state: &Bri
                 respond(reader.get_mut(), "400 Bad Request", origin.as_deref());
                 return;
             }
+            if event.speed_kmh.is_some_and(|v| !v.is_finite() || !(0.0..=600.0).contains(&v))
+                || event.rpm.is_some_and(|v| !v.is_finite() || !(0.0..=30_000.0).contains(&v))
+                || event.gear.is_some_and(|v| !(-1..=16).contains(&v)) {
+                respond(reader.get_mut(), "400 Bad Request", origin.as_deref());
+                return;
+            }
             match service.set_vehicle_trigger_input(event.throttle, event.brake) {
-                Ok(()) => { state.heartbeat(); respond(reader.get_mut(), "204 No Content", origin.as_deref()); }
+                Ok(()) => {
+                    state.heartbeat();
+                    telemetry.ingest_bridge_vehicle_state(event.source.clone(), event.throttle, event.brake,
+                        event.speed_kmh, event.rpm, event.gear);
+                    respond(reader.get_mut(), "204 No Content", origin.as_deref());
+                }
                 Err(error) => {
                     crate::diagnostics::record("game_bridge", &format!("vehicle_state_rejected error={error}"));
                     respond(reader.get_mut(), "503 Service Unavailable", origin.as_deref());
