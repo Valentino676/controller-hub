@@ -10,7 +10,7 @@ not implement haptic patterns or access controller input.
 ## Optional install (requires server-owner/admin access)
 
 1. Copy this folder into the FiveM server's resources directory.
-2. Add `ensure fivem-resource` (or the renamed resource folder) to `server.cfg`.
+2. Keep the resource folder named `fivem-resource` and add `ensure fivem-resource` to `server.cfg`. The fixed name is required for the local-origin security allowlist.
 3. Start Controller Hub DEV and enable Haptic Intelligence.
 4. Join FiveM.
 
