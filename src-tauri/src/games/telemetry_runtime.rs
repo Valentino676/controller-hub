@@ -6,7 +6,7 @@ use super::{
     process_audio::ProcessAudioCapture,
     telemetry::{VehicleEstimate, VehicleStateEstimator},
     vehicle_attribution::{attribute_vehicle, VehicleAttribution, VehicleAttributionEvidence, VehicleEntityRole},
-    vehicle_learning::{VehicleLearningStore, VehicleMatch},
+    vehicle_learning::{LearningRole, VehicleLearningStores, VehicleMatch},
     vehicle_scene::{VehicleObservation, VehicleObservationSource, VehicleSceneRegistry, VehicleSceneSnapshot, VehicleTrackRole},
     telemetry_fusion::{fuse_vehicle_telemetry, EntityScope, FusedVehicleTelemetry, TelemetrySample, TelemetrySource},
 };
@@ -45,7 +45,7 @@ pub struct FiveMTelemetrySnapshot {
 #[derive(Clone, Default)]
 pub struct FiveMTelemetryRuntime {
     session: Arc<Mutex<Option<ActiveSession>>>,
-    learning: Arc<Mutex<VehicleLearningStore>>,
+    learning: Arc<Mutex<VehicleLearningStores>>,
 }
 
 fn now_ms(started_at: Instant) -> u64 {
@@ -190,7 +190,7 @@ impl FiveMTelemetryRuntime {
         // Matching is informational only until an explicit, fresh self source
         // agrees with the fusion gate. It cannot grant an attribution by itself.
         let candidate_match = session.latest_features.and_then(|features| {
-            self.learning.lock().ok().map(|store| store.classify(features))
+            self.learning.lock().ok().map(|stores| stores.classify(LearningRole::SelfVehicle, features))
         });
         // A validated adapter event carries explicit local-player vehicle context.
         // Bridge samples are accepted only from source=fivem and are refreshed by
@@ -275,7 +275,7 @@ impl FiveMTelemetryRuntime {
         }, observed_at_ms);
     }
 
-    pub fn label_current_vehicle(&self, label: &str) -> Result<VehicleLearningStore, String> {
+    pub fn label_current_vehicle(&self, label: &str) -> Result<VehicleLearningStores, String> {
         let slot = self.session.lock().map_err(|_| "FiveM-Telemetrie-Sperre beschädigt.".to_owned())?;
         let session = slot.as_ref().ok_or("Keine aktive FiveM-Telemetrie.")?;
         let timestamp = now_ms(session.started_at);
@@ -286,11 +286,11 @@ impl FiveMTelemetryRuntime {
         }
         let features = session.latest_features.ok_or("Für das Fahrzeuglernen liegt noch kein gültiges Audio-Feature-Sample vor.")?;
         let mut store = self.learning.lock().map_err(|_| "Lernprofil-Sperre beschädigt.".to_owned())?;
-        store.label_sample(label, features).map_err(str::to_owned)?;
+        store.label(LearningRole::SelfVehicle, label, features).map_err(str::to_owned)?;
         Ok(store.clone())
     }
 
-    pub fn set_learning_store(&self, store: VehicleLearningStore) -> Result<(), String> {
+    pub fn set_learning_store(&self, store: VehicleLearningStores) -> Result<(), String> {
         let mut learning = self.learning.lock().map_err(|_| "Lernprofil-Sperre beschädigt.".to_owned())?;
         *learning = store;
         Ok(())
