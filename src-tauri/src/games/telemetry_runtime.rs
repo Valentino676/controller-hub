@@ -6,6 +6,7 @@ use super::{
     process_audio::ProcessAudioCapture,
     telemetry::{VehicleEstimate, VehicleStateEstimator},
     vehicle_attribution::{attribute_vehicle, VehicleAttribution, VehicleAttributionEvidence, VehicleEntityRole},
+    adaptive_haptics::{calculate_adaptive_triggers, AdaptiveTriggerOutput},
     vehicle_learning::{LearningRole, VehicleLearningStores, VehicleMatch},
     vehicle_scene::{VehicleObservation, VehicleObservationSource, VehicleSceneRegistry, VehicleSceneSnapshot, VehicleTrackRole},
     telemetry_fusion::{fuse_vehicle_telemetry, EntityScope, FusedVehicleTelemetry, TelemetrySample, TelemetrySource},
@@ -39,6 +40,7 @@ pub struct FiveMTelemetrySnapshot {
     pub vehicle_model: Option<String>,
     pub vehicle_model_hash: Option<i32>,
     pub vehicle_reference_found: bool,
+    pub adaptive_triggers: Option<AdaptiveTriggerOutput>,
     pub self_learning_authorized: bool,
     pub last_error: Option<String>,
 }
@@ -65,6 +67,7 @@ fn empty_snapshot(status: super::telemetry_fusion::FusionStatus) -> FiveMTelemet
         vehicle_model: None,
         vehicle_model_hash: None,
         vehicle_reference_found: false,
+        adaptive_triggers: None,
         self_learning_authorized: false,
         last_error: None,
     }
@@ -219,6 +222,18 @@ impl FiveMTelemetryRuntime {
         });
         let vehicle_model = vehicle_reference.as_ref().map(|reference| reference.model_name.clone());
         let vehicle_reference_found = vehicle_reference.is_some();
+        let adaptive_triggers = if self_learning_authorized {
+            session.native_samples.back().filter(|sample|
+                timestamp.saturating_sub(sample.observed_at_ms) <= 750
+            ).and_then(|sample| calculate_adaptive_triggers(
+                sample.throttle.unwrap_or(0.0),
+                sample.brake.unwrap_or(0.0),
+                sample.speed_kmh,
+                sample.rpm,
+                sample.gear,
+                vehicle_reference.as_ref().and_then(|reference| reference.handling.as_ref()),
+            ))
+        } else { None };
 
         Ok(FiveMTelemetrySnapshot {
             running: true,
@@ -231,6 +246,7 @@ impl FiveMTelemetryRuntime {
             vehicle_model,
             vehicle_model_hash,
             vehicle_reference_found,
+            adaptive_triggers,
             self_learning_authorized,
             last_error: session.last_error.clone(),
         })

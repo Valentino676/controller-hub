@@ -251,7 +251,9 @@ fn handle_connection(stream: TcpStream, service: &ControllerService, state: &Bri
                 && fused.self_learning_authorized
                 && fused.fused_telemetry.may_drive_self_haptics
                 && fused.attribution.may_drive_self_haptics {
-                (event.throttle, event.brake)
+                fused.adaptive_triggers.map(|value|
+                    (value.throttle_resistance, value.brake_resistance)
+                ).unwrap_or((0.0, 0.0))
             } else { (0.0, 0.0) };
             match service.set_vehicle_trigger_input(throttle, brake) {
                 Ok(()) => {
