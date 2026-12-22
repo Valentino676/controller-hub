@@ -166,9 +166,14 @@ pub fn fuse_vehicle_telemetry(samples: &[TelemetrySample], now_ms: u64) -> Fused
     }
 
     if let (Some(n), Some(h)) = (native, hud) {
+        // Pedal disagreement is a direct control conflict even when
+        // speed/RPM/gear happen to match. Keep the tolerance small enough
+        // to catch divergent inputs without treating tiny OCR noise as conflict.
         let disagree = n.speed_kmh.zip(h.speed_kmh).is_some_and(|(a,b)| (a-b).abs() > 35.0)
             || n.rpm.zip(h.rpm).is_some_and(|(a,b)| (a-b).abs() > 2_500.0)
-            || n.gear.zip(h.gear).is_some_and(|(a,b)| a != b);
+            || n.gear.zip(h.gear).is_some_and(|(a,b)| a != b)
+            || n.throttle.zip(h.throttle).is_some_and(|(a,b)| (a-b).abs() > 0.05)
+            || n.brake.zip(h.brake).is_some_and(|(a,b)| (a-b).abs() > 0.05);
         if disagree {
             return FusedVehicleTelemetry::empty(now_ms, FusionStatus::Conflicting);
         }
@@ -211,8 +216,11 @@ pub fn fuse_vehicle_telemetry(samples: &[TelemetrySample], now_ms: u64) -> Fused
             scope: EntityScope::Unknown,
             speed_kmh: sample.speed_kmh,
             rpm: sample.rpm,
-            throttle: sample.throttle,
-            brake: sample.brake,
+            // Weak self-attribution may remain visible as context, but pedal
+            // values are withheld so downstream consumers cannot mistake
+            // uncertain controls for actionable driver input.
+            throttle: None,
+            brake: None,
             gear: sample.gear,
             engine_activity: sample.engine_activity,
             may_drive_self_haptics: false,
