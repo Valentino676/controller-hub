@@ -1,0 +1,179 @@
+//! Static GTA vehicle reference data.
+//!
+//! Reference values are offline priors only. They are never treated as live
+//! speed, RPM, throttle, brake, or gear telemetry.
+
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+
+pub const REFERENCE_SCHEMA_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GameEdition {
+    Legacy,
+    Enhanced,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct VehicleReferenceDatabase {
+    pub schema_version: u32,
+    pub edition: GameEdition,
+    pub source_build: Option<String>,
+    pub source_files: Vec<SourceFile>,
+    pub vehicles: Vec<VehicleReference>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SourceFile {
+    pub file_name: String,
+    pub sha256: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct VehicleReference {
+    /// GTA modelName; canonical key within an edition/build.
+    pub model_name: String,
+    pub display_name: Option<String>,
+    pub vehicle_class: Option<String>,
+    pub handling_id: Option<String>,
+    pub audio_name_hash: Option<String>,
+    pub handling: Option<HandlingReference>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct HandlingReference {
+    pub mass: Option<f32>,
+    pub initial_drag_coefficient: Option<f32>,
+    pub drive_bias_front: Option<f32>,
+    pub gears: Option<u8>,
+    pub drive_force: Option<f32>,
+    pub max_flat_velocity: Option<f32>,
+    pub brake_force: Option<f32>,
+    pub brake_bias_front: Option<f32>,
+    pub traction_curve_max: Option<f32>,
+    pub traction_curve_min: Option<f32>,
+    pub traction_loss_mult: Option<f32>,
+    pub suspension_force: Option<f32>,
+    pub suspension_comp_damp: Option<f32>,
+    pub suspension_rebound_damp: Option<f32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportReport {
+    pub vehicles: usize,
+    pub with_handling: usize,
+    pub edition: GameEdition,
+}
+
+impl VehicleReferenceDatabase {
+    pub fn validate(&self) -> Result<ImportReport, String> {
+        if self.schema_version != REFERENCE_SCHEMA_VERSION {
+            return Err(format!("Unsupported vehicle reference schema version: {}", self.schema_version));
+        }
+        if self.vehicles.len() > 20_000 {
+            return Err("Vehicle reference import exceeds the 20,000 vehicle safety limit.".into());
+        }
+
+        let mut keys = HashSet::with_capacity(self.vehicles.len());
+        let mut with_handling = 0;
+        for vehicle in &self.vehicles {
+            let model = vehicle.model_name.trim();
+            if model.is_empty() || model.len() > 96 {
+                return Err("Vehicle modelName is empty or too long.".into());
+            }
+            if !keys.insert(model.to_ascii_lowercase()) {
+                return Err(format!("Duplicate vehicle modelName: {model}"));
+            }
+            if vehicle.handling_id.as_ref().is_some_and(|v| v.trim().is_empty() || v.len() > 96) {
+                return Err(format!("Invalid handlingId for {model}"));
+            }
+            if let Some(handling) = &vehicle.handling {
+                validate_handling(model, handling)?;
+                with_handling += 1;
+            }
+        }
+
+        Ok(ImportReport { vehicles: self.vehicles.len(), with_handling, edition: self.edition })
+    }
+}
+
+fn validate_handling(model: &str, h: &HandlingReference) -> Result<(), String> {
+    let checks: [(&str, Option<f32>, f32, f32); 14] = [
+        ("mass", h.mass, 1.0, 100_000.0),
+        ("initialDragCoeff", h.initial_drag_coefficient, 0.0, 100.0),
+        ("driveBiasFront", h.drive_bias_front, 0.0, 1.0),
+        ("fDriveForce", h.drive_force, 0.0, 20.0),
+        ("fInitialDriveMaxFlatVel", h.max_flat_velocity, 0.0, 500.0),
+        ("fBrakeForce", h.brake_force, 0.0, 20.0),
+        ("fBrakeBiasFront", h.brake_bias_front, 0.0, 1.0),
+        ("fTractionCurveMax", h.traction_curve_max, 0.0, 20.0),
+        ("fTractionCurveMin", h.traction_curve_min, 0.0, 20.0),
+        ("fTractionLossMult", h.traction_loss_mult, 0.0, 20.0),
+        ("fSuspensionForce", h.suspension_force, 0.0, 100.0),
+        ("fSuspensionCompDamp", h.suspension_comp_damp, 0.0, 100.0),
+        ("fSuspensionReboundDamp", h.suspension_rebound_damp, 0.0, 100.0),
+        ("nInitialDriveGears", h.gears.map(f32::from), 1.0, 16.0),
+    ];
+    for (name, value, min, max) in checks {
+        if let Some(value) = value {
+            if !value.is_finite() || value < min || value > max {
+                return Err(format!("Out-of-range {name} value for {model}: {value}"));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample() -> VehicleReferenceDatabase {
+        VehicleReferenceDatabase {
+            schema_version: REFERENCE_SCHEMA_VERSION,
+            edition: GameEdition::Legacy,
+            source_build: Some("local-install".into()),
+            source_files: vec![SourceFile { file_name: "handling.meta".into(), sha256: None }],
+            vehicles: vec![VehicleReference {
+                model_name: "adder".into(),
+                display_name: None,
+                vehicle_class: Some("super".into()),
+                handling_id: Some("ADDER".into()),
+                audio_name_hash: None,
+                handling: Some(HandlingReference { mass: Some(1800.0), gears: Some(6), ..Default::default() }),
+            }],
+        }
+    }
+
+    #[test]
+    fn accepts_valid_legacy_reference_data() {
+        let report = sample().validate().unwrap();
+        assert_eq!(report.vehicles, 1);
+        assert_eq!(report.with_handling, 1);
+        assert_eq!(report.edition, GameEdition::Legacy);
+    }
+
+    #[test]
+    fn rejects_duplicate_model_names_case_insensitively() {
+        let mut db = sample();
+        let mut duplicate = db.vehicles[0].clone();
+        duplicate.model_name = "ADDER".into();
+        db.vehicles.push(duplicate);
+        assert!(db.validate().unwrap_err().contains("Duplicate"));
+    }
+
+    #[test]
+    fn rejects_non_finite_or_implausible_handling_values() {
+        let mut db = sample();
+        db.vehicles[0].handling.as_mut().unwrap().drive_force = Some(f32::NAN);
+        assert!(db.validate().unwrap_err().contains("Out-of-range"));
+    }
+
+    #[test]
+    fn keeps_legacy_and_enhanced_as_separate_database_editions() {
+        let mut enhanced = sample();
+        enhanced.edition = GameEdition::Enhanced;
+        assert_ne!(sample().edition, enhanced.edition);
+    }
+}
