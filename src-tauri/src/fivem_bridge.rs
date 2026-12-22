@@ -227,8 +227,7 @@ fn handle_connection(stream: TcpStream, service: &ControllerService, state: &Bri
                 respond(reader.get_mut(), "400 Bad Request", origin.as_deref());
                 return;
             }
-            if event.vehicle_model.as_ref().is_some_and(|v| v.len() > 96 || !v.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'))
-                || event.speed_kmh.is_some_and(|v| !v.is_finite() || !(0.0..=600.0).contains(&v))
+            if event.speed_kmh.is_some_and(|v| !v.is_finite() || !(0.0..=600.0).contains(&v))
                 || event.rpm.is_some_and(|v| !v.is_finite() || !(0.0..=30_000.0).contains(&v))
                 || event.engine_rev_ratio.is_some_and(|v| !v.is_finite() || !(0.0..=1.0).contains(&v))
                 || event.gear.is_some_and(|v| !(-1..=16).contains(&v)) {
