@@ -156,7 +156,7 @@ pub fn fuse_vehicle_telemetry(samples: &[TelemetrySample], now_ms: u64) -> Fused
         let disagree = n.speed_kmh.zip(h.speed_kmh).is_some_and(|(a,b)| (a-b).abs() > 35.0)
             || n.rpm.zip(h.rpm).is_some_and(|(a,b)| (a-b).abs() > 2_500.0)
             || n.gear.zip(h.gear).is_some_and(|(a,b)| a != b);
-        if disagree && n.confidence < 0.97 {
+        if disagree {
             return FusedVehicleTelemetry::empty(now_ms, FusionStatus::Conflicting);
         }
     }
@@ -165,7 +165,7 @@ pub fn fuse_vehicle_telemetry(samples: &[TelemetrySample], now_ms: u64) -> Fused
         // A self-scoped control sample may only authorize effects when the
         // source itself is sufficiently confident and contains actual pedal
         // telemetry. Never let a speed/RPM-only observation unlock triggers.
-        let has_control_signal = primary.throttle.is_some() || primary.brake.is_some();
+        let has_control_signal = primary.throttle.is_some() && primary.brake.is_some();
         let corroborated = native.is_some() && hud.is_some();
         let confidence = if corroborated {
             (primary.confidence * 0.8 + hud.unwrap().confidence * 0.2).min(1.0)
@@ -260,6 +260,25 @@ mod tests {
         sample.confidence = 0.79;
         let result = fuse_vehicle_telemetry(&[sample], 1_100);
         assert_eq!(result.status, FusionStatus::Unattributed);
+        assert!(!result.may_drive_self_haptics);
+    }
+
+    #[test]
+    fn one_missing_pedal_value_keeps_triggers_disabled() {
+        let mut sample = native();
+        sample.brake = None;
+        let result = fuse_vehicle_telemetry(&[sample], 1_100);
+        assert!(!result.may_drive_self_haptics);
+    }
+
+    #[test]
+    fn high_confidence_conflict_still_fails_closed() {
+        let mut hud = native();
+        hud.source = TelemetrySource::HudOcr;
+        hud.confidence = 0.99;
+        hud.speed_kmh = Some(150.0);
+        let result = fuse_vehicle_telemetry(&[native(), hud], 1_100);
+        assert_eq!(result.status, FusionStatus::Conflicting);
         assert!(!result.may_drive_self_haptics);
     }
 
