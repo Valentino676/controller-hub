@@ -201,7 +201,7 @@ fn handle_connection(stream: TcpStream, service: &ControllerService, state: &Bri
         Ok(event) => event,
         Err(_) => { respond(reader.get_mut(), "400 Bad Request", origin.as_deref()); return; }
     };
-    if event.schema_version != 1 || event.source != "fivem" {
+    if event.schema_version != 1 || !matches!(event.source.as_str(), "fivem" | "legacy-fivem") {
         respond(reader.get_mut(), "400 Bad Request", origin.as_deref());
         return;
     }
@@ -220,8 +220,10 @@ fn handle_connection(stream: TcpStream, service: &ControllerService, state: &Bri
                 respond(reader.get_mut(), "400 Bad Request", origin.as_deref());
                 return;
             }
-            telemetry.ingest_bridge_vehicle_state(event.source.clone(), event.throttle, event.brake,
-                event.speed_kmh, event.rpm, event.gear, event.vehicle_model.clone());
+            telemetry.ingest_bridge_vehicle_state(
+                event.source.clone(), event.throttle, event.brake,
+                event.speed_kmh, event.rpm, event.gear, event.vehicle_model.clone(),
+            );
             // Vehicle output is only applied after the shared fusion gate confirms
             // a fresh local self sample. Never let raw adapter input bypass fusion.
             let fused = match telemetry.snapshot() {
