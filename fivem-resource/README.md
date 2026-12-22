@@ -16,13 +16,18 @@ not implement haptic patterns or access controller input.
 
 If you do not have permission to change the server, **skip this adapter**.
 Controller Hub's local process-audio telemetry can still run without a server
-resource. That local path estimates engine/audio activity and supports vehicle
-learning; it does not expose authoritative throttle, brake, speed, RPM or gear.
+resource. The local path reports mixed-scene engine/audio activity only; it does
+not authorize own-vehicle haptics, self-learning, or claim pedal/speed/RPM/gear
+values. The optional adapter is the only current source of explicit local-player
+vehicle context.
 
 ## Normalized events emitted by this optional adapter
 
-- `vehicle.state`: throttle and brake in the inclusive 0.0–1.0 range.
-  A heartbeat is sent every 250 ms while the local player is driving.
+- `vehicle.state`: normalized throttle/brake plus optional speed, gear and model
+  key, with explicit `driving_vehicle`, `is_driver` and `seated_vehicle` flags.
+  A heartbeat is sent every 250 ms while the player occupies a vehicle. Only a
+  confirmed driver-seat event can authorize own-vehicle haptics; passenger
+  occupancy is retained as anonymous ambient scene presence.
 - `player.damage`: local-player damage event with normalized intensity.
 
 The client sends events to the hidden NUI page, which posts them to
