@@ -62,6 +62,7 @@ type FiveMTelemetrySnapshot = {
     loadTrend: number; sampleAgeMs: number; valid: boolean;
   };
   vehicleMatch: { label: string; confidence: number } | null;
+  attribution: { role: string; confidence: number; reason: string; mayDriveSelfHaptics: boolean; mayUpdateSelfProfile: boolean };
   lastError: string | null;
 };
 
@@ -968,11 +969,13 @@ export default function App() {
               </div>
               <p className="tester-footnote">Lokale Prozess-Audioanalyse ohne Server-Script. Die Werte sind technische Schätzungen und noch keine echten RPM-, Gang- oder Geschwindigkeitsdaten.</p>
               <div className="latency-metric-grid">
+                <article className="latency-metric-card"><span>FAHRZEUG-ZUORDNUNG</span><strong>{telemetry?.attribution?.role ? telemetry.attribution.role.replace(/_/g, " ") : "—"}</strong><em>{telemetry?.attribution?.mayDriveSelfHaptics ? "Eigene Fahrzeugdaten freigegeben" : "Keine Freigabe für eigene Fahrzeug-Haptik"}</em></article>
                 <article className="latency-metric-card"><span>ERKANNTER ZUSTAND</span><strong>{telemetry?.estimate.state ? telemetry.estimate.state.replace(/_/g, " ") : "—"}</strong><em>{telemetry?.estimate.valid ? "Schätzung gültig" : "Keine sichere Motorerkennung"}</em></article>
                 <article className="latency-metric-card"><span>ANALYSE-KONFIDENZ</span><strong>{telemetry ? Math.round(telemetry.estimate.confidence * 100) + " %" : "—"}</strong><em>Konfidenz der aktuellen Audio-Inferenz</em></article>
                 <article className="latency-metric-card"><span>MOTORAKTIVITÄT</span><strong>{telemetry ? Math.round(telemetry.estimate.engineActivity * 100) + " %" : "—"}</strong><em>Signalstärke, keine Drehzahl</em></article>
                 <article className="latency-metric-card"><span>DATENALTER</span><strong>{telemetry && telemetry.estimate.sampleAgeMs < Number.MAX_SAFE_INTEGER ? telemetry.estimate.sampleAgeMs + " ms" : "—"}</strong><em>{telemetry?.processId ? "FiveM PID " + telemetry.processId : "Kein aktiver Capture-Prozess"}</em></article>
               </div>
+              {telemetry?.attribution && <p className="tester-footnote">Zuordnungsgrund: {telemetry.attribution.reason.replace(/_/g, " ")} · {Math.round(telemetry.attribution.confidence * 100)} %. Audio allein wird niemals deinem eigenen Fahrzeug zugeordnet.</p>}
               {telemetry?.vehicleMatch?.label && <p className="output-feedback">Gelernter Fahrzeugtyp: {telemetry.vehicleMatch.label} · {Math.round(telemetry.vehicleMatch.confidence * 100)} %</p>}
               {(telemetryMessage || telemetry?.lastError) && <p className="output-feedback">{telemetryMessage || telemetry?.lastError}</p>}
             </section>}
