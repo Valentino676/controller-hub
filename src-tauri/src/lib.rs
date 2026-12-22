@@ -351,19 +351,19 @@ async fn label_fivem_vehicle(
 
 #[tauri::command]
 async fn get_game_profiles(
-    // corrupt profile file must never leave a capture session running invisibly.
+    app: tauri::AppHandle,
+) -> Result<Vec<games::profile::GameProfile>, String> {
     let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
-    let file = dir.join("fivem_vehicle_profiles.json");
-    if file.exists() {
-        let raw = std::fs::read_to_string(file).map_err(|e| format!("Fahrzeug-Lernprofile konnten nicht gelesen werden: {e}"))?;
-        let store: games::vehicle_learning::VehicleLearningStores = serde_json::from_str(&raw).map_err(|e| format!("Fahrzeug-Lernprofile sind beschädigt: {e}"))?;
-        runtime.set_learning_store(store)?;
-    }
-    runtime.start(pid)?;
-    runtime.snapshot()
+    tauri::async_runtime::spawn_blocking(move || -> Result<Vec<games::profile::GameProfile>, String> {
+        let path = dir.join("game_profiles.json");
+        if !path.exists() {
+            return Ok(games::profile::default_profiles());
+        }
+        let raw = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+        serde_json::from_str(&raw).map_err(|e| format!("Spielprofile sind beschädigt: {e}"))
+    }).await.map_err(|e| e.to_string())?
 }
 
-#[cfg(target_os = "windows")]
 #[tauri::command]
 fn stop_fivem_telemetry(
     runtime: State<'_, games::telemetry_runtime::FiveMTelemetryRuntime>,
