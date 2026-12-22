@@ -14,6 +14,10 @@ use std::collections::HashMap;
 const MAX_XML_BYTES: usize = 32 * 1024 * 1024;
 const MAX_VEHICLES: usize = 20_000;
 
+fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 #[derive(Debug, Deserialize, Default)]
 struct MetaNumber {
     #[serde(rename = "@value")]
@@ -34,7 +38,7 @@ fn parse_f32(value: Option<MetaNumber>, field: &str, handling_name: &str) -> Res
 fn parse_u8(value: Option<MetaNumber>, field: &str, handling_name: &str) -> Result<Option<u8>, String> {
     value.map(|number| {
         let raw = number.value.ok_or_else(|| format!("Missing numeric value for {field} in handling {handling_name}"))?;
-        raw.parse().map(Some).map_err(|_| format!("Invalid integer value '{raw}' for {field} in handling {handling_name}"))
+        raw.parse::<u8>().map_err(|_| format!("Invalid integer value '{raw}' for {field} in handling {handling_name}"))
     }).transpose()
 }
 
@@ -208,8 +212,8 @@ pub fn import_vehicle_meta(
         edition: GameEdition::Legacy,
         source_build: None,
         source_files: vec![
-            SourceFile { file_name: vehicles_file_name, sha256: Some(format!("{:x}", Sha256::digest(vehicles_xml.as_bytes()))) },
-            SourceFile { file_name: handling_file_name, sha256: Some(format!("{:x}", Sha256::digest(handling_xml.as_bytes()))) },
+            SourceFile { file_name: vehicles_file_name, sha256: Some(sha256_hex(vehicles_xml.as_bytes())) },
+            SourceFile { file_name: handling_file_name, sha256: Some(sha256_hex(handling_xml.as_bytes())) },
         ],
         vehicles: output,
     };
