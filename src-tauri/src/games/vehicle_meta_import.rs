@@ -14,6 +14,20 @@ const MAX_XML_BYTES: usize = 32 * 1024 * 1024;
 const MAX_VEHICLES: usize = 20_000;
 
 #[derive(Debug, Deserialize, Default)]
+struct MetaNumber {
+    #[serde(rename = "@value")]
+    value: Option<String>,
+}
+
+fn parse_f32(value: Option<MetaNumber>) -> Option<f32> {
+    value?.value?.parse().ok()
+}
+
+fn parse_u8(value: Option<MetaNumber>) -> Option<u8> {
+    value?.value?.parse().ok()
+}
+
+#[derive(Debug, Deserialize, Default)]
 struct VehiclesRoot {
     #[serde(rename = "InitDatas", default)]
     init_datas: VehicleItems,
@@ -56,52 +70,52 @@ struct HandlingXml {
     #[serde(rename = "handlingName")]
     handling_name: Option<String>,
     #[serde(rename = "fMass")]
-    mass: Option<f32>,
+    mass: Option<MetaNumber>,
     #[serde(rename = "fInitialDragCoeff")]
-    initial_drag_coefficient: Option<f32>,
+    initial_drag_coefficient: Option<MetaNumber>,
     #[serde(rename = "fDriveBiasFront")]
-    drive_bias_front: Option<f32>,
+    drive_bias_front: Option<MetaNumber>,
     #[serde(rename = "nInitialDriveGears")]
-    gears: Option<u8>,
+    gears: Option<MetaNumber>,
     #[serde(rename = "fDriveForce")]
     drive_force: Option<f32>,
     #[serde(rename = "fInitialDriveMaxFlatVel")]
-    max_flat_velocity: Option<f32>,
+    max_flat_velocity: Option<MetaNumber>,
     #[serde(rename = "fBrakeForce")]
-    brake_force: Option<f32>,
+    brake_force: Option<MetaNumber>,
     #[serde(rename = "fBrakeBiasFront")]
-    brake_bias_front: Option<f32>,
+    brake_bias_front: Option<MetaNumber>,
     #[serde(rename = "fTractionCurveMax")]
-    traction_curve_max: Option<f32>,
+    traction_curve_max: Option<MetaNumber>,
     #[serde(rename = "fTractionCurveMin")]
-    traction_curve_min: Option<f32>,
+    traction_curve_min: Option<MetaNumber>,
     #[serde(rename = "fTractionLossMult")]
-    traction_loss_mult: Option<f32>,
+    traction_loss_mult: Option<MetaNumber>,
     #[serde(rename = "fSuspensionForce")]
-    suspension_force: Option<f32>,
+    suspension_force: Option<MetaNumber>,
     #[serde(rename = "fSuspensionCompDamp")]
-    suspension_comp_damp: Option<f32>,
+    suspension_comp_damp: Option<MetaNumber>,
     #[serde(rename = "fSuspensionReboundDamp")]
-    suspension_rebound_damp: Option<f32>,
+    suspension_rebound_damp: Option<MetaNumber>,
 }
 
 impl From<HandlingXml> for HandlingReference {
     fn from(value: HandlingXml) -> Self {
         Self {
-            mass: value.mass,
-            initial_drag_coefficient: value.initial_drag_coefficient,
-            drive_bias_front: value.drive_bias_front,
-            gears: value.gears,
-            drive_force: value.drive_force,
-            max_flat_velocity: value.max_flat_velocity,
-            brake_force: value.brake_force,
-            brake_bias_front: value.brake_bias_front,
-            traction_curve_max: value.traction_curve_max,
-            traction_curve_min: value.traction_curve_min,
-            traction_loss_mult: value.traction_loss_mult,
-            suspension_force: value.suspension_force,
-            suspension_comp_damp: value.suspension_comp_damp,
-            suspension_rebound_damp: value.suspension_rebound_damp,
+            mass: parse_f32(value.mass),
+            initial_drag_coefficient: parse_f32(value.initial_drag_coefficient),
+            drive_bias_front: parse_f32(value.drive_bias_front),
+            gears: parse_u8(value.gears),
+            drive_force: parse_f32(value.drive_force),
+            max_flat_velocity: parse_f32(value.max_flat_velocity),
+            brake_force: parse_f32(value.brake_force),
+            brake_bias_front: parse_f32(value.brake_bias_front),
+            traction_curve_max: parse_f32(value.traction_curve_max),
+            traction_curve_min: parse_f32(value.traction_curve_min),
+            traction_loss_mult: parse_f32(value.traction_loss_mult),
+            suspension_force: parse_f32(value.suspension_force),
+            suspension_comp_damp: parse_f32(value.suspension_comp_damp),
+            suspension_rebound_damp: parse_f32(value.suspension_rebound_damp),
         }
     }
 }
@@ -210,15 +224,15 @@ mod tests {
         <HandlingData>
           <Item type="CHandlingData">
             <handlingName>ADDER</handlingName>
-            <fMass value="1800.0">1800.0</fMass>
-            <fInitialDragCoeff value="8.0">8.0</fInitialDragCoeff>
-            <fDriveBiasFront value="0.0">0.0</fDriveBiasFront>
-            <nInitialDriveGears value="6">6</nInitialDriveGears>
-            <fDriveForce value="0.32">0.32</fDriveForce>
-            <fInitialDriveMaxFlatVel value="160.0">160.0</fInitialDriveMaxFlatVel>
-            <fBrakeForce value="1.0">1.0</fBrakeForce>
+            <fMass value="1800.0"/>
+            <fInitialDragCoeff value="8.0"/>
+            <fDriveBiasFront value="0.0"/>
+            <nInitialDriveGears value="6"/>
+            <fInitialDriveForce value="0.32"/>
+            <fInitialDriveMaxFlatVel value="160.0"/>
+            <fBrakeForce value="1.0"/>
           </Item>
-          <Item type="CHandlingData"><handlingName>ZENTORNO</handlingName><fMass value="1500.0">1500.0</fMass></Item>
+          <Item type="CHandlingData"><handlingName>ZENTORNO</handlingName><fMass value="1500.0"/></Item>
         </HandlingData>
       </CHandlingDataMgr>"#;
 
