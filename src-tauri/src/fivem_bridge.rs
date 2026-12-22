@@ -39,7 +39,7 @@ struct IncomingEvent {
     #[serde(default)]
     gear: Option<i8>,
     #[serde(default)]
-    vehicle_model_hash: Option<i32>,
+    vehicle_model_hash: Option<i64>,
     #[serde(default)]
     engine_rev_ratio: Option<f32>,
     #[serde(default)]
@@ -238,14 +238,17 @@ fn handle_connection(stream: TcpStream, service: &ControllerService, state: &Bri
             if event.speed_kmh.is_some_and(|v| !v.is_finite() || !(0.0..=600.0).contains(&v))
                 || event.rpm.is_some_and(|v| !v.is_finite() || !(0.0..=30_000.0).contains(&v))
                 || event.engine_rev_ratio.is_some_and(|v| !v.is_finite() || !(0.0..=1.0).contains(&v))
-                || event.gear.is_some_and(|v| !(-1..=16).contains(&v)) {
+                || event.gear.is_some_and(|v| !(-1..=16).contains(&v))
+                // GTA model hashes are unsigned 32-bit values; some runtimes
+                // serialize them as signed i32, others as positive u32.
+                || event.vehicle_model_hash.is_some_and(|v| v < i32::MIN as i64 || v > u32::MAX as i64) {
                 respond(reader.get_mut(), "400 Bad Request", origin.as_deref());
                 return;
             }
             state.heartbeat();
             telemetry.ingest_bridge_vehicle_state(
                 event.source.clone(), event.throttle, event.brake,
-                event.speed_kmh, event.rpm, event.gear, event.vehicle_model_hash, event.engine_rev_ratio, event.is_driver && event.driving_vehicle, event.seated_vehicle,
+                event.speed_kmh, event.rpm, event.gear, event.vehicle_model_hash.map(|hash| hash as u32 as i32), event.engine_rev_ratio, event.is_driver && event.driving_vehicle, event.seated_vehicle,
             );
             // Vehicle output is only applied after the shared fusion gate confirms
             // a fresh local self sample. Never let raw adapter input bypass fusion.
