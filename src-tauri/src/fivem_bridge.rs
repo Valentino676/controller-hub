@@ -320,11 +320,10 @@ fn read_bounded_line<R: Read>(reader: &mut R, line: &mut Vec<u8>, limit: usize) 
 }
 
 fn is_allowed_nui_origin(origin: &str) -> bool {
-    const PREFIX: &str = "https://cfx-nui-";
-    let Some(resource) = origin.strip_prefix(PREFIX) else { return false; };
-    !resource.is_empty()
-        && resource.len() <= 128
-        && resource.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+    // The adapter folder/resource name is intentionally fixed. Accepting any
+    // cfx-nui-* origin would let an unrelated server resource submit localhost
+    // events and potentially trigger local haptics.
+    origin == "https://cfx-nui-fivem-resource"
 }
 
 fn respond(stream: &mut TcpStream, status: &str, origin: Option<&str>) {
@@ -342,8 +341,9 @@ mod origin_tests {
 
     #[test]
     fn accepts_only_plain_fivem_nui_resource_origins() {
-        assert!(is_allowed_nui_origin("https://cfx-nui-controller-hub"));
-        assert!(is_allowed_nui_origin("https://cfx-nui-my_resource-2"));
+        assert!(is_allowed_nui_origin("https://cfx-nui-fivem-resource"));
+        assert!(!is_allowed_nui_origin("https://cfx-nui-controller-hub"));
+        assert!(!is_allowed_nui_origin("https://cfx-nui-unrelated_resource"));
         assert!(!is_allowed_nui_origin("https://example.com"));
         assert!(!is_allowed_nui_origin("https://cfx-nui-resource.example.com"));
         assert!(!is_allowed_nui_origin("https://cfx-nui-resource:443"));
