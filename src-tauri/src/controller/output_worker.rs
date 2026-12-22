@@ -384,10 +384,16 @@ impl OutputRuntime {
     #[cfg(target_os = "windows")]
     fn disconnect(&mut self) {
         if self.device.is_some() {
+            // Clear adaptive triggers as well as rumble before releasing a still
+            // reachable controller (e.g. service shutdown or device handoff).
+            // A closed HID handle alone does not guarantee that the DualSense
+            // discards its last trigger effect.
             let mut stop = super::output::UsbFeedback::default();
             stop.update_rumble = true;
+            stop.update_right_trigger = true;
+            stop.update_left_trigger = true;
             if let Err(error) = self.write_feedback(stop) {
-                crate::diagnostics::record("hid_output", &format!("disconnect_rumble_stop_failed: {error}"));
+                crate::diagnostics::record("hid_output", &format!("disconnect_output_reset_failed: {error}"));
             }
         }
         self.close_handle();
