@@ -99,20 +99,29 @@ pub fn start(service: ControllerService, telemetry: Arc<FiveMTelemetryRuntime>) 
     let watchdog_service = service.clone();
     let _ = thread::Builder::new().name("controller-hub-game-event-watchdog".into()).spawn(move || {
         let mut reset_sent = true;
+        let mut next_reset_retry = Instant::now();
         loop {
             thread::sleep(WATCHDOG_TICK);
             let last = *watchdog_state.last_vehicle_heartbeat.lock().unwrap_or_else(|p| p.into_inner());
             let expired = last.map_or(false, |at| at.elapsed() > VEHICLE_WATCHDOG);
-            if expired && !reset_sent {
-                if let Err(error) = watchdog_service.set_vehicle_trigger_input(0.0, 0.0) {
-                    crate::diagnostics::record("game_bridge", &format!("watchdog_reset_failed error={error}"));
-                } else {
-                    crate::diagnostics::record("game_bridge", "vehicle_watchdog_reset");
+            if expired && !reset_sent && Instant::now() >= next_reset_retry {
+                match watchdog_service.set_vehicle_trigger_input(0.0, 0.0) {
+                    Ok(()) => {
+                        crate::diagnostics::record("game_bridge", "vehicle_watchdog_reset");
+                        // Clear the expired heartbeat only after the neutral trigger
+                        // command was accepted by the output queue. If enqueueing
+                        // fails, keep retrying instead of silently abandoning reset.
+                        watchdog_state.clear_heartbeat();
+                        reset_sent = true;
+                    }
+                    Err(error) => {
+                        crate::diagnostics::record("game_bridge", &format!("watchdog_reset_failed error={error}"));
+                        next_reset_retry = Instant::now() + Duration::from_secs(1);
+                    }
                 }
-                watchdog_state.clear_heartbeat();
-                reset_sent = true;
             } else if last.is_some() && !expired {
                 reset_sent = false;
+                next_reset_retry = Instant::now();
             }
         }
     });
