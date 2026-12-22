@@ -77,8 +77,8 @@ struct HandlingXml {
     drive_bias_front: Option<MetaNumber>,
     #[serde(rename = "nInitialDriveGears")]
     gears: Option<MetaNumber>,
-    #[serde(rename = "fDriveForce")]
-    drive_force: Option<f32>,
+    #[serde(rename = "fInitialDriveForce")]
+    drive_force: Option<MetaNumber>,
     #[serde(rename = "fInitialDriveMaxFlatVel")]
     max_flat_velocity: Option<MetaNumber>,
     #[serde(rename = "fBrakeForce")]
