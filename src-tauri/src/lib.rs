@@ -272,19 +272,20 @@ async fn start_fivem_telemetry(
     let pid = tauri::async_runtime::spawn_blocking(games::detection::find_fivem_process_id)
         .await.map_err(|e| e.to_string())??
         .ok_or("FiveM-GTA-Prozess wurde nicht gefunden.")?;
-    let runtime = runtime.inner();
-    // Load the edition-separated GTA references before starting capture.
+    let runtime = runtime.inner().clone();
+    // Load the edition-separated GTA references and persisted role stores away
+    // from the UI thread, then start the shared capture session.
     let _reference_reports = load_gta_vehicle_reference(app.clone()).await?;
-    // Load and validate persisted role-separated profiles before opening audio capture.
-    // A corrupt store must not leave a capture session running invisibly.
-    let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
-    let file = dir.join("fivem_vehicle_profiles.json");
-    if file.exists() {
+    let app_for_store = app.clone();
+    let store = tauri::async_runtime::spawn_blocking(move || -> Result<Option<games::vehicle_learning::VehicleLearningStores>, String> {
+        let dir = app_for_store.path().app_config_dir().map_err(|e| e.to_string())?;
+        let file = dir.join("fivem_vehicle_profiles.json");
+        if !file.exists() { return Ok(None); }
         let raw = std::fs::read_to_string(file).map_err(|e| format!("Fahrzeug-Lernprofile konnten nicht gelesen werden: {e}"))?;
-        let store: games::vehicle_learning::VehicleLearningStores = serde_json::from_str(&raw)
-            .map_err(|e| format!("Fahrzeug-Lernprofile sind beschädigt: {e}"))?;
-        runtime.set_learning_store(store)?;
-    }
+        let parsed = serde_json::from_str(&raw).map_err(|e| format!("Fahrzeug-Lernprofile sind beschädigt: {e}"))?;
+        Ok(Some(parsed))
+    }).await.map_err(|e| e.to_string())??;
+    if let Some(store) = store { runtime.set_learning_store(store)?; }
     runtime.start(pid)?;
     runtime.snapshot()
 }
