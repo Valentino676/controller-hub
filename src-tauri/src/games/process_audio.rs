@@ -64,10 +64,10 @@ mod platform {
     fn send_error(sender: &SyncSender<Result<CapturedAudioFeatures, String>>, message: String) {
         let _ = sender.try_send(Err(message));
     }
-    fn capture_worker(pid: u32, stop: Arc<AtomicBool>, sender: SyncSender<Result<AudioFeatures, String>>) {
+    fn capture_worker(pid: u32, session_started_at: Instant, stop: Arc<AtomicBool>, sender: SyncSender<Result<CapturedAudioFeatures, String>>) {
         if let Err(error) = run_capture(pid, session_started_at, &stop, &sender) { send_error(&sender, error); }
     }
-    fn run_capture(pid: u32, stop: &AtomicBool, sender: &SyncSender<Result<AudioFeatures, String>>) -> Result<(), String> {
+    fn run_capture(pid: u32, session_started_at: Instant, stop: &AtomicBool, sender: &SyncSender<Result<CapturedAudioFeatures, String>>) -> Result<(), String> {
         use wasapi::{initialize_mta, AudioClient, Direction, SampleType, StreamMode, WaveFormat};
         initialize_mta().ok().map_err(|e| format!("WASAPI COM-Initialisierung fehlgeschlagen: {e}"))?;
         let mut client = AudioClient::new_application_loopback_client(pid, true)
