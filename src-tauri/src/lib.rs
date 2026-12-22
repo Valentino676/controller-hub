@@ -438,7 +438,6 @@ pub fn run() {
         get_game_profiles,
         get_running_game_profile,
         get_fivem_process_id,
-        get_fivem_process_id,
         start_fivem_telemetry,
         stop_fivem_telemetry,
         get_fivem_telemetry_snapshot,
