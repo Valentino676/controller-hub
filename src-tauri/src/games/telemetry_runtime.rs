@@ -28,6 +28,7 @@ struct ActiveSession {
     latest_engine_rev_ratio: Option<f32>,
     engine_rev_samples: std::collections::VecDeque<(u64, f32)>,
     audio_attributor: VehicleAudioAttributor,
+    audio_capture_ended: bool,
     last_error: Option<String>,
 }
 
@@ -99,6 +100,7 @@ impl FiveMTelemetryRuntime {
             latest_engine_rev_ratio: None,
             engine_rev_samples: std::collections::VecDeque::with_capacity(16),
             audio_attributor: VehicleAudioAttributor::default(),
+            audio_capture_ended: false,
             last_error: None,
         });
         Ok(())
@@ -116,46 +118,43 @@ impl FiveMTelemetryRuntime {
             return Ok(empty_snapshot(super::telemetry_fusion::FusionStatus::Unattributed));
         };
         let timestamp = now_ms(session.started_at);
-        let mut capture_ended = false;
-        loop {
-            match session.capture.try_recv() {
-                Ok(Ok(captured)) => {
-                    let features = captured.features;
-                    session.estimator.ingest(features, captured.observed_at_ms);
-                    session.latest_features = Some(features);
-                    // Pair each unique audio block with the nearest native RPM
-                    // sample in a narrow time window. Never reuse one RPM tick.
-                    if let Some((native_at, ratio)) = session.engine_rev_samples.iter()
-                        .min_by_key(|(native_at, _)| native_at.abs_diff(captured.observed_at_ms))
-                        .copied()
-                        .filter(|(native_at, _)| native_at.abs_diff(captured.observed_at_ms) <= 150)
-                    {
-                        session.audio_attributor.observe(
-                            ratio, features, captured.observed_at_ms, native_at,
-                        );
+        // Process audio is supplemental. If WASAPI cannot initialize or later
+        // stops, keep the FiveM adapter session alive so authoritative vehicle
+        // telemetry and safe adaptive triggers continue to work independently.
+        if !session.audio_capture_ended {
+            loop {
+                match session.capture.try_recv() {
+                    Ok(Ok(captured)) => {
+                        let features = captured.features;
+                        session.estimator.ingest(features, captured.observed_at_ms);
+                        session.latest_features = Some(features);
+                        // Pair each unique audio block with the nearest native RPM
+                        // sample in a narrow time window. Never reuse one RPM tick.
+                        if let Some((native_at, ratio)) = session.engine_rev_samples.iter()
+                            .min_by_key(|(native_at, _)| native_at.abs_diff(captured.observed_at_ms))
+                            .copied()
+                            .filter(|(native_at, _)| native_at.abs_diff(captured.observed_at_ms) <= 150)
+                        {
+                            session.audio_attributor.observe(
+                                ratio, features, captured.observed_at_ms, native_at,
+                            );
+                        }
+                    }
+                    Ok(Err(error)) => {
+                        session.last_error = Some(format!("Optionale FiveM-Audioanalyse deaktiviert: {error}"));
+                        session.audio_capture_ended = true;
+                        session.audio_attributor.reset();
+                        break;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        session.last_error.get_or_insert_with(|| "Optionale FiveM-Audioanalyse wurde beendet; Fahrzeugtelemetrie bleibt aktiv.".into());
+                        session.audio_capture_ended = true;
+                        session.audio_attributor.reset();
+                        break;
                     }
                 }
-                Ok(Err(error)) => {
-                    session.last_error = Some(error);
-                    capture_ended = true;
-                    break;
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => break,
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    session.last_error.get_or_insert_with(|| "Audio-Capture wurde unerwartet beendet.".into());
-                    capture_ended = true;
-                    break;
-                }
             }
-        }
-        if capture_ended {
-            let mut ended = slot.take().expect("active session was checked above");
-            ended.capture.stop();
-            let mut output = empty_snapshot(super::telemetry_fusion::FusionStatus::Stale);
-            output.estimate = VehicleEstimate::stale(timestamp, None);
-            output.attribution = VehicleAttribution::stale(timestamp, timestamp);
-            output.last_error = ended.last_error;
-            return Ok(output);
         }
 
         let self_audio_source_correlated = session.audio_attributor.confirms_player_engine(timestamp);
