@@ -162,6 +162,21 @@ fn stop_fivem_xinput(output: State<'_, VirtualOutputState>) -> Result<(), String
     output.stop()
 }
 
+#[tauri::command]
+fn set_fivem_local_drive_assist(
+    service: State<'_, controller::ControllerService>,
+    enabled: bool,
+) -> Result<(), String> {
+    service.set_local_drive_assist(enabled)
+}
+
+#[tauri::command]
+fn get_fivem_local_drive_assist(
+    service: State<'_, controller::ControllerService>,
+) -> bool {
+    service.local_drive_assist_enabled()
+}
+
 #[cfg(feature = "fivem-xinput")]
 #[tauri::command]
 fn remove_fivem_driver(
@@ -304,17 +319,19 @@ async fn stop_fivem_telemetry(
     let service = service.inner().clone();
     let runtime = runtime.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        // Stop sending adaptive trigger values before dropping the telemetry
-        // session. Even if the output queue is unavailable, still stop the
-        // session and report both failures; the bridge watchdog remains a
-        // second independent reset path.
+        // Stop local assisted mode and native telemetry before dropping the
+        // session. Both paths fail closed and neutralize the trigger outputs.
+        let assist_result = service.set_local_drive_assist(false);
         let reset_result = service.set_vehicle_trigger_input(0.0, 0.0);
         let stop_result = runtime.stop();
-        match (reset_result, stop_result) {
-            (Ok(()), Ok(())) => Ok(()),
-            (Err(reset), Ok(())) => Err(format!("FiveM-Telemetrie gestoppt, aber Trigger-Reset fehlgeschlagen: {reset}")),
-            (Ok(()), Err(stop)) => Err(format!("Trigger zurückgesetzt, aber FiveM-Telemetrie konnte nicht beendet werden: {stop}")),
-            (Err(reset), Err(stop)) => Err(format!("Trigger-Reset fehlgeschlagen: {reset}; Telemetrie-Stopp fehlgeschlagen: {stop}")),
+        match (assist_result, reset_result, stop_result) {
+            (Ok(()), Ok(()), Ok(())) => Ok(()),
+            (assist, reset, stop) => {
+                let errors = [assist.err(), reset.err(), stop.err()].into_iter().flatten().collect::<Vec<_>>();
+                if errors.is_empty() { Ok(()) } else {
+                    Err(format!("FiveM beendet; Sicherheits-Reset mit Fehler(n): {}", errors.join("; ")))
+                }
+            }
         }
     })
     .await
@@ -556,6 +573,8 @@ pub fn run() {
         get_controller_input,
         apply_trigger_preset,
         test_controller_rumble,
+        set_fivem_local_drive_assist,
+        get_fivem_local_drive_assist,
         start_fivem_xinput,
         install_fivem_driver,
         stop_fivem_xinput,
@@ -588,6 +607,8 @@ pub fn run() {
         get_controller_input,
         apply_trigger_preset,
         test_controller_rumble,
+        set_fivem_local_drive_assist,
+        get_fivem_local_drive_assist,
         get_game_profiles,
         get_running_game_profile,
         get_fivem_process_id,
