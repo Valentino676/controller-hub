@@ -124,7 +124,7 @@ impl FiveMTelemetryRuntime {
         })
     }
 
-    pub fn label_current_vehicle(&self, label: &str) -> Result<VehicleLearningStore, String> {
+    pub fn label_current_vehicle(&self, _label: &str) -> Result<VehicleLearningStore, String> {
         let slot = self.session.lock().map_err(|_| "FiveM-Telemetrie-Sperre beschädigt.".to_owned())?;
         let session = slot.as_ref().ok_or("Keine aktive FiveM-Telemetrie.")?;
         let now_ms = session.started_at.elapsed().as_millis().min(u64::MAX as u128) as u64;
@@ -134,12 +134,7 @@ impl FiveMTelemetryRuntime {
         // The current FiveM process-loopback stream is a mixed scene. Until a
         // supported local-vehicle context or corroborated HUD/source track is
         // available, audio samples must not enter the player's vehicle profile.
-        return Err("Fahrzeuglernen pausiert: Das eigene Fahrzeug konnte noch nicht sicher zugeordnet werden. Gemischtes FiveM-Audio wird nicht dem eigenen Profil hinzugefügt.".into());
-        #[allow(unreachable_code)]
-        let features = session.latest_features.ok_or("Noch keine Audio-Samples für eine Fahrzeugkalibrierung vorhanden.")?;
-        let mut learning = self.learning.lock().map_err(|_| "Lernprofil-Sperre beschädigt.".to_owned())?;
-        learning.label_sample(label, features).map_err(str::to_owned)?;
-        Ok(learning.clone())
+        Err("Fahrzeuglernen pausiert: Das eigene Fahrzeug konnte noch nicht sicher zugeordnet werden. Gemischtes FiveM-Audio wird nicht dem eigenen Profil hinzugefügt.".into())
     }
 
     pub fn set_learning_store(&self, store: VehicleLearningStore) -> Result<(), String> {
