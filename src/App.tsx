@@ -240,13 +240,15 @@ export default function App() {
     setReferenceBusy(true);
     setTelemetryMessage("");
     try {
+      // Reject oversized files before reading them into memory. This keeps
+      // the import flow bounded even when the user selects an unexpected archive.
+      if (vehiclesMetaFile.size > 32 * 1024 * 1024 || handlingMetaFile.size > 32 * 1024 * 1024) {
+        throw new Error("Jede META-Datei darf maximal 32 MiB groß sein.");
+      }
       const [vehiclesXml, handlingXml] = await Promise.all([
         vehiclesMetaFile.text(),
         handlingMetaFile.text(),
       ]);
-      if (vehiclesMetaFile.size > 32 * 1024 * 1024 || handlingMetaFile.size > 32 * 1024 * 1024) {
-        throw new Error("Jede META-Datei darf maximal 32 MiB groß sein.");
-      }
       const report = await invoke<{ vehicles: number; withHandling: number; withoutHandling: number; edition: string }>(
         "import_gta_vehicle_reference",
         { edition: referenceEdition, vehiclesFileName: vehiclesMetaFile.name, handlingFileName: handlingMetaFile.name, vehiclesXml, handlingXml },
