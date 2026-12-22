@@ -194,11 +194,9 @@ pub fn fuse_vehicle_telemetry(samples: &[TelemetrySample], now_ms: u64) -> Fused
     }
 
     // Do not downgrade a present-but-low-confidence self source into the
-    // generic unattributed bucket: expose its weak evidence, but keep controls
-    // and haptics disabled until confidence is sufficient.
+    // generic audio fallback: weak self data remains unattributed.
     if has_self_candidate {
-        let sample = native_candidate.or(hud_candidate);
-        if let Some(sample) = sample {
+        if let Some(sample) = native_candidate.or(hud_candidate) {
         return FusedVehicleTelemetry {
             status: FusionStatus::Unattributed,
             observed_at_ms: sample.observed_at_ms,
