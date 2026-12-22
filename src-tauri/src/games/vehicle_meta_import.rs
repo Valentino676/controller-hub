@@ -20,12 +20,22 @@ struct MetaNumber {
     value: Option<String>,
 }
 
-fn parse_f32(value: Option<MetaNumber>) -> Option<f32> {
-    value?.value?.parse().ok()
+fn parse_f32(value: Option<MetaNumber>, field: &str, handling_name: &str) -> Result<Option<f32>, String> {
+    value.map(|number| {
+        let raw = number.value.ok_or_else(|| format!("Missing numeric value for {field} in handling {handling_name}"))?;
+        let parsed: f32 = raw.parse().map_err(|_| format!("Invalid numeric value '{raw}' for {field} in handling {handling_name}"))?;
+        if !parsed.is_finite() {
+            return Err(format!("Non-finite value for {field} in handling {handling_name}"));
+        }
+        Ok(parsed)
+    }).transpose()
 }
 
-fn parse_u8(value: Option<MetaNumber>) -> Option<u8> {
-    value?.value?.parse().ok()
+fn parse_u8(value: Option<MetaNumber>, field: &str, handling_name: &str) -> Result<Option<u8>, String> {
+    value.map(|number| {
+        let raw = number.value.ok_or_else(|| format!("Missing numeric value for {field} in handling {handling_name}"))?;
+        raw.parse().map(Some).map_err(|_| format!("Invalid integer value '{raw}' for {field} in handling {handling_name}"))
+    }).transpose()
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -100,24 +110,27 @@ struct HandlingXml {
     suspension_rebound_damp: Option<MetaNumber>,
 }
 
-impl From<HandlingXml> for HandlingReference {
-    fn from(value: HandlingXml) -> Self {
-        Self {
-            mass: parse_f32(value.mass),
-            initial_drag_coefficient: parse_f32(value.initial_drag_coefficient),
-            drive_bias_front: parse_f32(value.drive_bias_front),
-            gears: parse_u8(value.gears),
-            drive_force: parse_f32(value.drive_force),
-            max_flat_velocity: parse_f32(value.max_flat_velocity),
-            brake_force: parse_f32(value.brake_force),
-            brake_bias_front: parse_f32(value.brake_bias_front),
-            traction_curve_max: parse_f32(value.traction_curve_max),
-            traction_curve_min: parse_f32(value.traction_curve_min),
-            traction_loss_mult: parse_f32(value.traction_loss_mult),
-            suspension_force: parse_f32(value.suspension_force),
-            suspension_comp_damp: parse_f32(value.suspension_comp_damp),
-            suspension_rebound_damp: parse_f32(value.suspension_rebound_damp),
-        }
+impl TryFrom<HandlingXml> for HandlingReference {
+    type Error = String;
+
+    fn try_from(value: HandlingXml) -> Result<Self, Self::Error> {
+        let name = value.handling_name.as_deref().unwrap_or("<unnamed>");
+        Ok(Self {
+            mass: parse_f32(value.mass, "fMass", name)?,
+            initial_drag_coefficient: parse_f32(value.initial_drag_coefficient, "fInitialDragCoeff", name)?,
+            drive_bias_front: parse_f32(value.drive_bias_front, "fDriveBiasFront", name)?,
+            gears: parse_u8(value.gears, "nInitialDriveGears", name)?,
+            drive_force: parse_f32(value.drive_force, "fInitialDriveForce", name)?,
+            max_flat_velocity: parse_f32(value.max_flat_velocity, "fInitialDriveMaxFlatVel", name)?,
+            brake_force: parse_f32(value.brake_force, "fBrakeForce", name)?,
+            brake_bias_front: parse_f32(value.brake_bias_front, "fBrakeBiasFront", name)?,
+            traction_curve_max: parse_f32(value.traction_curve_max, "fTractionCurveMax", name)?,
+            traction_curve_min: parse_f32(value.traction_curve_min, "fTractionCurveMin", name)?,
+            traction_loss_mult: parse_f32(value.traction_loss_mult, "fTractionLossMult", name)?,
+            suspension_force: parse_f32(value.suspension_force, "fSuspensionForce", name)?,
+            suspension_comp_damp: parse_f32(value.suspension_comp_damp, "fSuspensionCompDamp", name)?,
+            suspension_rebound_damp: parse_f32(value.suspension_rebound_damp, "fSuspensionReboundDamp", name)?,
+        })
     }
 }
 
@@ -159,7 +172,7 @@ pub fn import_vehicle_meta(
         };
         let key = name.to_ascii_lowercase();
         if handling_by_name
-            .insert(key, HandlingReference::from(entry))
+            .insert(key, HandlingReference::try_from(entry)?)
             .is_some()
         {
             return Err(format!("Duplicate handlingName in handling.meta: {name}"));
@@ -250,6 +263,14 @@ mod tests {
         assert_eq!(adder.handling.as_ref().and_then(|h| h.mass), Some(1800.0));
         assert_eq!(adder.handling.as_ref().and_then(|h| h.gears), Some(6));
         assert_eq!(db.vehicles[1].handling.as_ref().and_then(|h| h.mass), Some(1500.0));
+    }
+
+    #[test]
+    fn rejects_invalid_handling_numeric_values_instead_of_silently_dropping_them() {
+        let invalid = HANDLING.replace("<fBrakeForce value=\"1.0\"/>", "<fBrakeForce value=\"not-a-number\"/>");
+        let error = import_vehicle_meta(VEHICLES, &invalid, "vehicles.meta", "handling.meta").unwrap_err();
+        assert!(error.contains("fBrakeForce"));
+        assert!(error.contains("ADDER"));
     }
 
     #[test]
