@@ -11,7 +11,7 @@ use super::{
     telemetry_fusion::{fuse_vehicle_telemetry, EntityScope, FusedVehicleTelemetry, TelemetrySample, TelemetrySource},
 };
 use serde::Serialize;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 struct ActiveSession {
@@ -42,10 +42,10 @@ pub struct FiveMTelemetrySnapshot {
     pub last_error: Option<String>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct FiveMTelemetryRuntime {
-    session: Mutex<Option<ActiveSession>>,
-    learning: Mutex<VehicleLearningStore>,
+    session: Arc<Mutex<Option<ActiveSession>>>,
+    learning: Arc<Mutex<VehicleLearningStore>>,
 }
 
 fn now_ms(started_at: Instant) -> u64 {
