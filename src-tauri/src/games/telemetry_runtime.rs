@@ -231,6 +231,11 @@ impl FiveMTelemetryRuntime {
         // the adapter heartbeat. Revoke their authority when the last event goes stale.
         let native_fresh = session.native_samples.back().is_some_and(|sample|
             timestamp.saturating_sub(sample.observed_at_ms) <= 750);
+        if !native_fresh {
+            // Do not leave a stale self-vehicle marker visible after the adapter
+            // heartbeat has expired; haptics were already gated by freshness.
+            session.scene.remove_source("fivem-local-player-vehicle");
+        }
         let self_learning_authorized = native_fresh
             && attribution.role == VehicleEntityRole::SelfVehicle
             && attribution.confidence >= 0.80
@@ -238,7 +243,9 @@ impl FiveMTelemetryRuntime {
             && fused_telemetry.may_drive_self_haptics;
         let vehicle_match = if self_learning_authorized { candidate_match } else { None };
         let scene = session.scene.snapshot(timestamp);
-        let vehicle_model_hash = session.latest_vehicle_model_hash;
+        // Model identity is live telemetry, not a persistent assertion. Hide it
+        // as soon as the driver heartbeat becomes stale.
+        let vehicle_model_hash = if native_fresh { session.latest_vehicle_model_hash } else { None };
         let vehicle_reference = vehicle_model_hash.and_then(|hash| {
             super::vehicle_reference::lookup_reference_by_hash(hash, super::vehicle_reference::GameEdition::Legacy)
         });
@@ -313,6 +320,7 @@ impl FiveMTelemetryRuntime {
             session.engine_rev_samples.clear();
             session.audio_attributor.reset();
             session.scene.remove_source("fivem-local-player-vehicle");
+            session.scene.remove_source("fivem-local-occupied-vehicle");
             // A passenger seat confirms only occupied-scene presence. Do not
             // attach player pedals or a self-model identity to this observation.
             if seated_vehicle {
