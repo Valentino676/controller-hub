@@ -139,6 +139,10 @@ pub fn fuse_vehicle_telemetry(samples: &[TelemetrySample], now_ms: u64) -> Fused
             if had_stale { FusionStatus::Stale } else { FusionStatus::Unattributed });
     }
 
+    if samples.len() > 64 {
+        return FusedVehicleTelemetry::empty(now_ms, FusionStatus::Conflicting);
+    }
+
     valid.sort_by_key(|s| match s.source {
         TelemetrySource::NativeGame => 0,
         TelemetrySource::HudOcr => 1,
@@ -155,7 +159,9 @@ pub fn fuse_vehicle_telemetry(samples: &[TelemetrySample], now_ms: u64) -> Fused
     let hud = hud_candidate.filter(|s| s.confidence >= MIN_CONTROL_CONFIDENCE);
     let audio = valid.iter().find(|s| s.source == TelemetrySource::ProcessAudio).copied();
 
-    if native_candidates.len() > 1 || hud_candidates.len() > 1 {
+    if native_candidates.len() > 1 || hud_candidates.len() > 1
+        || valid.iter().filter(|s| s.source == TelemetrySource::ProcessAudio).count() > 1
+    {
         return FusedVehicleTelemetry::empty(now_ms, FusionStatus::Conflicting);
     }
 
@@ -277,6 +283,30 @@ mod tests {
         let mut sample = native();
         sample.brake = None;
         let result = fuse_vehicle_telemetry(&[sample], 1_100);
+        assert!(!result.may_drive_self_haptics);
+    }
+
+    #[test]
+    fn oversized_fusion_batches_fail_closed() {
+        let sample = native();
+        let samples = vec![sample; 65];
+        let result = fuse_vehicle_telemetry(&samples, 1_100);
+        assert_eq!(result.status, FusionStatus::Conflicting);
+        assert!(!result.may_drive_self_haptics);
+    }
+
+    #[test]
+    fn duplicate_audio_samples_fail_closed() {
+        let mut audio = native();
+        audio.source = TelemetrySource::ProcessAudio;
+        audio.scope = EntityScope::Scene;
+        audio.speed_kmh = None;
+        audio.rpm = None;
+        audio.throttle = None;
+        audio.brake = None;
+        audio.gear = None;
+        let result = fuse_vehicle_telemetry(&[audio, audio], 1_100);
+        assert_eq!(result.status, FusionStatus::Conflicting);
         assert!(!result.may_drive_self_haptics);
     }
 
