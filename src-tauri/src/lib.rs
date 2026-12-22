@@ -186,14 +186,16 @@ async fn start_fivem_telemetry(
         .await.map_err(|e| e.to_string())??
         .ok_or("FiveM-GTA-Prozess wurde nicht gefunden.")?;
     let runtime = runtime.inner();
-    runtime.start(pid)?;
+    // Load and validate persisted profiles before opening the audio device. A
+    // corrupt profile file must never leave a capture session running invisibly.
     let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
     let file = dir.join("fivem_vehicle_profiles.json");
     if file.exists() {
-        let raw = std::fs::read_to_string(file).map_err(|e| e.to_string())?;
+        let raw = std::fs::read_to_string(file).map_err(|e| format!("Fahrzeug-Lernprofile konnten nicht gelesen werden: {e}"))?;
         let store = serde_json::from_str(&raw).map_err(|e| format!("Fahrzeug-Lernprofile sind beschädigt: {e}"))?;
         runtime.set_learning_store(store)?;
     }
+    runtime.start(pid)?;
     runtime.snapshot()
 }
 
