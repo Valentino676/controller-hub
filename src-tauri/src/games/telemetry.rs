@@ -71,7 +71,8 @@ impl VehicleStateEstimator {
             (VehicleState::SteadyEngine, (f.engine_like_confidence * 0.70).clamp(0.0, 0.70))
         };
         let estimate = VehicleEstimate { state, confidence, engine_activity: activity,
-            load_trend: trend.clamp(-1.0, 1.0), sample_age_ms: 0, valid: confidence >= 0.20 };
+            load_trend: trend.clamp(-1.0, 1.0), sample_age_ms: 0,
+            valid: !matches!(state, VehicleState::NoEngineEvidence | VehicleState::Uncertain) && confidence >= 0.20 };
         self.last_estimate = Some(estimate);
         estimate
     }
