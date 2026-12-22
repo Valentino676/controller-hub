@@ -1,21 +1,28 @@
 //! Per-process WASAPI loopback capture. Audio remains in memory only and never
 //! crosses into the USB/HID input worker.
 use super::audio_features::{AudioFeatureExtractor, AudioFeatures};
+use std::time::Instant;
+
+#[derive(Debug, Clone, Copy)]
+pub struct CapturedAudioFeatures {
+    pub features: AudioFeatures,
+    pub observed_at_ms: u64,
+}
 
 #[cfg(target_os = "windows")]
 mod platform {
-    use super::{AudioFeatureExtractor, AudioFeatures};
+    use super::{AudioFeatureExtractor, AudioFeatures, CapturedAudioFeatures};
     use std::sync::{atomic::{AtomicBool, Ordering}, mpsc::{self, Receiver, SyncSender, TrySendError}, Arc};
     use std::thread::{self, JoinHandle};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     pub struct ProcessAudioCapture {
         stop: Arc<AtomicBool>,
         worker: Option<JoinHandle<()>>,
-        receiver: Receiver<Result<AudioFeatures, String>>,
+        receiver: Receiver<Result<CapturedAudioFeatures, String>>,
     }
     impl ProcessAudioCapture {
-        pub fn start(process_id: u32) -> Result<Self, String> {
+        pub fn start(process_id: u32, session_started_at: Instant) -> Result<Self, String> {
             if process_id == 0 { return Err("Ungültige Prozess-ID für Audioaufnahme.".into()); }
             let stop = Arc::new(AtomicBool::new(false));
             let worker_stop = Arc::clone(&stop);
@@ -25,12 +32,12 @@ mod platform {
                     // Keep analysis below normal priority so controller input and the
                     // game retain scheduling precedence. Failure is non-fatal.
                     set_current_thread_below_normal_priority();
-                    capture_worker(process_id, worker_stop, sender)
+                    capture_worker(process_id, session_started_at, worker_stop, sender)
                 })
                 .map_err(|e| format!("Audio-Worker konnte nicht gestartet werden: {e}"))?;
             Ok(Self { stop, worker: Some(worker), receiver })
         }
-        pub fn try_recv(&self) -> Result<Result<AudioFeatures, String>, mpsc::TryRecvError> { self.receiver.try_recv() }
+        pub fn try_recv(&self) -> Result<Result<CapturedAudioFeatures, String>, mpsc::TryRecvError> { self.receiver.try_recv() }
         pub fn stop(&mut self) {
             self.stop.store(true, Ordering::Release);
             if let Some(worker) = self.worker.take() { let _ = worker.join(); }
@@ -54,11 +61,11 @@ mod platform {
         }
     }
 
-    fn send_error(sender: &SyncSender<Result<AudioFeatures, String>>, message: String) {
+    fn send_error(sender: &SyncSender<Result<CapturedAudioFeatures, String>>, message: String) {
         let _ = sender.try_send(Err(message));
     }
     fn capture_worker(pid: u32, stop: Arc<AtomicBool>, sender: SyncSender<Result<AudioFeatures, String>>) {
-        if let Err(error) = run_capture(pid, &stop, &sender) { send_error(&sender, error); }
+        if let Err(error) = run_capture(pid, session_started_at, &stop, &sender) { send_error(&sender, error); }
     }
     fn run_capture(pid: u32, stop: &AtomicBool, sender: &SyncSender<Result<AudioFeatures, String>>) -> Result<(), String> {
         use wasapi::{initialize_mta, AudioClient, Direction, SampleType, StreamMode, WaveFormat};
@@ -93,7 +100,7 @@ mod platform {
             }
             if mono.is_empty() { continue; }
             let features = extractor.analyze(&mono).map_err(|e| format!("Audioanalyse fehlgeschlagen: {e:?}"))?;
-            match sender.try_send(Ok(features)) {
+            match sender.try_send(Ok(CapturedAudioFeatures { features, observed_at_ms: Instant::now().saturating_duration_since(session_started_at).as_millis().min(u64::MAX as u128) as u64 })) {
                 Ok(()) | Err(TrySendError::Full(_)) => {},
                 Err(TrySendError::Disconnected(_)) => break,
             }
@@ -105,13 +112,14 @@ mod platform {
 }
 #[cfg(not(target_os = "windows"))]
 mod platform {
-    use super::AudioFeatures;
+    use super::CapturedAudioFeatures;
+    use std::time::Instant;
     pub struct Session;
     impl Session {
-        pub fn start(_process_id: u32) -> Result<Self, String> {
+        pub fn start(_process_id: u32, _session_started_at: Instant) -> Result<Self, String> {
             Err("Lokale FiveM-Prozess-Audioaufnahme wird nur unter Windows unterstützt.".into())
         }
-        pub fn try_recv(&self) -> Result<Result<AudioFeatures, String>, std::sync::mpsc::TryRecvError> {
+        pub fn try_recv(&self) -> Result<Result<CapturedAudioFeatures, String>, std::sync::mpsc::TryRecvError> {
             Err(std::sync::mpsc::TryRecvError::Disconnected)
         }
         pub fn stop(&mut self) {}
