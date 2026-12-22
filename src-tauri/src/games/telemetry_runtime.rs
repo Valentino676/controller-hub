@@ -170,7 +170,12 @@ impl FiveMTelemetryRuntime {
             }, timestamp)
         } else { audio_attribution };
 
-        let mut samples: Vec<TelemetrySample> = session.native_samples.iter().copied().collect();
+        // Fusion evaluates one latest sample per independent source. Historical
+        // self samples stay in the bounded queue for diagnostics, never as duplicate
+        // simultaneous source observations (which correctly fail closed).
+        let mut samples: Vec<TelemetrySample> = session.native_samples.back()
+            .filter(|sample| timestamp.saturating_sub(sample.observed_at_ms) <= 750)
+            .copied().into_iter().collect();
         if estimate.valid {
             samples.push(TelemetrySample {
                 source: TelemetrySource::ProcessAudio,
@@ -253,6 +258,10 @@ impl FiveMTelemetryRuntime {
         }
         let observed_at_ms = now_ms(session.started_at);
         if !is_driver {
+            // Revoke the previous driver's self authority immediately on any
+            // seat change or exit; no stale sample may keep trigger output alive.
+            session.native_samples.clear();
+            session.latest_vehicle_model = None;
             // A passenger seat confirms only occupied-scene presence. Do not
             // attach player pedals or a self-model identity to this observation.
             if seated_vehicle {
