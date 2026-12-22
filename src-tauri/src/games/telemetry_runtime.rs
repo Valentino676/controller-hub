@@ -194,9 +194,11 @@ impl FiveMTelemetryRuntime {
 
         // Matching is informational only until an explicit, fresh self source
         // agrees with the fusion gate. It cannot grant an attribution by itself.
-        let candidate_match = session.latest_features.and_then(|features| {
-            self.learning.lock().ok().map(|stores| stores.classify(LearningRole::SelfVehicle, features))
-        });
+        let candidate_match = if estimate.valid {
+            session.latest_features.and_then(|features| {
+                self.learning.lock().ok().map(|stores| stores.classify(LearningRole::SelfVehicle, features))
+            })
+        } else { None };
         // A validated adapter event carries explicit local-player vehicle context.
         // Bridge samples are accepted only from source=fivem and are refreshed by
         // the adapter heartbeat. Revoke their authority when the last event goes stale.
@@ -309,6 +311,9 @@ impl FiveMTelemetryRuntime {
             timestamp.saturating_sub(sample.observed_at_ms) <= 750);
         if !self_vehicle_fresh {
             return Err("Fahrzeuglernen pausiert: Es liegt keine frische, bestätigte lokale Fahrzeugquelle vor.".into());
+        }
+        if !session.estimator.latest_or_stale(timestamp).valid {
+            return Err("Fahrzeuglernen pausiert: Das aktuelle Audio-Sample ist veraltet oder nicht zuverlässig genug.".into());
         }
         let features = session.latest_features.ok_or("Für das Fahrzeuglernen liegt noch kein gültiges Audio-Feature-Sample vor.")?;
         let mut store = self.learning.lock().map_err(|_| "Lernprofil-Sperre beschädigt.".to_owned())?;

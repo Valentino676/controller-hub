@@ -41,12 +41,49 @@ pub enum LearningRole {
     AmbientVehicle,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VehicleLearningStores {
     pub self_store: VehicleLearningStore,
     pub ambient_store: VehicleLearningStore,
 }
+
+impl<'de> Deserialize<'de> for VehicleLearningStores {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where D: serde::Deserializer<'de> {
+        #[derive(Deserialize, Default)]
+        #[serde(rename_all = "camelCase")]
+        struct Stored {
+            #[serde(default)]
+            self_store: Option<VehicleLearningStore>,
+            #[serde(default)]
+            ambient_store: Option<VehicleLearningStore>,
+            // Pre-role schema stored one flat { schemaVersion, profiles } object.
+            #[serde(default)]
+            schema_version: Option<u32>,
+            #[serde(default)]
+            profiles: Option<Vec<VehicleSoundProfile>>,
+        }
+        let stored = Stored::deserialize(deserializer)?;
+        if stored.self_store.is_some() || stored.ambient_store.is_some() {
+            Ok(Self {
+                self_store: stored.self_store.unwrap_or_default(),
+                ambient_store: stored.ambient_store.unwrap_or_default(),
+            })
+        } else if let Some(profiles) = stored.profiles {
+            Ok(Self {
+                self_store: VehicleLearningStore {
+                    schema_version: stored.schema_version.unwrap_or(1),
+                    profiles,
+                },
+                ambient_store: VehicleLearningStore::default(),
+            })
+        } else {
+            Ok(Self::default())
+        }
+    }
+}
+
 impl Default for VehicleLearningStores {
     fn default() -> Self {
         Self { self_store: VehicleLearningStore::default(), ambient_store: VehicleLearningStore::default() }
@@ -147,6 +184,18 @@ mod tests {
             high_band_energy: high, engine_like_confidence: 0.8 }
     }
 
+
+
+    #[test]
+    fn migrates_legacy_flat_learning_store_into_self_store() {
+        let legacy = VehicleLearningStore::default();
+        let mut legacy = legacy;
+        legacy.label_sample("Legacy Sport", f(0.4, 0.7, 0.2, 0.1)).unwrap();
+        let encoded = serde_json::to_string(&legacy).unwrap();
+        let migrated: VehicleLearningStores = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(migrated.self_store.profiles.len(), 1);
+        assert!(migrated.ambient_store.profiles.is_empty());
+    }
 
     #[test]
     fn self_and_ambient_learning_stores_never_contaminate_each_other() {

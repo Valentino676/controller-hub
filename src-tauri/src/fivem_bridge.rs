@@ -213,7 +213,7 @@ fn handle_connection(stream: TcpStream, service: &ControllerService, state: &Bri
     }
     // Previous adapter messages remain available for legacy damage feedback,
     // but only the explicit current adapter schema may carry driving controls.
-    if event.event == "vehicle.state" && event.source != "fivem" {
+    if matches!(event.event.as_str(), "vehicle.state" | "vehicle") && event.source != "fivem" {
         respond(reader.get_mut(), "403 Forbidden", origin.as_deref());
         return;
     }
@@ -264,7 +264,7 @@ fn handle_connection(stream: TcpStream, service: &ControllerService, state: &Bri
             }
         }
         "player.damage" | "damage" => {
-            if event.source != "fivem" {
+            if !matches!(event.source.as_str(), "fivem" | "legacy-fivem") {
                 respond(reader.get_mut(), "403 Forbidden", origin.as_deref());
                 return;
             }

@@ -161,6 +161,7 @@ fn validate_handling(model: &str, h: &HandlingReference) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    static REGISTRY_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     fn sample() -> VehicleReferenceDatabase {
         VehicleReferenceDatabase {
@@ -182,6 +183,7 @@ mod tests {
 
     #[test]
     fn edition_registry_does_not_fall_back_between_legacy_and_enhanced() {
+        let _guard = REGISTRY_TEST_LOCK.lock().unwrap();
         let mut legacy = sample();
         legacy.edition = GameEdition::Legacy;
         let mut enhanced = sample();
@@ -195,6 +197,7 @@ mod tests {
 
     #[test]
     fn invalid_registry_replacement_keeps_previous_database() {
+        let _guard = REGISTRY_TEST_LOCK.lock().unwrap();
         let mut legacy = sample();
         legacy.edition = GameEdition::Legacy;
         set_reference_databases(vec![legacy]).unwrap();
