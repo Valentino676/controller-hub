@@ -33,6 +33,43 @@ pub struct VehicleMatch {
     pub samples_seen: u32,
 }
 
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LearningRole {
+    SelfVehicle,
+    AmbientVehicle,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VehicleLearningStores {
+    pub self_store: VehicleLearningStore,
+    pub ambient_store: VehicleLearningStore,
+}
+impl Default for VehicleLearningStores {
+    fn default() -> Self {
+        Self { self_store: VehicleLearningStore::default(), ambient_store: VehicleLearningStore::default() }
+    }
+}
+impl VehicleLearningStores {
+    /// Train only a role-specific store. Unattributed/mixed samples have no
+    /// accepted role and therefore cannot be submitted to this API.
+    pub fn label(&mut self, role: LearningRole, label: &str, features: AudioFeatures) -> Result<(), &'static str> {
+        match role {
+            LearningRole::SelfVehicle => self.self_store.label_sample(label, features),
+            LearningRole::AmbientVehicle => self.ambient_store.label_sample(label, features),
+        }
+    }
+
+    pub fn classify(&self, role: LearningRole, features: AudioFeatures) -> VehicleMatch {
+        match role {
+            LearningRole::SelfVehicle => self.self_store.classify(features),
+            LearningRole::AmbientVehicle => self.ambient_store.classify(features),
+        }
+    }
+}
+
 impl VehicleLearningStore {
     pub fn label_sample(&mut self, label: &str, features: AudioFeatures) -> Result<(), &'static str> {
         let label = label.trim();
