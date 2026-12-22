@@ -133,11 +133,20 @@ pub fn import_vehicle_meta(
 
     let mut handling_by_name = HashMap::with_capacity(handling.handling_data.items.len());
     for entry in handling.handling_data.items {
-        let Some(name) = entry.handling_name.as_deref().map(str::trim).filter(|v| !v.is_empty()) else {
+        let Some(name) = entry
+            .handling_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+        else {
             continue;
         };
         let key = name.to_ascii_lowercase();
-        if handling_by_name.insert(key.clone(), HandlingReference::from(entry)).is_some() {
+        if handling_by_name
+            .insert(key, HandlingReference::from(entry))
+            .is_some()
+        {
             return Err(format!("Duplicate handlingName in handling.meta: {name}"));
         }
     }
