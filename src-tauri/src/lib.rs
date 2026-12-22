@@ -197,6 +197,12 @@ async fn get_game_profiles(
 }
 
 #[tauri::command]
+async fn get_fivem_process_id() -> Result<Option<u32>, String> {
+    tauri::async_runtime::spawn_blocking(games::detection::find_fivem_process_id)
+        .await.map_err(|error| format!("FiveM-PID-Erkennung konnte nicht abgeschlossen werden: {error}"))?
+}
+
+#[tauri::command]
 async fn is_fivem_running() -> Result<bool, String> {
     tauri::async_runtime::spawn_blocking(games::detection::is_fivem_running)
         .await.map_err(|error| format!("FiveM-Erkennung konnte nicht abgeschlossen werden: {error}"))?
@@ -353,6 +359,7 @@ pub fn run() {
         get_game_profiles,
         get_running_game_profile,
         is_fivem_running,
+        get_fivem_process_id,
         save_game_profile
     ]);
 
@@ -372,6 +379,7 @@ pub fn run() {
         test_controller_rumble,
         get_game_profiles,
         get_running_game_profile,
+        get_fivem_process_id,
         save_game_profile
     ]);
 

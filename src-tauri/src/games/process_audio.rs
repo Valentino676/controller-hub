@@ -21,7 +21,12 @@ mod platform {
             let worker_stop = Arc::clone(&stop);
             let (sender, receiver) = mpsc::sync_channel(4);
             let worker = thread::Builder::new().name("controller-hub-game-audio".into())
-                .spawn(move || capture_worker(process_id, worker_stop, sender))
+                .spawn(move || {
+                    // Keep analysis below normal priority so controller input and the
+                    // game retain scheduling precedence. Failure is non-fatal.
+                    set_current_thread_below_normal_priority();
+                    capture_worker(process_id, worker_stop, sender)
+                })
                 .map_err(|e| format!("Audio-Worker konnte nicht gestartet werden: {e}"))?;
             Ok(Self { stop, worker: Some(worker), receiver })
         }
@@ -32,6 +37,22 @@ mod platform {
         }
     }
     impl Drop for ProcessAudioCapture { fn drop(&mut self) { self.stop(); } }
+
+
+    fn set_current_thread_below_normal_priority() {
+        use std::ffi::c_void;
+        const THREAD_PRIORITY_BELOW_NORMAL: i32 = -1;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetCurrentThread() -> *mut c_void;
+            fn SetThreadPriority(thread: *mut c_void, priority: i32) -> i32;
+        }
+        // Best effort only: capture remains functional if Windows refuses the hint.
+        unsafe {
+            let thread = GetCurrentThread();
+            let _ = SetThreadPriority(thread, THREAD_PRIORITY_BELOW_NORMAL);
+        }
+    }
 
     fn send_error(sender: &SyncSender<Result<AudioFeatures, String>>, message: String) {
         let _ = sender.try_send(Err(message));
