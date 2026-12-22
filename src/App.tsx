@@ -242,9 +242,12 @@ export default function App() {
         vehiclesMetaFile.text(),
         handlingMetaFile.text(),
       ]);
-      const report = await invoke<{ vehicles: number; withHandling: number; edition: string }>(
+      if (vehiclesMetaFile.size > 32 * 1024 * 1024 || handlingMetaFile.size > 32 * 1024 * 1024) {
+        throw new Error("Jede META-Datei darf maximal 32 MiB groß sein.");
+      }
+      const report = await invoke<{ vehicles: number; withHandling: number; withoutHandling: number; edition: string }>(
         "import_gta_vehicle_reference",
-        { edition: referenceEdition, vehiclesXml, handlingXml },
+        { edition: referenceEdition, vehiclesFileName: vehiclesMetaFile.name, handlingFileName: handlingMetaFile.name, vehiclesXml, handlingXml },
       );
       setTelemetryMessage(
         `${report.edition === "legacy" ? "GTA V Legacy" : "GTA V Enhanced"} importiert: ${report.vehicles} Fahrzeuge, ${report.withHandling} mit Handling-Daten.`,

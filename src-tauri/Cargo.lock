@@ -347,6 +347,7 @@ dependencies = [
  "minisign-verify",
  "hidapi",
  "quick-xml",
+ "sha2",
  "serde",
  "serde_json",
  "tauri",

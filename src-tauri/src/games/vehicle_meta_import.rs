@@ -8,6 +8,7 @@ use super::vehicle_reference::{
     VehicleReferenceDatabase, REFERENCE_SCHEMA_VERSION,
 };
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 
 const MAX_XML_BYTES: usize = 32 * 1024 * 1024;
@@ -187,13 +188,15 @@ pub fn import_vehicle_meta(
         });
     }
 
+    let vehicles_file_name = vehicles_file_name.into();
+    let handling_file_name = handling_file_name.into();
     let database = VehicleReferenceDatabase {
         schema_version: REFERENCE_SCHEMA_VERSION,
         edition: GameEdition::Legacy,
         source_build: None,
         source_files: vec![
-            SourceFile { file_name: vehicles_file_name.into(), sha256: None },
-            SourceFile { file_name: handling_file_name.into(), sha256: None },
+            SourceFile { file_name: vehicles_file_name, sha256: Some(format!("{:x}", Sha256::digest(vehicles_xml.as_bytes()))) },
+            SourceFile { file_name: handling_file_name, sha256: Some(format!("{:x}", Sha256::digest(handling_xml.as_bytes()))) },
         ],
         vehicles: output,
     };
@@ -240,6 +243,8 @@ mod tests {
     fn imports_vehicle_rows_and_resolves_handling_ids() {
         let db = import_vehicle_meta(VEHICLES, HANDLING, "vehicles.meta", "handling.meta").unwrap();
         assert_eq!(db.vehicles.len(), 2);
+        assert_eq!(db.source_files.len(), 2);
+        assert!(db.source_files.iter().all(|source| source.sha256.as_ref().is_some_and(|hash| hash.len() == 64)));
         let adder = db.vehicles.iter().find(|v| v.model_name == "adder").unwrap();
         assert_eq!(adder.vehicle_class.as_deref(), Some("VC_SUPER"));
         assert_eq!(adder.handling.as_ref().and_then(|h| h.mass), Some(1800.0));
@@ -265,5 +270,6 @@ mod tests {
     fn preserves_unmatched_handling_as_missing_not_guessed() {
         let db = import_vehicle_meta(VEHICLES, "<CHandlingDataMgr><HandlingData/></CHandlingDataMgr>", "vehicles.meta", "handling.meta").unwrap();
         assert!(db.vehicles.iter().all(|v| v.handling.is_none()));
+        assert_eq!(db.validate().unwrap().without_handling, 2);
     }
 }

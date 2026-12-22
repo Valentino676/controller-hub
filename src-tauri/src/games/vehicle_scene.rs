@@ -129,6 +129,10 @@ impl VehicleSceneRegistry {
         true
     }
 
+    pub fn remove_source(&mut self, source_key: &str) -> bool {
+        self.tracks.remove(source_key).is_some()
+    }
+
     pub fn expire(&mut self, now_ms: u64) {
         self.tracks.retain(|_, track| {
             now_ms.saturating_sub(track.last_seen_at_ms) <= TRACK_TTL_MS
@@ -178,6 +182,14 @@ mod tests {
             observed_at_ms: at,
             model_key: None,
         }
+    }
+
+    #[test]
+    fn removes_self_track_immediately_on_vehicle_exit() {
+        let mut scene = VehicleSceneRegistry::default();
+        scene.observe(observation("fivem-local-player-vehicle", VehicleTrackRole::SelfVehicle, 100), 100);
+        assert!(scene.remove_source("fivem-local-player-vehicle"));
+        assert!(scene.snapshot(100).tracks.is_empty());
     }
 
     #[test]

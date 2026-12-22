@@ -264,6 +264,7 @@ impl FiveMTelemetryRuntime {
             // seat change or exit; no stale sample may keep trigger output alive.
             session.native_samples.clear();
             session.latest_vehicle_model = None;
+            session.scene.remove_source("fivem-local-player-vehicle");
             // A passenger seat confirms only occupied-scene presence. Do not
             // attach player pedals or a self-model identity to this observation.
             if seated_vehicle {
@@ -278,6 +279,7 @@ impl FiveMTelemetryRuntime {
             }
             return;
         }
+        session.scene.remove_source("fivem-local-occupied-vehicle");
         let sample = TelemetrySample {
             source: TelemetrySource::NativeGame,
             scope: EntityScope::SelfVehicle,

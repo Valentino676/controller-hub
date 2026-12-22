@@ -60,10 +60,12 @@ pub struct HandlingReference {
     pub suspension_rebound_damp: Option<f32>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ImportReport {
     pub vehicles: usize,
     pub with_handling: usize,
+    pub without_handling: usize,
     pub edition: GameEdition,
 }
 
@@ -78,6 +80,17 @@ impl VehicleReferenceDatabase {
 
         let mut keys = HashSet::with_capacity(self.vehicles.len());
         let mut with_handling = 0;
+
+        for source in &self.source_files {
+            if source.file_name.trim().is_empty() || source.file_name.len() > 255
+                || source.file_name.contains('/') || source.file_name.contains(char::from(92)) {
+                return Err("Invalid vehicle reference source file name.".into());
+            }
+            if source.sha256.as_ref().is_some_and(|hash| hash.len() != 64
+                || !hash.chars().all(|c| c.is_ascii_hexdigit())) {
+                return Err(format!("Invalid SHA-256 source digest for {}.", source.file_name));
+            }
+        }
         for vehicle in &self.vehicles {
             let model = vehicle.model_name.trim();
             if model.is_empty() || model.len() > 96 {
@@ -95,7 +108,12 @@ impl VehicleReferenceDatabase {
             }
         }
 
-        Ok(ImportReport { vehicles: self.vehicles.len(), with_handling, edition: self.edition })
+        Ok(ImportReport {
+            vehicles: self.vehicles.len(),
+            with_handling,
+            without_handling: self.vehicles.len().saturating_sub(with_handling),
+            edition: self.edition,
+        })
     }
 }
 

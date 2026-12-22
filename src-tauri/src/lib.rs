@@ -183,6 +183,8 @@ fn get_fivem_xinput_status(output: State<'_, VirtualOutputState>) -> bool {
 async fn import_gta_vehicle_reference(
     app: tauri::AppHandle,
     edition: String,
+    vehicles_file_name: String,
+    handling_file_name: String,
     vehicles_xml: String,
     handling_xml: String,
 ) -> Result<games::vehicle_reference::ImportReport, String> {
@@ -193,7 +195,7 @@ async fn import_gta_vehicle_reference(
     };
     let database = tauri::async_runtime::spawn_blocking(move || {
         let mut imported = games::vehicle_meta_import::import_vehicle_meta(
-            &vehicles_xml, &handling_xml, "vehicles.meta", "handling.meta"
+            &vehicles_xml, &handling_xml, vehicles_file_name, handling_file_name
         )?;
         imported.edition = edition;
         let report = imported.validate()?;
@@ -216,8 +218,6 @@ async fn import_gta_vehicle_reference(
             games::vehicle_reference::GameEdition::Legacy => "gta_legacy_vehicle_reference.json",
             games::vehicle_reference::GameEdition::Enhanced => "gta_enhanced_vehicle_reference.json",
         };
-        let stored = std::fs::read_to_string(dir.join(file_name)).map_err(|e| e.to_string())?;
-        let stored_db: games::vehicle_reference::VehicleReferenceDatabase = serde_json::from_str(&stored).map_err(|e| e.to_string())?;
         let mut databases = Vec::new();
         for (edition, name) in [
             (games::vehicle_reference::GameEdition::Legacy, "gta_legacy_vehicle_reference.json"),
