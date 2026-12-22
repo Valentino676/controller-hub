@@ -348,6 +348,11 @@ impl FiveMTelemetryRuntime {
         if let Some(ratio) = engine_rev_ratio {
             if session.engine_rev_samples.len() == 16 { session.engine_rev_samples.pop_front(); }
             session.engine_rev_samples.push_back((observed_at_ms, ratio));
+        } else {
+            // Missing RPM invalidates the acoustic pairing immediately; never
+            // keep using a previous engine-speed sample as if it were current.
+            session.engine_rev_samples.clear();
+            session.audio_attributor.reset();
         }
         session.scene.observe(VehicleObservation {
             source_key: "fivem-local-player-vehicle".into(),
