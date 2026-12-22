@@ -355,6 +355,25 @@ async fn label_fivem_vehicle(
 }
 
 #[tauri::command]
+async fn get_game_profiles(
+    app: tauri::AppHandle,
+) -> Result<Vec<games::profile::GameProfile>, String> {
+    let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
+    tauri::async_runtime::spawn_blocking(
+        move || -> Result<Vec<games::profile::GameProfile>, String> {
+            let file = dir.join("profiles.json");
+            if !file.exists() {
+                return Ok(games::profile::default_profiles());
+            }
+            let raw = std::fs::read_to_string(file).map_err(|e| e.to_string())?;
+            serde_json::from_str(&raw).map_err(|e| e.to_string())
+        },
+    )
+    .await
+    .map_err(|error| format!("Spielprofile konnten nicht geladen werden: {error}"))?
+}
+
+#[tauri::command]
 async fn get_fivem_process_id() -> Result<Option<u32>, String> {
     tauri::async_runtime::spawn_blocking(games::detection::find_fivem_process_id)
         .await.map_err(|error| format!("FiveM-PID-Erkennung konnte nicht abgeschlossen werden: {error}"))?
