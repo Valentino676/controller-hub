@@ -38,6 +38,8 @@ struct IncomingEvent {
     rpm: Option<f32>,
     #[serde(default)]
     gear: Option<i8>,
+    #[serde(default)]
+    vehicle_model: Option<String>,
 }
 fn default_schema_version() -> u8 { 1 }
 fn default_source() -> String { "legacy-fivem".to_string() }
@@ -208,7 +210,8 @@ fn handle_connection(stream: TcpStream, service: &ControllerService, state: &Bri
                 respond(reader.get_mut(), "400 Bad Request", origin.as_deref());
                 return;
             }
-            if event.speed_kmh.is_some_and(|v| !v.is_finite() || !(0.0..=600.0).contains(&v))
+            if event.vehicle_model.as_ref().is_some_and(|v| v.len() > 96 || !v.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+                || event.speed_kmh.is_some_and(|v| !v.is_finite() || !(0.0..=600.0).contains(&v))
                 || event.rpm.is_some_and(|v| !v.is_finite() || !(0.0..=30_000.0).contains(&v))
                 || event.gear.is_some_and(|v| !(-1..=16).contains(&v)) {
                 respond(reader.get_mut(), "400 Bad Request", origin.as_deref());
@@ -218,7 +221,7 @@ fn handle_connection(stream: TcpStream, service: &ControllerService, state: &Bri
                 Ok(()) => {
                     state.heartbeat();
                     telemetry.ingest_bridge_vehicle_state(event.source.clone(), event.throttle, event.brake,
-                        event.speed_kmh, event.rpm, event.gear);
+                        event.speed_kmh, event.rpm, event.gear, event.vehicle_model.clone());
                     respond(reader.get_mut(), "204 No Content", origin.as_deref());
                 }
                 Err(error) => {
