@@ -314,8 +314,13 @@ mod tests {
     #[test]
     fn ambiguous_multiple_self_tracks_fail_closed() {
         let mut scene = VehicleSceneRegistry::default();
-        scene.observe(observation("native-a", VehicleTrackRole::SelfVehicle, 100), 100);
-        scene.observe(observation("native-b", VehicleTrackRole::SelfVehicle, 100), 100);
+        let mut first = observation("native-a", VehicleTrackRole::SelfVehicle, 100);
+        first.source = VehicleObservationSource::NativeGameTelemetry;
+        let mut second = observation("native-b", VehicleTrackRole::SelfVehicle, 100);
+        second.source = VehicleObservationSource::NativeGameTelemetry;
+        assert!(scene.observe(first, 100));
+        assert!(scene.observe(second, 100));
+        assert_eq!(scene.snapshot(100).tracks.len(), 2);
         assert!(scene.confirmed_self_track(100).is_none());
     }
 }
