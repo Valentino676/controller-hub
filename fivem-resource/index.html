@@ -22,7 +22,19 @@
       if (vehiclePostInFlight || now - lastVehiclePostAt < 200) return;
       lastVehiclePostAt = now;
       vehiclePostInFlight = true;
-      payload = { schema_version: 1, source: 'fivem', event: 'vehicle.state', throttle: Number(message.throttle), brake: Number(message.brake) };
+      payload = {
+        schema_version: 1,
+        source: 'fivem',
+        event: 'vehicle.state',
+        throttle: Number(message.throttle),
+        brake: Number(message.brake),
+        speed_kmh: Number.isFinite(Number(message.speedKmh)) ? Number(message.speedKmh) : null,
+        gear: Number.isFinite(Number(message.gear)) ? Number(message.gear) : null,
+        vehicle_model: typeof message.vehicleModel === 'string' ? message.vehicleModel : null,
+        is_driver: message.isDriver === true,
+        driving_vehicle: message.drivingVehicle === true,
+        seated_vehicle: message.seatedVehicle === true
+      };
     } else {
       return;
     }
