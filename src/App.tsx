@@ -73,7 +73,7 @@ type FiveMTelemetrySnapshot = {
   vehicleModel: string | null;
   vehicleModelHash: number | null;
   vehicleReferenceFound: boolean;
-  adaptiveTriggers: { throttleResistance: number; brakeResistance: number; speedRatio: number; rpmRatio: number } | null;
+  adaptiveTriggers: { throttleResistance: number; brakeResistance: number; speedRatio: number; engineRevRatio: number } | null;
   selfLearningAuthorized: boolean;
   lastError: string | null;
 };

@@ -24,6 +24,7 @@ struct ActiveSession {
     latest_features: Option<AudioFeatures>,
     native_samples: std::collections::VecDeque<TelemetrySample>,
     latest_vehicle_model_hash: Option<i32>,
+    latest_engine_rev_ratio: Option<f32>,
     last_error: Option<String>,
 }
 
@@ -89,6 +90,7 @@ impl FiveMTelemetryRuntime {
             latest_features: None,
             native_samples: std::collections::VecDeque::with_capacity(16),
             latest_vehicle_model_hash: None,
+            latest_engine_rev_ratio: None,
             last_error: None,
         });
         Ok(())
@@ -229,7 +231,7 @@ impl FiveMTelemetryRuntime {
                 sample.throttle.unwrap_or(0.0),
                 sample.brake.unwrap_or(0.0),
                 sample.speed_kmh,
-                sample.rpm,
+                session.latest_engine_rev_ratio,
                 sample.gear,
                 vehicle_reference.as_ref().and_then(|reference| reference.handling.as_ref()),
             ))
@@ -265,6 +267,7 @@ impl FiveMTelemetryRuntime {
         rpm: Option<f32>,
         gear: Option<i8>,
         vehicle_model_hash: Option<i32>,
+        engine_rev_ratio: Option<f32>,
         is_driver: bool,
         seated_vehicle: bool,
     ) {
@@ -275,6 +278,7 @@ impl FiveMTelemetryRuntime {
             || speed_kmh.is_some_and(|v| !v.is_finite() || !(0.0..=600.0).contains(&v))
             || rpm.is_some_and(|v| !v.is_finite() || !(0.0..=30_000.0).contains(&v))
             || gear.is_some_and(|v| !(-1..=16).contains(&v))
+            || engine_rev_ratio.is_some_and(|v| !v.is_finite() || !(0.0..=1.0).contains(&v))
             {
             return;
         }
@@ -284,6 +288,7 @@ impl FiveMTelemetryRuntime {
             // seat change or exit; no stale sample may keep trigger output alive.
             session.native_samples.clear();
             session.latest_vehicle_model_hash = None;
+            session.latest_engine_rev_ratio = None;
             session.scene.remove_source("fivem-local-player-vehicle");
             // A passenger seat confirms only occupied-scene presence. Do not
             // attach player pedals or a self-model identity to this observation.
@@ -315,6 +320,7 @@ impl FiveMTelemetryRuntime {
         if session.native_samples.len() == 16 { session.native_samples.pop_front(); }
         session.native_samples.push_back(sample);
         session.latest_vehicle_model_hash = vehicle_model_hash;
+        session.latest_engine_rev_ratio = engine_rev_ratio;
         session.scene.observe(VehicleObservation {
             source_key: "fivem-local-player-vehicle".into(),
             source: VehicleObservationSource::NativeGameTelemetry,

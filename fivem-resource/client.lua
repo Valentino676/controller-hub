@@ -5,7 +5,7 @@ local wasSeated = false
 local lastDamageAt = 0
 local damageCooldownMs = 100
 
-local function sendVehicleState(throttle, brake, speedKmh, gear, vehicleModelHash, isDriver, drivingVehicle, seatedVehicle)
+local function sendVehicleState(throttle, brake, speedKmh, gear, vehicleModelHash, engineRevRatio, isDriver, drivingVehicle, seatedVehicle)
     SendNUIMessage({
         type = 'controller-hub:vehicle',
         source = 'fivem',
@@ -14,6 +14,7 @@ local function sendVehicleState(throttle, brake, speedKmh, gear, vehicleModelHas
         speedKmh = speedKmh,
         gear = gear,
         vehicleModelHash = vehicleModelHash,
+        engineRevRatio = engineRevRatio,
         isDriver = isDriver == true,
         drivingVehicle = drivingVehicle == true,
         seatedVehicle = seatedVehicle == true
@@ -44,19 +45,19 @@ CreateThread(function()
                 -- GetEntityModel returns the native GTA model hash. Resolve it
                 -- locally against the edition-scoped reference database.
                 local vehicleModelHash = GetEntityModel(vehicle)
-                sendVehicleState(throttle, brake, speedKmh, gear, vehicleModelHash, true, true, true)
+                sendVehicleState(throttle, brake, speedKmh, gear, vehicleModelHash, GetVehicleCurrentRpm(vehicle), true, true, true)
                 lastSentAt = now
             end
         elseif seatedVehicle then
             -- Revoke driver authority immediately on driver-to-passenger changes,
             -- then keep only a low-rate anonymous occupancy heartbeat.
             if wasDriving or now - lastSentAt >= heartbeatIntervalMs then
-                sendVehicleState(0.0, 0.0, nil, nil, nil, false, false, true)
+                sendVehicleState(0.0, 0.0, nil, nil, nil, nil, false, false, true)
                 lastSentAt = now
             end
         elseif wasDriving or wasSeated then
             -- Reset immediately on leaving the vehicle or losing seat context.
-            sendVehicleState(0.0, 0.0, nil, nil, nil, false, false, false)
+            sendVehicleState(0.0, 0.0, nil, nil, nil, nil, false, false, false)
             lastSentAt = now
         end
         wasDriving = driving
