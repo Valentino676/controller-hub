@@ -462,6 +462,7 @@ export default function App() {
                 if (mounted) {
                   setFivemRunning(false);
                   setTelemetry(null);
+                  setLocalDriveAssist(false);
                   setFivemMessage("FiveM wurde beendet. XInput und lokale Telemetrie wurden gestoppt.");
                   if (telemetryStopWarning) {
                     setTelemetryMessage("Warnung beim Trigger-Reset: " + telemetryStopWarning);
@@ -544,9 +545,11 @@ export default function App() {
   const stopFiveM = async () => {
     try {
       if (FIVEM_ENABLED) {
+        await invoke("set_fivem_local_drive_assist", { enabled: false }).catch(() => undefined);
         await invoke("stop_fivem_xinput");
         await invoke("stop_fivem_telemetry").catch(() => undefined);
       }
+      setLocalDriveAssist(false);
       setTelemetry(null);
       autoStartedSessionRef.current = false;
       autoManagedSessionRef.current = false;
@@ -627,6 +630,8 @@ export default function App() {
       // Close the XInput pipe and wait for the elevated helper to release
       // HIDMaestro and its executable before NSIS replaces bundled files.
       if (FIVEM_ENABLED) {
+        await invoke("set_fivem_local_drive_assist", { enabled: false }).catch(() => undefined);
+        setLocalDriveAssist(false);
         await invoke("stop_fivem_xinput");
       }
       await availableUpdate.downloadAndInstall((event) => {
