@@ -175,6 +175,12 @@ export default function App() {
   const [fivemMessage, setFivemMessage] = useState("");
   const [telemetry, setTelemetry] = useState<FiveMTelemetrySnapshot | null>(null);
   const [telemetryMessage, setTelemetryMessage] = useState("");
+  const [referenceEdition, setReferenceEdition] = useState<"legacy" | "enhanced">("legacy");
+  const [vehiclesMetaFile, setVehiclesMetaFile] = useState<File | null>(null);
+  const [handlingMetaFile, setHandlingMetaFile] = useState<File | null>(null);
+  const [referenceBusy, setReferenceBusy] = useState(false);
+  const [vehicleLabel, setVehicleLabel] = useState("");
+  const [learningBusy, setLearningBusy] = useState(false);
   const [profileError, setProfileError] = useState("");
   const [availableUpdate, setAvailableUpdate] = useState<Awaited<ReturnType<typeof check>>>(null);
   const [updateState, setUpdateState] = useState<"idle" | "disabled" | "checking" | "current" | "available" | "installing" | "restarting" | "error">("idle");
@@ -225,6 +231,52 @@ export default function App() {
     const timer = window.setInterval(() => { void refreshTelemetry(); }, 500);
     return () => { mounted = false; window.clearInterval(timer); };
   }, []);
+
+
+  const importVehicleReference = async () => {
+    if (!vehiclesMetaFile || !handlingMetaFile || referenceBusy) return;
+    setReferenceBusy(true);
+    setTelemetryMessage("");
+    try {
+      const [vehiclesXml, handlingXml] = await Promise.all([
+        vehiclesMetaFile.text(),
+        handlingMetaFile.text(),
+      ]);
+      const report = await invoke<{ vehicles: number; withHandling: number; edition: string }>(
+        "import_gta_vehicle_reference",
+        { edition: referenceEdition, vehiclesXml, handlingXml },
+      );
+      setTelemetryMessage(
+        `${report.edition === "legacy" ? "GTA V Legacy" : "GTA V Enhanced"} importiert: ${report.vehicles} Fahrzeuge, ${report.withHandling} mit Handling-Daten.`,
+      );
+      setVehiclesMetaFile(null);
+      setHandlingMetaFile(null);
+      const snapshot = await invoke<FiveMTelemetrySnapshot>("get_fivem_telemetry_snapshot");
+      setTelemetry(snapshot);
+    } catch (error) {
+      setTelemetryMessage("Fahrzeugdatenbank konnte nicht importiert werden: " + String(error));
+    } finally {
+      setReferenceBusy(false);
+    }
+  };
+
+  const labelCurrentVehicle = async () => {
+    const label = vehicleLabel.trim();
+    if (!label || learningBusy || !telemetry?.selfLearningAuthorized) return;
+    setLearningBusy(true);
+    setTelemetryMessage("");
+    try {
+      const count = await invoke<number>("label_fivem_vehicle", { label });
+      setTelemetryMessage(`Fahrzeugprofil „${label}“ gespeichert. Insgesamt ${count} getrennte Profile.`);
+      setVehicleLabel("");
+      const snapshot = await invoke<FiveMTelemetrySnapshot>("get_fivem_telemetry_snapshot");
+      setTelemetry(snapshot);
+    } catch (error) {
+      setTelemetryMessage("Fahrzeuglernen abgelehnt: " + String(error));
+    } finally {
+      setLearningBusy(false);
+    }
+  };
 
   const persistHapticSettings = async (enabled: boolean, intensity: number) => {
     setHapticMessage("");
@@ -990,6 +1042,45 @@ export default function App() {
               </div>
               {telemetry?.attribution && <p className="tester-footnote">Zuordnungsgrund: {telemetry.attribution.reason.replace(/_/g, " ")} · {Math.round(telemetry.attribution.confidence * 100)} %. Audio allein wird niemals deinem eigenen Fahrzeug zugeordnet.</p>}
               {telemetry?.vehicleMatch?.label && <p className="output-feedback">Gelernter Fahrzeugtyp: {telemetry.vehicleMatch.label} · {Math.round(telemetry.vehicleMatch.confidence * 100)} %</p>}
+
+              <div className="profile-editor fivem-reference-tools">
+                <div className="tester-card-heading">
+                  <div><div className="console-eyebrow">OFFLINE-REFERENZDATENBANK</div><h3>GTA-Fahrzeugdaten importieren</h3></div>
+                  <span className="tester-output-tag">LOKAL</span>
+                </div>
+                <p className="tester-footnote">Importiert die originalen vehicles.meta und handling.meta aus deiner lokalen GTA-Installation. Legacy und Enhanced bleiben getrennt; Referenzwerte werden niemals als Live-Telemetrie behandelt.</p>
+                <label className="profile-field">GTA-Version
+                  <select value={referenceEdition} onChange={(event) => setReferenceEdition(event.target.value as "legacy" | "enhanced")}>
+                    <option value="legacy">GTA V Legacy (FiveM Legacy – primär)</option>
+                    <option value="enhanced">GTA V Enhanced (separate Referenz)</option>
+                  </select>
+                </label>
+                <label className="profile-field">vehicles.meta
+                  <input type="file" accept=".meta,.xml,text/xml,application/xml" onChange={(event) => setVehiclesMetaFile(event.target.files?.[0] ?? null)} />
+                  <span className="tester-footnote">{vehiclesMetaFile?.name ?? "Keine Datei ausgewählt"}</span>
+                </label>
+                <label className="profile-field">handling.meta
+                  <input type="file" accept=".meta,.xml,text/xml,application/xml" onChange={(event) => setHandlingMetaFile(event.target.files?.[0] ?? null)} />
+                  <span className="tester-footnote">{handlingMetaFile?.name ?? "Keine Datei ausgewählt"}</span>
+                </label>
+                <button className="test-action" disabled={!vehiclesMetaFile || !handlingMetaFile || referenceBusy} onClick={() => void importVehicleReference()}>
+                  {referenceBusy ? "Daten werden geprüft und importiert …" : "Fahrzeugreferenz importieren"}
+                </button>
+              </div>
+              <div className="profile-editor fivem-reference-tools">
+                <div className="tester-card-heading">
+                  <div><div className="console-eyebrow">KONTROLLIERTES LERNEN</div><h3>Eigenes Fahrzeug kalibrieren</h3></div>
+                  <span className={"tester-output-tag " + (telemetry?.selfLearningAuthorized ? "channel-state" : "")}>{telemetry?.selfLearningAuthorized ? "FREIGEGEBEN" : "GESPERRT"}</span>
+                </div>
+                <p className="tester-footnote">Ein Profil wird nur gespeichert, wenn der lokale FiveM-Adapter aktuell den Fahrersitz bestätigt und die Fusion Gas und Bremse freigibt. Audio allein reicht nicht.</p>
+                <label className="profile-field">Profilname
+                  <input value={vehicleLabel} maxLength={64} placeholder="z. B. Sportwagen" onChange={(event) => setVehicleLabel(event.target.value)} />
+                </label>
+                <button className="test-action" disabled={!vehicleLabel.trim() || !telemetry?.selfLearningAuthorized || learningBusy} onClick={() => void labelCurrentVehicle()}>
+                  {learningBusy ? "Profil wird gelernt …" : "Eigenes Fahrzeugprofil speichern"}
+                </button>
+              </div>
+
               {(telemetryMessage || telemetry?.lastError) && <p className="output-feedback">{telemetryMessage || telemetry?.lastError}</p>}
             </section>}
             {editingProfile && (
