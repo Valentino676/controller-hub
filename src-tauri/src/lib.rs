@@ -520,10 +520,6 @@ pub fn run() {
         get_fivem_telemetry_snapshot,
         import_gta_vehicle_reference,
         load_gta_vehicle_reference,
-        get_fivem_telemetry_snapshot,
-        import_gta_vehicle_reference,
-        load_gta_vehicle_reference,
-        label_fivem_vehicle,
         label_fivem_vehicle,
         save_game_profile
     ]);
@@ -548,6 +544,8 @@ pub fn run() {
         start_fivem_telemetry,
         stop_fivem_telemetry,
         get_fivem_telemetry_snapshot,
+        import_gta_vehicle_reference,
+        load_gta_vehicle_reference,
         label_fivem_vehicle,
         save_game_profile
     ]);
