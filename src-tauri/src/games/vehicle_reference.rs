@@ -182,6 +182,31 @@ mod tests {
         }
     }
 
+
+    #[test]
+    fn edition_registry_does_not_fall_back_between_legacy_and_enhanced() {
+        let mut legacy = sample();
+        legacy.edition = GameEdition::Legacy;
+        let mut enhanced = sample();
+        enhanced.edition = GameEdition::Enhanced;
+        enhanced.vehicles[0].model_name = "enhanced_only".into();
+        set_reference_databases(vec![legacy, enhanced]).unwrap();
+        assert!(lookup_reference("adder", GameEdition::Legacy).is_some());
+        assert!(lookup_reference("enhanced_only", GameEdition::Legacy).is_none());
+        assert!(lookup_reference("enhanced_only", GameEdition::Enhanced).is_some());
+    }
+
+    #[test]
+    fn invalid_registry_replacement_keeps_previous_database() {
+        let mut legacy = sample();
+        legacy.edition = GameEdition::Legacy;
+        set_reference_databases(vec![legacy]).unwrap();
+        let mut bad = sample();
+        bad.vehicles[0].handling.as_mut().unwrap().mass = Some(f32::NAN);
+        assert!(set_reference_databases(vec![bad]).is_err());
+        assert!(lookup_reference("adder", GameEdition::Legacy).is_some());
+    }
+
     #[test]
     fn accepts_valid_legacy_reference_data() {
         let report = sample().validate().unwrap();
