@@ -134,9 +134,9 @@ mod tests {
         let mut attributor = VehicleAudioAttributor::default();
         for index in 0..10 {
             let rpm = 0.2 + index as f32 * 0.07;
-            attributor.observe(rpm, features(350.0 + index as f32 * 180.0), index * 150, index * 250);
+            attributor.observe(rpm, features(350.0 + index as f32 * 180.0), index * 250, index * 250);
         }
-        assert!(attributor.confirms_player_engine(1_350));
+        assert!(attributor.confirms_player_engine(2_250));
     }
 
     #[test]
@@ -144,9 +144,9 @@ mod tests {
         let mut attributor = VehicleAudioAttributor::default();
         let centroids = [1_800.0, 400.0, 2_300.0, 700.0, 1_500.0, 500.0, 2_100.0, 850.0, 1_700.0, 600.0];
         for (index, centroid) in centroids.into_iter().enumerate() {
-            attributor.observe(0.2 + index as f32 * 0.07, features(centroid), index as u64 * 150, index as u64 * 250);
+            attributor.observe(0.2 + index as f32 * 0.07, features(centroid), index as u64 * 250, index as u64 * 250);
         }
-        assert!(!attributor.confirms_player_engine(1_350));
+        assert!(!attributor.confirms_player_engine(2_250));
     }
 
     #[test]
@@ -171,10 +171,10 @@ mod tests {
     fn reset_discards_previous_vehicle_correlation() {
         let mut attributor = VehicleAudioAttributor::default();
         for index in 0..10 {
-            attributor.observe(0.2 + index as f32 * 0.07, features(350.0 + index as f32 * 180.0), index * 150);
+            attributor.observe(0.2 + index as f32 * 0.07, features(350.0 + index as f32 * 180.0), index * 250, index * 250);
         }
-        assert!(attributor.confirms_player_engine(1_350));
+        assert!(attributor.confirms_player_engine(2_250));
         attributor.reset();
-        assert!(!attributor.confirms_player_engine(1_350));
+        assert!(!attributor.confirms_player_engine(2_250));
     }
 }
