@@ -237,10 +237,11 @@ impl FiveMTelemetryRuntime {
         rpm: Option<f32>,
         gear: Option<i8>,
         vehicle_model: Option<String>,
+        is_driver: bool,
     ) {
         let Ok(mut slot) = self.session.lock() else { return; };
         let Some(session) = slot.as_mut() else { return; };
-        if source != "fivem" || !throttle.is_finite() || !brake.is_finite()
+        if source != "fivem" || !is_driver || !throttle.is_finite() || !brake.is_finite()
             || !(0.0..=1.0).contains(&throttle) || !(0.0..=1.0).contains(&brake)
             || speed_kmh.is_some_and(|v| !v.is_finite() || !(0.0..=600.0).contains(&v))
             || rpm.is_some_and(|v| !v.is_finite() || !(0.0..=30_000.0).contains(&v))
