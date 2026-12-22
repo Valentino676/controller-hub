@@ -113,4 +113,19 @@ mod tests {
         let stale = e.latest_or_stale(800);
         assert!(!stale.valid); assert_eq!(stale.confidence, 0.0); assert_eq!(stale.sample_age_ms, 790);
     }
+    #[test] fn non_finite_audio_is_rejected_without_poisoning_estimator() {
+        let mut e = VehicleStateEstimator::default();
+        let first = e.ingest(sample(0.8, 0.2, 1_000.0), 10);
+        assert!(first.valid);
+
+        let mut invalid = sample(1.0, 0.3, 1_500.0);
+        invalid.rms = f32::NAN;
+        let rejected = e.ingest(invalid, 20);
+        assert!(!rejected.valid);
+        assert_eq!(rejected.state, VehicleState::Uncertain);
+
+        let recovered = e.ingest(sample(0.82, 0.21, 1_050.0), 30);
+        assert!(recovered.valid);
+        assert_eq!(recovered.sample_age_ms, 0);
+    }
 }
