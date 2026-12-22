@@ -22,7 +22,7 @@ struct ActiveSession {
     scene: VehicleSceneRegistry,
     latest_features: Option<AudioFeatures>,
     native_samples: std::collections::VecDeque<TelemetrySample>,
-    latest_vehicle_model: Option<String>,
+    latest_vehicle_model_hash: Option<i32>,
     last_error: Option<String>,
 }
 
@@ -37,6 +37,7 @@ pub struct FiveMTelemetrySnapshot {
     pub fused_telemetry: FusedVehicleTelemetry,
     pub scene: VehicleSceneSnapshot,
     pub vehicle_model: Option<String>,
+    pub vehicle_model_hash: Option<i32>,
     pub vehicle_reference_found: bool,
     pub self_learning_authorized: bool,
     pub last_error: Option<String>,
@@ -62,6 +63,7 @@ fn empty_snapshot(status: super::telemetry_fusion::FusionStatus) -> FiveMTelemet
         fused_telemetry: FusedVehicleTelemetry::empty(0, status),
         scene: VehicleSceneSnapshot::default(),
         vehicle_model: None,
+        vehicle_model_hash: None,
         vehicle_reference_found: false,
         self_learning_authorized: false,
         last_error: None,
@@ -83,7 +85,7 @@ impl FiveMTelemetryRuntime {
             scene: VehicleSceneRegistry::default(),
             latest_features: None,
             native_samples: std::collections::VecDeque::with_capacity(16),
-            latest_vehicle_model: None,
+            latest_vehicle_model_hash: None,
             last_error: None,
         });
         Ok(())
@@ -211,10 +213,12 @@ impl FiveMTelemetryRuntime {
             && fused_telemetry.may_drive_self_haptics;
         let vehicle_match = if self_learning_authorized { candidate_match } else { None };
         let scene = session.scene.snapshot(timestamp);
-        let vehicle_model = session.latest_vehicle_model.clone();
-        let vehicle_reference_found = vehicle_model.as_ref().is_some_and(|model| {
-            super::vehicle_reference::lookup_reference(model, super::vehicle_reference::GameEdition::Legacy).is_some()
+        let vehicle_model_hash = session.latest_vehicle_model_hash;
+        let vehicle_reference = vehicle_model_hash.and_then(|hash| {
+            super::vehicle_reference::lookup_reference_by_hash(hash, super::vehicle_reference::GameEdition::Legacy)
         });
+        let vehicle_model = vehicle_reference.as_ref().map(|reference| reference.model_name.clone());
+        let vehicle_reference_found = vehicle_reference.is_some();
 
         Ok(FiveMTelemetrySnapshot {
             running: true,
@@ -225,6 +229,7 @@ impl FiveMTelemetryRuntime {
             fused_telemetry,
             scene,
             vehicle_model,
+            vehicle_model_hash,
             vehicle_reference_found,
             self_learning_authorized,
             last_error: session.last_error.clone(),
@@ -243,7 +248,7 @@ impl FiveMTelemetryRuntime {
         speed_kmh: Option<f32>,
         rpm: Option<f32>,
         gear: Option<i8>,
-        vehicle_model: Option<String>,
+        vehicle_model_hash: Option<i32>,
         is_driver: bool,
         seated_vehicle: bool,
     ) {
@@ -254,8 +259,7 @@ impl FiveMTelemetryRuntime {
             || speed_kmh.is_some_and(|v| !v.is_finite() || !(0.0..=600.0).contains(&v))
             || rpm.is_some_and(|v| !v.is_finite() || !(0.0..=30_000.0).contains(&v))
             || gear.is_some_and(|v| !(-1..=16).contains(&v))
-            || vehicle_model.as_ref().is_some_and(|v| v.is_empty() || v.len() > 96
-                || !v.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')) {
+            {
             return;
         }
         let observed_at_ms = now_ms(session.started_at);
@@ -263,7 +267,7 @@ impl FiveMTelemetryRuntime {
             // Revoke the previous driver's self authority immediately on any
             // seat change or exit; no stale sample may keep trigger output alive.
             session.native_samples.clear();
-            session.latest_vehicle_model = None;
+            session.latest_vehicle_model_hash = None;
             session.scene.remove_source("fivem-local-player-vehicle");
             // A passenger seat confirms only occupied-scene presence. Do not
             // attach player pedals or a self-model identity to this observation.
@@ -294,14 +298,14 @@ impl FiveMTelemetryRuntime {
         };
         if session.native_samples.len() == 16 { session.native_samples.pop_front(); }
         session.native_samples.push_back(sample);
-        session.latest_vehicle_model = vehicle_model.clone();
+        session.latest_vehicle_model_hash = vehicle_model_hash;
         session.scene.observe(VehicleObservation {
             source_key: "fivem-local-player-vehicle".into(),
             source: VehicleObservationSource::NativeGameTelemetry,
             role: VehicleTrackRole::SelfVehicle,
             confidence: 0.99,
             observed_at_ms,
-            model_key: vehicle_model,
+            model_key: vehicle_model_hash.map(|hash| format!("{:08X}", hash as u32)),
         }, observed_at_ms);
     }
 

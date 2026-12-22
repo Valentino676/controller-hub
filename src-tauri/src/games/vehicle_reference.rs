@@ -120,6 +120,29 @@ impl VehicleReferenceDatabase {
 
 /// Resolve one model against a database edition without ever falling back to
 /// another edition. Legacy and Enhanced datasets are stored independently.
+pub fn joaat_hash(value: &str) -> u32 {
+    let mut hash = 0u32;
+    for byte in value.bytes() {
+        hash = hash.wrapping_add(u32::from(byte.to_ascii_lowercase()));
+        hash = hash.wrapping_add(hash << 10);
+        hash ^= hash >> 6;
+    }
+    hash = hash.wrapping_add(hash << 3);
+    hash ^= hash >> 11;
+    hash = hash.wrapping_add(hash << 15);
+    hash
+}
+
+pub fn lookup_reference_by_hash(model_hash: i32, edition: GameEdition) -> Option<VehicleReference> {
+    let registry = REFERENCE_REGISTRY.get()?.read().ok()?;
+    let database = registry.iter().find(|db| db.edition == edition)?;
+    let mut matches = database.vehicles.iter()
+        .filter(|vehicle| joaat_hash(&vehicle.model_name) as i32 == model_hash);
+    let matched = matches.next()?.clone();
+    if matches.next().is_some() { return None; }
+    Some(matched)
+}
+
 pub fn lookup_reference(model_name: &str, edition: GameEdition) -> Option<VehicleReference> {
     let normalized = model_name.trim();
     if normalized.is_empty() || normalized.len() > 96 { return None; }
@@ -198,6 +221,25 @@ mod tests {
         }
     }
 
+
+    #[test]
+    fn joaat_matches_known_gta_vehicle_model_hash() {
+        assert_eq!(joaat_hash("adder"), 0xB779A091);
+        assert_eq!(joaat_hash("ADDER"), 0xB779A091);
+    }
+
+    #[test]
+    fn hash_lookup_is_edition_scoped() {
+        let _guard = REGISTRY_TEST_LOCK.lock().unwrap();
+        let mut legacy = sample();
+        legacy.edition = GameEdition::Legacy;
+        let mut enhanced = sample();
+        enhanced.edition = GameEdition::Enhanced;
+        enhanced.vehicles[0].model_name = "enhanced_only".into();
+        set_reference_databases(vec![legacy, enhanced]).unwrap();
+        assert_eq!(lookup_reference_by_hash(0xB779A091u32 as i32, GameEdition::Legacy).unwrap().model_name, "adder");
+        assert!(lookup_reference_by_hash(0xB779A091u32 as i32, GameEdition::Enhanced).is_none());
+    }
 
     #[test]
     fn edition_registry_does_not_fall_back_between_legacy_and_enhanced() {
