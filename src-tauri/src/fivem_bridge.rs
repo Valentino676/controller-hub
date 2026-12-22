@@ -226,6 +226,7 @@ fn handle_connection(stream: TcpStream, service: &ControllerService, state: &Bri
                 respond(reader.get_mut(), "400 Bad Request", origin.as_deref());
                 return;
             }
+            state.heartbeat();
             telemetry.ingest_bridge_vehicle_state(
                 event.source.clone(), event.throttle, event.brake,
                 event.speed_kmh, event.rpm, event.gear, event.vehicle_model.clone(),
@@ -241,13 +242,13 @@ fn handle_connection(stream: TcpStream, service: &ControllerService, state: &Bri
                 }
             };
             let (throttle, brake) = if state.heartbeat_is_fresh()
+                && fused.self_learning_authorized
                 && fused.fused_telemetry.may_drive_self_haptics
                 && fused.attribution.may_drive_self_haptics {
                 (event.throttle, event.brake)
             } else { (0.0, 0.0) };
             match service.set_vehicle_trigger_input(throttle, brake) {
                 Ok(()) => {
-                    state.heartbeat();
                     respond(reader.get_mut(), "204 No Content", origin.as_deref());
                 }
                 Err(error) => {
