@@ -54,6 +54,16 @@ type GameProfile = {
   preferredStrategy: string; deadzoneLeft: number; deadzoneRight: number;
   invertX: boolean; invertY: boolean;
 };
+type FiveMTelemetrySnapshot = {
+  running: boolean;
+  processId: number | null;
+  estimate: {
+    state: string; confidence: number; engineActivity: number;
+    loadTrend: number; sampleAgeMs: number; valid: boolean;
+  };
+  vehicleMatch: { label: string; confidence: number } | null;
+  lastError: string | null;
+};
 
 function buildLatencyChartPoints(intervals: number[] | undefined): string {
   if (!intervals || intervals.length < 2) return "";
@@ -152,6 +162,8 @@ export default function App() {
   const fivemRunningRef = useRef(fivemRunning);
   fivemRunningRef.current = fivemRunning;
   const [fivemMessage, setFivemMessage] = useState("");
+  const [telemetry, setTelemetry] = useState<FiveMTelemetrySnapshot | null>(null);
+  const [telemetryMessage, setTelemetryMessage] = useState("");
   const [profileError, setProfileError] = useState("");
   const [availableUpdate, setAvailableUpdate] = useState<Awaited<ReturnType<typeof check>>>(null);
   const [updateState, setUpdateState] = useState<"idle" | "disabled" | "checking" | "current" | "available" | "installing" | "restarting" | "error">("idle");
@@ -179,6 +191,28 @@ export default function App() {
       .catch((error) => { if (mounted) setHapticMessage("Einstellungen konnten nicht geladen werden: " + String(error)); })
       .finally(() => { if (mounted) setHapticLoading(false); });
     return () => { mounted = false; };
+  }, []);
+
+  useEffect(() => {
+    if (!FIVEM_ENABLED) return;
+    let mounted = true;
+    let busy = false;
+    const refreshTelemetry = async () => {
+      if (busy) return;
+      busy = true;
+      try {
+        const snapshot = await invoke<FiveMTelemetrySnapshot>("get_fivem_telemetry_snapshot");
+        if (mounted) {
+          setTelemetry(snapshot);
+          if (snapshot.lastError) setTelemetryMessage(snapshot.lastError);
+        }
+      } catch (error) {
+        if (mounted) setTelemetryMessage("Telemetrie-Status nicht verfügbar: " + String(error));
+      } finally { busy = false; }
+    };
+    void refreshTelemetry();
+    const timer = window.setInterval(() => { void refreshTelemetry(); }, 500);
+    return () => { mounted = false; window.clearInterval(timer); };
   }, []);
 
   const persistHapticSettings = async (enabled: boolean, intensity: number) => {
@@ -331,6 +365,12 @@ export default function App() {
               const result = await invoke<string>("start_fivem_xinput");
               autoManagedSessionRef.current = true;
               if (mounted) { setFivemRunning(true); setFivemMessage("Automatisch gestartet: " + result); }
+              try {
+                const snapshot = await invoke<FiveMTelemetrySnapshot>("start_fivem_telemetry");
+                if (mounted) { setTelemetry(snapshot); setTelemetryMessage(""); }
+              } catch (telemetryError) {
+                if (mounted) setTelemetryMessage("FiveM erkannt, aber Audio-Telemetrie konnte nicht gestartet werden: " + String(telemetryError));
+              }
             } catch (error) {
               if (mounted) { setFivemRunning(false); setFivemMessage("Automatischer Start fehlgeschlagen: " + String(error)); }
             } finally { autoStartBusyRef.current = false; }
@@ -340,8 +380,9 @@ export default function App() {
               autoStartBusyRef.current = true;
               try {
                 await invoke("stop_fivem_xinput");
+                await invoke("stop_fivem_telemetry").catch(() => undefined);
                 autoManagedSessionRef.current = false;
-                if (mounted) { setFivemRunning(false); setFivemMessage("FiveM wurde beendet. Der automatisch gestartete XInput-Modus wurde gestoppt."); }
+                if (mounted) { setFivemRunning(false); setTelemetry(null); setFivemMessage("FiveM wurde beendet. XInput und lokale Telemetrie wurden gestoppt."); }
               } catch (error) {
                 if (mounted) setFivemMessage("Automatisches Stoppen fehlgeschlagen: " + String(error));
               } finally { autoStartBusyRef.current = false; }
@@ -403,6 +444,13 @@ export default function App() {
       const result = await invoke<string>("start_fivem_xinput");
       setFivemRunning(true);
       setFivemMessage(result);
+      try {
+        const snapshot = await invoke<FiveMTelemetrySnapshot>("start_fivem_telemetry");
+        setTelemetry(snapshot);
+        setTelemetryMessage("");
+      } catch (telemetryError) {
+        setTelemetryMessage("XInput läuft. Die zusätzliche Audio-Telemetrie konnte nicht gestartet werden: " + String(telemetryError));
+      }
     } catch (e) {
       setFivemRunning(false);
       setFivemMessage(String(e));
@@ -411,7 +459,11 @@ export default function App() {
 
   const stopFiveM = async () => {
     try {
-      if (FIVEM_ENABLED) await invoke("stop_fivem_xinput");
+      if (FIVEM_ENABLED) {
+        await invoke("stop_fivem_xinput");
+        await invoke("stop_fivem_telemetry").catch(() => undefined);
+      }
+      setTelemetry(null);
       autoStartedSessionRef.current = false;
       autoManagedSessionRef.current = false;
       setFivemRunning(false);
@@ -908,6 +960,21 @@ export default function App() {
                 <button className="test-action" onClick={() => void removeFiveMDriver()}>Treiber entfernen …</button>
               </div>
               {fivemMessage && <p className="output-feedback">{fivemMessage}</p>}
+            </section>}
+            {FIVEM_ENABLED && <section className="tester-card tester-output-card profile-fivem-card">
+              <div className="tester-card-heading">
+                <div><div className="console-eyebrow">FIVEM ENHANCED / LOKALE TELEMETRIE</div><h2>Fahrzeug- und Motoranalyse</h2></div>
+                <span className={"tester-output-tag " + (telemetry?.running ? "channel-state" : "")}>{telemetry?.running ? "CAPTURE LIVE" : "WARTET"}</span>
+              </div>
+              <p className="tester-footnote">Lokale Prozess-Audioanalyse ohne Server-Script. Die Werte sind technische Schätzungen und noch keine echten RPM-, Gang- oder Geschwindigkeitsdaten.</p>
+              <div className="latency-metric-grid">
+                <article className="latency-metric-card"><span>ERKANNTER ZUSTAND</span><strong>{telemetry?.estimate.state ? telemetry.estimate.state.replace(/_/g, " ") : "—"}</strong><em>{telemetry?.estimate.valid ? "Schätzung gültig" : "Keine sichere Motorerkennung"}</em></article>
+                <article className="latency-metric-card"><span>ANALYSE-KONFIDENZ</span><strong>{telemetry ? Math.round(telemetry.estimate.confidence * 100) + " %" : "—"}</strong><em>Konfidenz der aktuellen Audio-Inferenz</em></article>
+                <article className="latency-metric-card"><span>MOTORAKTIVITÄT</span><strong>{telemetry ? Math.round(telemetry.estimate.engineActivity * 100) + " %" : "—"}</strong><em>Signalstärke, keine Drehzahl</em></article>
+                <article className="latency-metric-card"><span>DATENALTER</span><strong>{telemetry && telemetry.estimate.sampleAgeMs < Number.MAX_SAFE_INTEGER ? telemetry.estimate.sampleAgeMs + " ms" : "—"}</strong><em>{telemetry?.processId ? "FiveM PID " + telemetry.processId : "Kein aktiver Capture-Prozess"}</em></article>
+              </div>
+              {telemetry?.vehicleMatch?.label && <p className="output-feedback">Gelernter Fahrzeugtyp: {telemetry.vehicleMatch.label} · {Math.round(telemetry.vehicleMatch.confidence * 100)} %</p>}
+              {(telemetryMessage || telemetry?.lastError) && <p className="output-feedback">{telemetryMessage || telemetry?.lastError}</p>}
             </section>}
             {editingProfile && (
               <section className="profile-editor">
