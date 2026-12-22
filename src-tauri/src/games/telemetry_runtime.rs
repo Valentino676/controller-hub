@@ -6,6 +6,7 @@ use super::{
     telemetry::{VehicleEstimate, VehicleStateEstimator},
     vehicle_attribution::{attribute_vehicle, VehicleAttribution, VehicleAttributionEvidence},
     vehicle_learning::{VehicleLearningStore, VehicleMatch},
+    telemetry_fusion::{fuse_vehicle_telemetry, EntityScope, FusedVehicleTelemetry, TelemetrySample, TelemetrySource},
 };
 use serde::Serialize;
 use std::sync::Mutex;
@@ -28,6 +29,7 @@ pub struct FiveMTelemetrySnapshot {
     pub estimate: VehicleEstimate,
     pub vehicle_match: Option<VehicleMatch>,
     pub attribution: VehicleAttribution,
+    pub fused_telemetry: FusedVehicleTelemetry,
     pub last_error: Option<String>,
 }
 
@@ -63,7 +65,9 @@ impl FiveMTelemetryRuntime {
             return Ok(FiveMTelemetrySnapshot {
                 running: false, process_id: None,
                 estimate: VehicleEstimate::stale(0, None), vehicle_match: None,
-                attribution: VehicleAttribution::stale(0, 0), last_error: None,
+                attribution: VehicleAttribution::stale(0, 0),
+                fused_telemetry: FusedVehicleTelemetry::empty(0, super::telemetry_fusion::FusionStatus::Unattributed),
+                last_error: None,
             });
         };
         let now_ms = session.started_at.elapsed().as_millis().min(u64::MAX as u128) as u64;
@@ -96,6 +100,7 @@ impl FiveMTelemetryRuntime {
                 estimate: VehicleEstimate::stale(now_ms, None),
                 vehicle_match: None,
                 attribution: VehicleAttribution::stale(now_ms, now_ms),
+                fused_telemetry: FusedVehicleTelemetry::empty(now_ms, super::telemetry_fusion::FusionStatus::Stale),
                 last_error: ended.last_error,
             });
         }
@@ -115,12 +120,32 @@ impl FiveMTelemetryRuntime {
         } else {
             VehicleAttribution::stale(now_ms, now_ms.saturating_sub(estimate.sample_age_ms))
         };
+        // Feed process-loopback output into the common fusion contract as
+        // scene-level fallback only. It intentionally contains no driving
+        // controls and cannot authorize self-vehicle haptics.
+        let audio_samples = if estimate.valid {
+            vec![TelemetrySample {
+                source: TelemetrySource::ProcessAudio,
+                scope: EntityScope::Scene,
+                observed_at_ms: now_ms.saturating_sub(estimate.sample_age_ms),
+                confidence: estimate.confidence,
+                speed_kmh: None,
+                rpm: None,
+                throttle: None,
+                brake: None,
+                gear: None,
+                engine_activity: Some(estimate.engine_activity),
+            }]
+        } else {
+            Vec::new()
+        };
+        let fused_telemetry = fuse_vehicle_telemetry(&audio_samples, now_ms);
         let vehicle_match = session.latest_features.and_then(|f| {
             self.learning.lock().ok().map(|store| store.classify(f))
         });
         Ok(FiveMTelemetrySnapshot {
             running: true, process_id: Some(session.process_id), estimate,
-            vehicle_match, attribution, last_error: session.last_error.clone(),
+            vehicle_match, attribution, fused_telemetry, last_error: session.last_error.clone(),
         })
     }
 
