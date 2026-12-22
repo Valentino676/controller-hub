@@ -144,13 +144,19 @@ pub fn fuse_vehicle_telemetry(samples: &[TelemetrySample], now_ms: u64) -> Fused
         TelemetrySource::HudOcr => 1,
         TelemetrySource::ProcessAudio => 2,
     });
-    let native_candidate = valid.iter().find(|s| s.source == TelemetrySource::NativeGame
-        && s.scope == EntityScope::SelfVehicle).copied();
-    let hud_candidate = valid.iter().find(|s| s.source == TelemetrySource::HudOcr
-        && s.scope == EntityScope::SelfVehicle).copied();
+    let native_candidates: Vec<TelemetrySample> = valid.iter().filter(|s| s.source == TelemetrySource::NativeGame
+        && s.scope == EntityScope::SelfVehicle).copied().collect();
+    let hud_candidates: Vec<TelemetrySample> = valid.iter().filter(|s| s.source == TelemetrySource::HudOcr
+        && s.scope == EntityScope::SelfVehicle).copied().collect();
+    let native_candidate = native_candidates.first().copied();
+    let hud_candidate = hud_candidates.first().copied();
     let native = native_candidate.filter(|s| s.confidence >= MIN_CONTROL_CONFIDENCE);
     let hud = hud_candidate.filter(|s| s.confidence >= MIN_CONTROL_CONFIDENCE);
     let audio = valid.iter().find(|s| s.source == TelemetrySource::ProcessAudio).copied();
+
+    if native_candidates.len() > 1 || hud_candidates.len() > 1 {
+        return FusedVehicleTelemetry::empty(now_ms, FusionStatus::Conflicting);
+    }
 
     if let (Some(n), Some(h)) = (native, hud) {
         let disagree = n.speed_kmh.zip(h.speed_kmh).is_some_and(|(a,b)| (a-b).abs() > 35.0)
@@ -272,6 +278,16 @@ mod tests {
         let mut sample = native();
         sample.brake = None;
         let result = fuse_vehicle_telemetry(&[sample], 1_100);
+        assert!(!result.may_drive_self_haptics);
+    }
+
+    #[test]
+    fn duplicate_self_source_samples_fail_closed() {
+        let first = native();
+        let mut second = native();
+        second.throttle = Some(0.9);
+        let result = fuse_vehicle_telemetry(&[first, second], 1_100);
+        assert_eq!(result.status, FusionStatus::Conflicting);
         assert!(!result.may_drive_self_haptics);
     }
 
