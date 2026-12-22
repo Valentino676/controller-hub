@@ -150,6 +150,7 @@ pub fn fuse_vehicle_telemetry(samples: &[TelemetrySample], now_ms: u64) -> Fused
         && s.scope == EntityScope::SelfVehicle).copied().collect();
     let native_candidate = native_candidates.first().copied();
     let hud_candidate = hud_candidates.first().copied();
+    let has_self_candidate = !native_candidates.is_empty() || !hud_candidates.is_empty();
     let native = native_candidate.filter(|s| s.confidence >= MIN_CONTROL_CONFIDENCE);
     let hud = hud_candidate.filter(|s| s.confidence >= MIN_CONTROL_CONFIDENCE);
     let audio = valid.iter().find(|s| s.source == TelemetrySource::ProcessAudio).copied();
@@ -195,7 +196,9 @@ pub fn fuse_vehicle_telemetry(samples: &[TelemetrySample], now_ms: u64) -> Fused
     // Do not downgrade a present-but-low-confidence self source into the
     // generic unattributed bucket: expose its weak evidence, but keep controls
     // and haptics disabled until confidence is sufficient.
-    if let Some(sample) = native_candidate.or(hud_candidate) {
+    if has_self_candidate {
+        let sample = native_candidate.or(hud_candidate);
+        if let Some(sample) = sample {
         return FusedVehicleTelemetry {
             status: FusionStatus::Unattributed,
             observed_at_ms: sample.observed_at_ms,
@@ -210,9 +213,7 @@ pub fn fuse_vehicle_telemetry(samples: &[TelemetrySample], now_ms: u64) -> Fused
             engine_activity: sample.engine_activity,
             may_drive_self_haptics: false,
         };
-    }
-
-    if native_candidate.is_some() || hud_candidate.is_some() {
+        }
         return FusedVehicleTelemetry::empty(now_ms, FusionStatus::Unattributed);
     }
 
