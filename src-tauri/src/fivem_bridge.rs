@@ -205,6 +205,12 @@ fn handle_connection(stream: TcpStream, service: &ControllerService, state: &Bri
         respond(reader.get_mut(), "400 Bad Request", origin.as_deref());
         return;
     }
+    // Previous adapter messages remain available for legacy damage feedback,
+    // but only the explicit current adapter schema may carry driving controls.
+    if event.event == "vehicle.state" && event.source != "fivem" {
+        respond(reader.get_mut(), "403 Forbidden", origin.as_deref());
+        return;
+    }
 
     match event.event.as_str() {
         "vehicle.state" | "vehicle" => {
