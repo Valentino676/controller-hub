@@ -275,7 +275,81 @@ async fn start_fivem_telemetry(
     let runtime = runtime.inner();
     // Load the edition-separated GTA references before starting capture.
     let _reference_reports = load_gta_vehicle_reference(app.clone()).await?;
-    // Load and validate persisted profiles before opening the audio device. A
+    // Load and validate persisted role-separated profiles before opening audio capture.
+    // A corrupt store must not leave a capture session running invisibly.
+    let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
+    let file = dir.join("fivem_vehicle_profiles.json");
+    if file.exists() {
+        let raw = std::fs::read_to_string(file).map_err(|e| format!("Fahrzeug-Lernprofile konnten nicht gelesen werden: {e}"))?;
+        let store: games::vehicle_learning::VehicleLearningStores = serde_json::from_str(&raw)
+            .map_err(|e| format!("Fahrzeug-Lernprofile sind beschädigt: {e}"))?;
+        runtime.set_learning_store(store)?;
+    }
+    runtime.start(pid)?;
+    runtime.snapshot()
+}
+
+#[cfg(target_os = "windows")]
+#[tauri::command]
+fn stop_fivem_telemetry(
+    runtime: State<'_, games::telemetry_runtime::FiveMTelemetryRuntime>,
+) -> Result<(), String> { runtime.stop() }
+
+#[cfg(target_os = "windows")]
+#[tauri::command]
+fn get_fivem_telemetry_snapshot(
+    runtime: State<'_, games::telemetry_runtime::FiveMTelemetryRuntime>,
+) -> Result<games::telemetry_runtime::FiveMTelemetrySnapshot, String> { runtime.snapshot() }
+
+#[cfg(target_os = "windows")]
+fn replace_file_atomically(source: &std::path::Path, destination: &std::path::Path) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
+    const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn MoveFileExW(existing_file_name: *const u16, new_file_name: *const u16, flags: u32) -> i32;
+    }
+    let source_wide: Vec<u16> = source.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let destination_wide: Vec<u16> = destination.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let result = unsafe {
+        MoveFileExW(
+            source_wide.as_ptr(),
+            destination_wide.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    };
+    if result == 0 {
+        Err(format!("Fahrzeug-Lernprofile konnten nicht sicher ersetzt werden: {}", std::io::Error::last_os_error()))
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "windows")]
+#[tauri::command]
+async fn label_fivem_vehicle(
+    app: tauri::AppHandle,
+    runtime: State<'_, games::telemetry_runtime::FiveMTelemetryRuntime>,
+    label: String,
+) -> Result<usize, String> {
+    let runtime_for_learning = runtime.inner().clone();
+    let store = tauri::async_runtime::spawn_blocking(move || runtime_for_learning.label_current_vehicle(&label))
+        .await.map_err(|e| e.to_string())??;
+    let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || -> Result<usize, String> {
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let target = dir.join("fivem_vehicle_profiles.json");
+        let temp = dir.join("fivem_vehicle_profiles.json.tmp");
+        let raw = serde_json::to_vec_pretty(&store).map_err(|e| e.to_string())?;
+        std::fs::write(&temp, raw).map_err(|e| e.to_string())?;
+        replace_file_atomically(&temp, &target)?;
+        Ok(store.self_store.profiles.len() + store.ambient_store.profiles.len())
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn get_game_profiles(
     // corrupt profile file must never leave a capture session running invisibly.
     let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
     let file = dir.join("fivem_vehicle_profiles.json");
