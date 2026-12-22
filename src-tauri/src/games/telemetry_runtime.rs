@@ -5,7 +5,7 @@ use super::{
     audio_features::AudioFeatures,
     process_audio::ProcessAudioCapture,
     telemetry::{VehicleEstimate, VehicleStateEstimator},
-    vehicle_attribution::{attribute_vehicle, VehicleAttribution, VehicleAttributionEvidence},
+    vehicle_attribution::{attribute_vehicle, VehicleAttribution, VehicleAttributionEvidence, VehicleEntityRole},
     vehicle_learning::{VehicleLearningStore, VehicleMatch},
     vehicle_scene::{VehicleObservation, VehicleObservationSource, VehicleSceneRegistry, VehicleSceneSnapshot, VehicleTrackRole},
     telemetry_fusion::{fuse_vehicle_telemetry, EntityScope, FusedVehicleTelemetry, TelemetrySample, TelemetrySource},
@@ -124,8 +124,8 @@ impl FiveMTelemetryRuntime {
         }
 
         let estimate = session.estimator.latest_or_stale(timestamp);
-        // Process loopback is a single mixed scene observation. Do not invent
-        // separate tracks or assign this sample to the player based on loudness.
+        // A process-loopback stream is one mixed scene; never manufacture
+        // per-vehicle identities from one combined audio signal.
         if estimate.valid {
             session.scene.observe(VehicleObservation {
                 source_key: "fivem-process-audio-mix".into(),
@@ -166,14 +166,16 @@ impl FiveMTelemetryRuntime {
         } else { Vec::new() };
         let fused_telemetry = fuse_vehicle_telemetry(&samples, timestamp);
 
-        // Vehicle matching remains diagnostic only while attribution is not
-        // self-authorized. A matching sound never promotes itself into self.
-        let vehicle_match = session.latest_features.and_then(|features| {
+        // Matching is informational only until an explicit, fresh self source
+        // agrees with the fusion gate. It cannot grant an attribution by itself.
+        let candidate_match = session.latest_features.and_then(|features| {
             self.learning.lock().ok().map(|store| store.classify(features))
         });
-        let self_learning_authorized = attribution.may_update_self_profile
-            && attribution.role == super::vehicle_attribution::VehicleEntityRole::SelfVehicle
+        let self_learning_authorized = attribution.role == VehicleEntityRole::SelfVehicle
+            && attribution.confidence >= 0.80
+            && attribution.may_update_self_profile
             && fused_telemetry.may_drive_self_haptics;
+        let vehicle_match = if self_learning_authorized { candidate_match } else { None };
         let scene = session.scene.snapshot(timestamp);
 
         Ok(FiveMTelemetrySnapshot {
@@ -215,12 +217,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mixed_audio_scene_never_authorizes_self_learning_or_haptics() {
-        let runtime = FiveMTelemetryRuntime::default();
-        let snapshot = empty_snapshot(super::super::telemetry_fusion::FusionStatus::AudioFallbackOnly);
+    fn empty_state_never_authorizes_self_learning_or_haptics() {
+        let snapshot = empty_snapshot(super::super::telemetry_fusion::FusionStatus::Unattributed);
         assert!(!snapshot.self_learning_authorized);
         assert!(!snapshot.fused_telemetry.may_drive_self_haptics);
-        assert_eq!(snapshot.attribution.role, super::super::vehicle_attribution::VehicleEntityRole::Unattributed);
-        let _ = runtime;
+        assert_eq!(snapshot.attribution.role, VehicleEntityRole::Unattributed);
+        assert!(snapshot.scene.tracks.is_empty());
     }
 }
