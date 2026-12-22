@@ -19,7 +19,13 @@ Controller Hub's local process-audio telemetry can still run without a server
 resource. The local path reports mixed-scene engine/audio activity only; it does
 not authorize own-vehicle haptics, self-learning, or claim pedal/speed/RPM/gear
 values. The optional adapter is the only current source of explicit local-player
-vehicle context.
+vehicle context. When it is active, Controller Hub also compares fresh native
+engine-RPM changes with the captured audio spectrum over a bounded time window.
+Self-vehicle audio learning is enabled only when that relationship is strong,
+continuous and recent; otherwise the sample remains mixed-scene and learning
+fails closed. This is conservative correlation-based attribution, not guaranteed
+physical source separation. Ambient-vehicle audio learning remains disabled until
+independent ambient audio sources can be identified.
 
 ## Normalized events emitted by this optional adapter
 
