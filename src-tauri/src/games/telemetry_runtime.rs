@@ -4,7 +4,7 @@
 use super::{
     audio_features::AudioFeatures,
     audio_source_attribution::VehicleAudioAttributor,
-    process_audio::ProcessAudioCapture,
+    process_audio::{CapturedAudioFeatures, ProcessAudioCapture},
     telemetry::{VehicleEstimate, VehicleStateEstimator},
     vehicle_attribution::{attribute_vehicle, VehicleAttribution, VehicleAttributionEvidence, VehicleEntityRole},
     adaptive_haptics::{calculate_adaptive_triggers, AdaptiveTriggerOutput},
@@ -26,7 +26,7 @@ struct ActiveSession {
     native_samples: std::collections::VecDeque<TelemetrySample>,
     latest_vehicle_model_hash: Option<i32>,
     latest_engine_rev_ratio: Option<f32>,
-    latest_engine_rev_observed_at_ms: Option<u64>,
+    engine_rev_samples: std::collections::VecDeque<(u64, f32)>,
     audio_attributor: VehicleAudioAttributor,
     last_error: Option<String>,
 }
@@ -85,10 +85,11 @@ impl FiveMTelemetryRuntime {
         let mut slot = self.session.lock().map_err(|_| "FiveM-Telemetrie-Sperre beschädigt.".to_owned())?;
         if slot.as_ref().is_some_and(|session| session.process_id == process_id) { return Ok(()); }
         *slot = None;
-        let capture = ProcessAudioCapture::start(process_id)?;
+        let started_at = Instant::now();
+        let capture = ProcessAudioCapture::start(process_id, started_at)?;
         *slot = Some(ActiveSession {
             process_id,
-            started_at: Instant::now(),
+            started_at,
             capture,
             estimator: VehicleStateEstimator::default(),
             scene: VehicleSceneRegistry::default(),
@@ -96,7 +97,7 @@ impl FiveMTelemetryRuntime {
             native_samples: std::collections::VecDeque::with_capacity(16),
             latest_vehicle_model_hash: None,
             latest_engine_rev_ratio: None,
-            latest_engine_rev_observed_at_ms: None,
+            engine_rev_samples: std::collections::VecDeque::with_capacity(16),
             audio_attributor: VehicleAudioAttributor::default(),
             last_error: None,
         });
@@ -116,13 +117,23 @@ impl FiveMTelemetryRuntime {
         };
         let timestamp = now_ms(session.started_at);
         let mut capture_ended = false;
-        let mut received_new_features = false;
         loop {
             match session.capture.try_recv() {
-                Ok(Ok(features)) => {
-                    session.estimator.ingest(features, timestamp);
+                Ok(Ok(captured)) => {
+                    let features = captured.features;
+                    session.estimator.ingest(features, captured.observed_at_ms);
                     session.latest_features = Some(features);
-                    received_new_features = true;
+                    // Pair each unique audio block with the nearest native RPM
+                    // sample in a narrow time window. Never reuse one RPM tick.
+                    if let Some((native_at, ratio)) = session.engine_rev_samples.iter()
+                        .min_by_key(|(native_at, _)| native_at.abs_diff(captured.observed_at_ms))
+                        .copied()
+                        .filter(|(native_at, _)| native_at.abs_diff(captured.observed_at_ms) <= 150)
+                    {
+                        session.audio_attributor.observe(
+                            ratio, features, captured.observed_at_ms, native_at,
+                        );
+                    }
                 }
                 Ok(Err(error)) => {
                     session.last_error = Some(error);
@@ -145,18 +156,6 @@ impl FiveMTelemetryRuntime {
             output.attribution = VehicleAttribution::stale(timestamp, timestamp);
             output.last_error = ended.last_error;
             return Ok(output);
-        }
-
-        if received_new_features {
-            if let (Some(features), Some(engine_rev_ratio), Some(rev_observed_at_ms)) = (
-                session.latest_features,
-                session.latest_engine_rev_ratio,
-                session.latest_engine_rev_observed_at_ms,
-            ) {
-                if timestamp.saturating_sub(rev_observed_at_ms) <= 350 {
-                    session.audio_attributor.observe(engine_rev_ratio, features, timestamp);
-                }
-            }
         }
 
         let self_audio_source_isolated = session.audio_attributor.confirms_player_engine(timestamp);
@@ -312,7 +311,7 @@ impl FiveMTelemetryRuntime {
             session.native_samples.clear();
             session.latest_vehicle_model_hash = None;
             session.latest_engine_rev_ratio = None;
-            session.latest_engine_rev_observed_at_ms = None;
+            session.engine_rev_samples.clear();
             session.audio_attributor.reset();
             session.scene.remove_source("fivem-local-player-vehicle");
             // A passenger seat confirms only occupied-scene presence. Do not
@@ -346,7 +345,10 @@ impl FiveMTelemetryRuntime {
         session.native_samples.push_back(sample);
         session.latest_vehicle_model_hash = vehicle_model_hash;
         session.latest_engine_rev_ratio = engine_rev_ratio;
-        session.latest_engine_rev_observed_at_ms = engine_rev_ratio.map(|_| observed_at_ms);
+        if let Some(ratio) = engine_rev_ratio {
+            if session.engine_rev_samples.len() == 16 { session.engine_rev_samples.pop_front(); }
+            session.engine_rev_samples.push_back((observed_at_ms, ratio));
+        }
         session.scene.observe(VehicleObservation {
             source_key: "fivem-local-player-vehicle".into(),
             source: VehicleObservationSource::NativeGameTelemetry,
