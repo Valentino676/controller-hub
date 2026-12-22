@@ -131,6 +131,11 @@ impl FiveMTelemetryRuntime {
         if !session.estimator.latest_or_stale(now_ms).valid {
             return Err("Keine frische und gültige Motor-Telemetrie für die Fahrzeugkalibrierung vorhanden.".into());
         }
+        // The current FiveM process-loopback stream is a mixed scene. Until a
+        // supported local-vehicle context or corroborated HUD/source track is
+        // available, audio samples must not enter the player's vehicle profile.
+        return Err("Fahrzeuglernen pausiert: Das eigene Fahrzeug konnte noch nicht sicher zugeordnet werden. Gemischtes FiveM-Audio wird nicht dem eigenen Profil hinzugefügt.".into());
+        #[allow(unreachable_code)]
         let features = session.latest_features.ok_or("Noch keine Audio-Samples für eine Fahrzeugkalibrierung vorhanden.")?;
         let mut learning = self.learning.lock().map_err(|_| "Lernprofil-Sperre beschädigt.".to_owned())?;
         learning.label_sample(label, features).map_err(str::to_owned)?;
