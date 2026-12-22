@@ -177,6 +177,8 @@ export default function App() {
   const [fivemMessage, setFivemMessage] = useState("");
   const [telemetry, setTelemetry] = useState<FiveMTelemetrySnapshot | null>(null);
   const [telemetryMessage, setTelemetryMessage] = useState("");
+  const [localDriveAssist, setLocalDriveAssist] = useState(false);
+  const [localDriveAssistBusy, setLocalDriveAssistBusy] = useState(false);
   const [referenceEdition, setReferenceEdition] = useState<"legacy" | "enhanced">("legacy");
   const [vehiclesMetaFile, setVehiclesMetaFile] = useState<File | null>(null);
   const [handlingMetaFile, setHandlingMetaFile] = useState<File | null>(null);
@@ -654,6 +656,21 @@ export default function App() {
   };
 
   const connected = devices.length > 0 || Boolean(status?.controllerConnected);
+  const toggleLocalDriveAssist = async () => {
+    const next = !localDriveAssist;
+    setLocalDriveAssistBusy(true);
+    try {
+      await invoke("set_fivem_local_drive_assist", { enabled: next });
+      setLocalDriveAssist(next);
+      setTelemetryMessage(next
+        ? "Lokale Fahrassistenz aktiv. R2 steuert Gaswiderstand, L2 Bremswiderstand. Keine Server-Ressource erforderlich."
+        : "Lokale Fahrassistenz beendet; beide Trigger wurden zurückgesetzt.");
+    } catch (error) {
+      setTelemetryMessage("Lokale Fahrassistenz konnte nicht geändert werden: " + String(error));
+    } finally {
+      setLocalDriveAssistBusy(false);
+    }
+  };
   const title = nav.find((item) => item.id === active)?.label ?? "Übersicht";
   const device = devices[0];
 
@@ -706,6 +723,8 @@ export default function App() {
                 const accepted = window.confirm("Der FiveM-XInput-Modus ist noch aktiv. Vor dem Schließen wird versucht, ihn sauber zu stoppen. Fortfahren?");
                 if (!accepted) return;
                 try {
+                  await invoke("set_fivem_local_drive_assist", { enabled: false });
+                  setLocalDriveAssist(false);
                   await invoke("stop_fivem_xinput");
                   setFivemRunning(false);
                 } catch (error) {
@@ -1049,6 +1068,17 @@ export default function App() {
                 <span className={"tester-output-tag " + (telemetry?.running ? "channel-state" : "")}>{telemetry?.running ? "CAPTURE LIVE" : "WARTET"}</span>
               </div>
               <p className="tester-footnote">Lokale Prozess-Audioanalyse ohne Server-Script. Die Werte sind technische Schätzungen und noch keine echten RPM-, Gang- oder Geschwindigkeitsdaten.</p>
+              <div className="profile-editor fivem-reference-tools">
+                <div className="tester-card-heading">
+                  <div><div className="console-eyebrow">SERVERFREIER MODUS</div><h3>Lokale Fahrassistenz</h3></div>
+                  <span className={"tester-output-tag " + (localDriveAssist ? "channel-state" : "")}>{localDriveAssist ? "AKTIV" : "INAKTIV"}</span>
+                </div>
+                <p className="tester-footnote">Keine Server-Ressource und kein Admin-Zugriff nötig. Nach deiner ausdrücklichen Aktivierung werden die physischen DualSense-Achsen R2 (Gas) und L2 (Bremse) in progressive Trigger-Widerstände umgesetzt. Das erkennt weder Fahrersitz noch Fahrzeugzustand automatisch und ist deshalb eine manuelle Assistenz, keine native Spieltelemetrie.</p>
+                <button className="test-action" disabled={localDriveAssistBusy || !connected || !fivemRunning || !hapticEnabled} onClick={() => void toggleLocalDriveAssist()}>
+                  {localDriveAssistBusy ? "Wird umgeschaltet …" : localDriveAssist ? "Fahrassistenz stoppen" : "Ich fahre – Fahrassistenz aktivieren"}
+                </button>
+                {!hapticEnabled && <p className="tester-footnote">Aktiviere zuerst Haptic Intelligence. Die Fahrassistenz nutzt deren Hauptschalter und Intensität.</p>}
+              </div>
               <div className="latency-metric-grid">
                 <article className="latency-metric-card"><span>FAHRZEUG-ZUORDNUNG</span><strong>{telemetry?.attribution?.role ? telemetry.attribution.role.replace(/_/g, " ") : "—"}</strong><em>{telemetry?.attribution?.mayDriveSelfHaptics ? "Eigene Fahrzeugdaten freigegeben" : "Keine Freigabe für eigene Fahrzeug-Haptik"}</em></article>
                 <article className="latency-metric-card"><span>TELEMETRIE-FUSION</span><strong>{telemetry?.fusedTelemetry?.status ? telemetry.fusedTelemetry.status.replace(/_/g, " ") : "—"}</strong><em>{telemetry?.fusedTelemetry?.mayDriveSelfHaptics ? "Für eigene Fahrzeug-Haptik freigegeben" : "Nur Fallback / keine eigene Haptik"}</em></article>
