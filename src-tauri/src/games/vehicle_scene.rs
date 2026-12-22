@@ -209,7 +209,13 @@ mod tests {
     #[test]
     fn removes_self_track_immediately_on_vehicle_exit() {
         let mut scene = VehicleSceneRegistry::default();
-        scene.observe(observation("fivem-local-player-vehicle", VehicleTrackRole::SelfVehicle, 100), 100);
+        let mut self_observation = observation(
+            "fivem-local-player-vehicle",
+            VehicleTrackRole::SelfVehicle,
+            100,
+        );
+        self_observation.source = VehicleObservationSource::NativeGameTelemetry;
+        assert!(scene.observe(self_observation, 100));
         assert!(scene.remove_source("fivem-local-player-vehicle"));
         assert!(scene.snapshot(100).tracks.is_empty());
     }
