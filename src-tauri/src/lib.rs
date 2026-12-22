@@ -552,7 +552,8 @@ pub fn run() {
     // Shared local telemetry runtime: bridge events and UI snapshots must use
     // the same session state. Both handles share the same bounded mutex state.
     let telemetry_runtime = games::telemetry_runtime::FiveMTelemetryRuntime::default();
-    // Keep FiveM's normalized haptic event ingress isolated from controller input.
+    // Both bridge and Tauri state share the same bounded runtime interior.
+    // The bridge is independent of the HID input worker.
     fivem_bridge::start(controller_service.clone(), std::sync::Arc::new(telemetry_runtime.clone()));
 
     diagnostics::record("native", "controller_service_created");
