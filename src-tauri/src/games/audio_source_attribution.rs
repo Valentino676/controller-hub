@@ -24,6 +24,7 @@ struct CorrelationSample {
     engine_rev_ratio: f32,
     spectral_centroid_hz: f32,
     engine_confidence: f32,
+    features: AudioFeatures,
     observed_at_ms: u64,
     native_observed_at_ms: u64,
 }
@@ -64,12 +65,25 @@ impl VehicleAudioAttributor {
             engine_rev_ratio,
             spectral_centroid_hz: features.spectral_centroid_hz,
             engine_confidence: features.engine_like_confidence,
+            features,
             observed_at_ms,
             native_observed_at_ms,
         });
         while self.samples.len() > WINDOW_CAPACITY {
             self.samples.pop_front();
         }
+    }
+
+    /// Return the most recent audio block that was actually paired with a
+    /// unique native RPM sample, and only while the full correlation window
+    /// remains valid and fresh.
+    pub fn confirmed_features(&self, now_ms: u64) -> Option<AudioFeatures> {
+        if !self.confirms_player_engine(now_ms) {
+            return None;
+        }
+        self.samples.back()
+            .filter(|sample| now_ms.saturating_sub(sample.observed_at_ms) <= MAX_SAMPLE_AGE_MS)
+            .map(|sample| sample.features)
     }
 
     /// A positive result is a conservative association hint, not proof of
