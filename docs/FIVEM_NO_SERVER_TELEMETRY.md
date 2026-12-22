@@ -1,0 +1,56 @@
+# FiveM telemetry without a server resource
+
+## Goal
+
+A normal Controller Hub user must not need server-owner permissions, a server.cfg change, or a resource installed by a roleplay server. The desktop app must continue to work when the server does not cooperate.
+
+## Verified platform boundary
+
+FiveM exposes game natives such as player/vehicle state to client scripts. Those scripts are delivered and started as FiveM resources. The official resource documentation describes resources as server-managed collections, and the documented `localGame` command loads a local resource only into a single-player local game; it is not a supported way to inject a client resource into an arbitrary multiplayer server session.
+
+Therefore the existing `fivem-resource` adapter cannot be silently re-labelled as a local-only feature. On ordinary multiplayer servers it still requires the server to provide/start that resource. Do not promise otherwise.
+
+## Data-source contract
+
+All candidate sources must be explicit, timestamped, bounded, and independently scored:
+
+1. **Controller Hub's own input path** — may provide the player's physical trigger/axis values only if they are already observed by the app. It must not be used to claim that the player is in a vehicle. Reading must be passive and must never add work to or block the HID forwarding path.
+2. **FiveM process loopback audio** — scene-level evidence only. It may estimate engine-like activity, but cannot provide reliable RPM, speed, gear, throttle, brake, or identify which vehicle produced a sound.
+3. **HUD evidence (future, opt-in)** — possible corroboration for supported HUD layouts only. OCR must never be treated as proof of driver-seat identity by itself. Custom RP HUDs and occlusion make a universal fixed layout impossible.
+4. **Static GTA vehicle references** — priors for a candidate vehicle only; never live telemetry or proof of the user's current vehicle.
+5. **Official FiveM client resource telemetry** — authoritative when available, but remains an optional integration and must not be required for the no-server mode.
+
+## Safe no-server mode: staged implementation
+
+### Stage 1 — passive diagnostics
+
+Expose the actual source state in the app: process detected, audio capture state, controller input availability, source age/confidence, and the exact reason self-vehicle haptics are gated. No invented pedal or vehicle values.
+
+### Stage 2 — explicit local driving session
+
+Add an explicit user-controlled driving mode (toggle/hotkey) for servers where no supported native source exists. The user confirms they are driving. Map the already-observed controller trigger input to gas/brake only when the user's profile explicitly defines those bindings. Audio may modulate scene/engine feel but cannot create pedal values or vehicle identity. This is a clearly-labelled assisted mode, not automatic native telemetry.
+
+The mode must fail closed on game exit, controller disconnect, stale input/audio, haptic master-off, or loss of the user's explicit driving-session state. It must reset both triggers immediately. No background polling beyond the existing bounded workers.
+
+### Stage 3 — optional corroboration
+
+Add low-cost, opt-in HUD recognition only for explicitly supported layouts, with visible confidence and calibration. It can corroborate a manually armed drive session; it cannot silently unlock self-learning or claim universal compatibility. Do not capture/store raw screenshots by default.
+
+### Stage 4 — per-game adapter interface
+
+Keep the existing versioned adapter contract for games that expose a supported client API/plugin. Each adapter declares capabilities and provenance. The universal fusion layer must distinguish authoritative game telemetry from inferred/assisted signals. No process-memory scraping, DLL injection, hooks, anti-cheat bypass, or server-event abuse.
+
+## Acceptance criteria
+
+- Works on a normal FiveM multiplayer server without server-owner/admin changes.
+- No-server mode is labelled as assisted/inferred, never as native/authoritative telemetry.
+- No false claim of RPM, speed, gear, throttle, brake, or self-vehicle identity from mixed audio.
+- Adaptive triggers respond progressively to configured controller input only while the user has explicitly armed driving mode.
+- Both triggers reset on every exit/disconnect/stale-data/error path.
+- HID input forwarding latency and the existing automatic FiveM detection are unchanged.
+- CPU/RAM cost is measured; inference is event-driven and bounded.
+- The existing server-resource adapter remains optional and may provide higher-fidelity telemetry when present.
+
+## Important limitation
+
+There is no documented, supported desktop API in the reviewed FiveM client documentation that lets an unrelated external process query arbitrary live client natives from a multiplayer session. The no-server solution must therefore be an honest assisted/inference mode unless Cfx exposes a supported local telemetry interface. Do not work around this limitation with undocumented memory access or injection.
