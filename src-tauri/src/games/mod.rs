@@ -11,3 +11,4 @@ pub mod vehicle_reference;
 pub mod vehicle_meta_import;
 pub mod vehicle_attribution;
 pub mod vehicle_scene;
+pub mod telemetry_fusion;
