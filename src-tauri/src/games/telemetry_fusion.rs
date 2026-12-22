@@ -160,6 +160,10 @@ pub fn fuse_vehicle_telemetry(samples: &[TelemetrySample], now_ms: u64) -> Fused
     }
 
     if let Some(primary) = native.or(hud) {
+        // A self-scoped control sample may only authorize effects when the
+        // source itself is sufficiently confident and contains actual pedal
+        // telemetry. Never let a speed/RPM-only observation unlock triggers.
+        let has_control_signal = primary.throttle.is_some() || primary.brake.is_some();
         let corroborated = native.is_some() && hud.is_some();
         let confidence = if corroborated {
             (primary.confidence * 0.8 + hud.unwrap().confidence * 0.2).min(1.0)
@@ -176,7 +180,7 @@ pub fn fuse_vehicle_telemetry(samples: &[TelemetrySample], now_ms: u64) -> Fused
             brake: primary.brake,
             gear: primary.gear,
             engine_activity: primary.engine_activity.or(audio.and_then(|a| a.engine_activity)),
-            may_drive_self_haptics: confidence >= MIN_CONTROL_CONFIDENCE,
+            may_drive_self_haptics: confidence >= MIN_CONTROL_CONFIDENCE && has_control_signal,
         };
     }
 
@@ -215,6 +219,25 @@ mod tests {
         assert_eq!(result.status, FusionStatus::Authoritative);
         assert!(result.may_drive_self_haptics);
         assert_eq!(result.speed_kmh, Some(84.0));
+    }
+
+    #[test]
+    fn self_vehicle_without_pedal_data_cannot_unlock_adaptive_triggers() {
+        let mut sample = native();
+        sample.throttle = None;
+        sample.brake = None;
+        let result = fuse_vehicle_telemetry(&[sample], 1_100);
+        assert_eq!(result.status, FusionStatus::Authoritative);
+        assert!(result.speed_kmh.is_some());
+        assert!(!result.may_drive_self_haptics);
+    }
+
+    #[test]
+    fn low_confidence_native_sample_cannot_unlock_adaptive_triggers() {
+        let mut sample = native();
+        sample.confidence = 0.79;
+        let result = fuse_vehicle_telemetry(&[sample], 1_100);
+        assert!(!result.may_drive_self_haptics);
     }
 
     #[test]
