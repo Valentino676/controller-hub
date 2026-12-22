@@ -73,10 +73,32 @@ pub struct VehicleSceneRegistry {
 }
 
 impl VehicleSceneRegistry {
+    /// Enforce which entity roles each acquisition path is allowed to claim.
+    /// In particular, a mixed process loopback can never promote itself into
+    /// a self or ambient vehicle, and separated audio cannot claim the player.
+    fn source_role_is_valid(source: VehicleObservationSource, role: VehicleTrackRole) -> bool {
+        match source {
+            VehicleObservationSource::NativeGameTelemetry => matches!(
+                role,
+                VehicleTrackRole::SelfVehicle | VehicleTrackRole::AmbientVehicle | VehicleTrackRole::Unattributed
+            ),
+            VehicleObservationSource::HudOcr => matches!(
+                role,
+                VehicleTrackRole::SelfVehicle | VehicleTrackRole::Unattributed
+            ),
+            VehicleObservationSource::SeparatedAudio => matches!(
+                role,
+                VehicleTrackRole::AmbientVehicle | VehicleTrackRole::Unattributed
+            ),
+            VehicleObservationSource::MixedProcessAudio => role == VehicleTrackRole::MixedScene,
+        }
+    }
+
     /// Insert or refresh one source-identified observation. Invalid or stale
     /// observations are rejected; the registry never fabricates source keys.
     pub fn observe(&mut self, observation: VehicleObservation, now_ms: u64) -> bool {
-        if observation.source_key.is_empty()
+        if !Self::source_role_is_valid(observation.source, observation.role)
+            || observation.source_key.is_empty()
             || observation.source_key.len() > MAX_SOURCE_KEY_BYTES
             || observation.source_key.chars().any(char::is_control)
             || !observation.confidence.is_finite()
@@ -243,6 +265,35 @@ mod tests {
         }
         assert!(!scene.observe(observation("overflow", VehicleTrackRole::AmbientVehicle, 100), 100));
         assert_eq!(scene.snapshot(100).tracks.len(), MAX_VEHICLE_TRACKS);
+    }
+
+    #[test]
+    fn mixed_process_audio_cannot_claim_any_vehicle_identity() {
+        let mut scene = VehicleSceneRegistry::default();
+        for role in [VehicleTrackRole::SelfVehicle, VehicleTrackRole::AmbientVehicle, VehicleTrackRole::Unattributed] {
+            let mut sample = observation("process-mix", role, 100);
+            sample.source = VehicleObservationSource::MixedProcessAudio;
+            assert!(!scene.observe(sample, 100));
+        }
+        assert!(scene.snapshot(100).tracks.is_empty());
+    }
+
+    #[test]
+    fn separated_audio_cannot_claim_the_players_vehicle() {
+        let mut scene = VehicleSceneRegistry::default();
+        let mut sample = observation("audio-source", VehicleTrackRole::SelfVehicle, 100);
+        sample.source = VehicleObservationSource::SeparatedAudio;
+        assert!(!scene.observe(sample, 100));
+        assert!(scene.confirmed_self_track(100).is_none());
+    }
+
+    #[test]
+    fn hud_ocr_cannot_claim_an_ambient_vehicle_without_entity_identity() {
+        let mut scene = VehicleSceneRegistry::default();
+        let mut sample = observation("hud-source", VehicleTrackRole::AmbientVehicle, 100);
+        sample.source = VehicleObservationSource::HudOcr;
+        assert!(!scene.observe(sample, 100));
+        assert!(scene.snapshot(100).tracks.is_empty());
     }
 
     #[test]
