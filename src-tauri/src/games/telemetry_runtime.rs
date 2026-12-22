@@ -21,6 +21,7 @@ struct ActiveSession {
     estimator: VehicleStateEstimator,
     scene: VehicleSceneRegistry,
     latest_features: Option<AudioFeatures>,
+    native_samples: std::collections::VecDeque<TelemetrySample>,
     last_error: Option<String>,
 }
 
@@ -76,6 +77,7 @@ impl FiveMTelemetryRuntime {
             estimator: VehicleStateEstimator::default(),
             scene: VehicleSceneRegistry::default(),
             latest_features: None,
+            native_samples: std::collections::VecDeque::with_capacity(16),
             last_error: None,
         });
         Ok(())
@@ -150,8 +152,9 @@ impl FiveMTelemetryRuntime {
             VehicleAttribution::stale(timestamp, timestamp.saturating_sub(estimate.sample_age_ms))
         };
 
-        let samples = if estimate.valid {
-            vec![TelemetrySample {
+        let mut samples: Vec<TelemetrySample> = session.native_samples.iter().copied().collect();
+        if estimate.valid {
+            samples.push(TelemetrySample {
                 source: TelemetrySource::ProcessAudio,
                 scope: EntityScope::Scene,
                 observed_at_ms: timestamp.saturating_sub(estimate.sample_age_ms),
@@ -162,8 +165,8 @@ impl FiveMTelemetryRuntime {
                 brake: None,
                 gear: None,
                 engine_activity: Some(estimate.engine_activity),
-            }]
-        } else { Vec::new() };
+            });
+        }
         let fused_telemetry = fuse_vehicle_telemetry(&samples, timestamp);
 
         // Matching is informational only until an explicit, fresh self source
@@ -189,6 +192,53 @@ impl FiveMTelemetryRuntime {
             self_learning_authorized,
             last_error: session.last_error.clone(),
         })
+    }
+
+
+    /// Accept one already schema-validated event from the loopback bridge.
+    /// The bridge never writes to the HID input path; samples are consumed by
+    /// snapshot fusion on the telemetry/UI worker.
+    pub fn ingest_bridge_vehicle_state(
+        &self,
+        source: String,
+        throttle: f32,
+        brake: f32,
+        speed_kmh: Option<f32>,
+        rpm: Option<f32>,
+        gear: Option<i8>,
+    ) {
+        let Ok(mut slot) = self.session.lock() else { return; };
+        let Some(session) = slot.as_mut() else { return; };
+        if source != "fivem" || !throttle.is_finite() || !brake.is_finite()
+            || !(0.0..=1.0).contains(&throttle) || !(0.0..=1.0).contains(&brake)
+            || speed_kmh.is_some_and(|v| !v.is_finite() || !(0.0..=600.0).contains(&v))
+            || rpm.is_some_and(|v| !v.is_finite() || !(0.0..=30_000.0).contains(&v))
+            || gear.is_some_and(|v| !(-1..=16).contains(&v)) {
+            return;
+        }
+        let observed_at_ms = now_ms(session.started_at);
+        let sample = TelemetrySample {
+            source: TelemetrySource::NativeGame,
+            scope: EntityScope::SelfVehicle,
+            observed_at_ms,
+            confidence: 0.99,
+            speed_kmh,
+            rpm,
+            throttle: Some(throttle),
+            brake: Some(brake),
+            gear,
+            engine_activity: None,
+        };
+        if session.native_samples.len() == 16 { session.native_samples.pop_front(); }
+        session.native_samples.push_back(sample);
+        session.scene.observe(VehicleObservation {
+            source_key: "fivem-local-player-vehicle".into(),
+            source: VehicleObservationSource::NativeGameTelemetry,
+            role: VehicleTrackRole::SelfVehicle,
+            confidence: 0.99,
+            observed_at_ms,
+            model_key: None,
+        }, observed_at_ms);
     }
 
     pub fn label_current_vehicle(&self, _label: &str) -> Result<VehicleLearningStore, String> {
