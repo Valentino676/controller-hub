@@ -297,9 +297,14 @@ async fn start_fivem_telemetry(
 
 #[cfg(target_os = "windows")]
 #[tauri::command]
-fn stop_fivem_telemetry(
+async fn stop_fivem_telemetry(
     runtime: State<'_, games::telemetry_runtime::FiveMTelemetryRuntime>,
-) -> Result<(), String> { runtime.stop() }
+) -> Result<(), String> {
+    let runtime = runtime.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || runtime.stop())
+        .await
+        .map_err(|error| format!("FiveM-Telemetrie konnte nicht sicher beendet werden: {error}"))?
+}
 
 #[cfg(target_os = "windows")]
 #[tauri::command]
