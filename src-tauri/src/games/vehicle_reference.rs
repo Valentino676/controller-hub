@@ -98,6 +98,42 @@ impl VehicleReferenceDatabase {
     }
 }
 
+
+/// Resolve one model against a database edition without ever falling back to
+/// another edition. Legacy and Enhanced datasets are stored independently.
+pub fn lookup_reference(model_name: &str, edition: GameEdition) -> Option<VehicleReference> {
+    let normalized = model_name.trim();
+    if normalized.is_empty() || normalized.len() > 96 { return None; }
+    REFERENCE_REGISTRY.with(|registry| {
+        registry.borrow().iter()
+            .find(|db| db.edition == edition)
+            .and_then(|db| db.vehicles.iter().find(|vehicle|
+                vehicle.model_name.eq_ignore_ascii_case(normalized)))
+            .cloned()
+    })
+}
+
+thread_local! {
+    static REFERENCE_REGISTRY: std::cell::RefCell<Vec<VehicleReferenceDatabase>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Atomically replace the in-memory local reference registry only after every
+/// supplied edition dataset passes validation.
+pub fn set_reference_databases(databases: Vec<VehicleReferenceDatabase>) -> Result<(), String> {
+    if databases.len() > 2 {
+        return Err("At most one dataset per GTA edition may be loaded.".into());
+    }
+    for (index, db) in databases.iter().enumerate() {
+        db.validate()?;
+        if databases[..index].iter().any(|other| other.edition == db.edition) {
+            return Err("Duplicate GTA edition dataset.".into());
+        }
+    }
+    REFERENCE_REGISTRY.with(|registry| *registry.borrow_mut() = databases);
+    Ok(())
+}
+
 fn validate_handling(model: &str, h: &HandlingReference) -> Result<(), String> {
     let checks: [(&str, Option<f32>, f32, f32); 14] = [
         ("mass", h.mass, 1.0, 100_000.0),
