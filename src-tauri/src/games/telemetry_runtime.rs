@@ -223,7 +223,7 @@ impl FiveMTelemetryRuntime {
         // Matching is informational only until an explicit, fresh self source
         // agrees with the fusion gate. It cannot grant an attribution by itself.
         let candidate_match = if estimate.valid && self_audio_source_correlated {
-            session.latest_features.and_then(|features| {
+            session.audio_attributor.confirmed_features(timestamp).and_then(|features| {
                 self.learning.lock().ok().map(|stores| stores.classify(LearningRole::SelfVehicle, features))
             })
         } else { None };
@@ -374,10 +374,9 @@ impl FiveMTelemetryRuntime {
             if !self_vehicle_fresh {
                 return Err("Fahrzeuglernen pausiert: Es liegt keine frische, bestätigte lokale Fahrzeugquelle vor.".into());
             }
-            if !session.audio_attributor.confirms_player_engine(timestamp) {
-                return Err("Fahrzeuglernen pausiert: Der Motorsound korreliert noch nicht zuverlässig genug mit der lokalen Motor-Drehzahl. Bitte erst bei wechselnder Drehzahl eine längere Messung abwarten. Kein Trainingssample wurde gespeichert.".into());
-            }
-            session.latest_features.ok_or("Für das Fahrzeuglernen liegt noch kein gültiges Audio-Feature-Sample vor.")?
+            session.audio_attributor.confirmed_features(timestamp).ok_or(
+                "Fahrzeuglernen pausiert: Der Motorsound korreliert noch nicht zuverlässig genug mit der lokalen Motor-Drehzahl. Bitte erst bei wechselnder Drehzahl eine längere Messung abwarten. Kein Trainingssample wurde gespeichert."
+            )?
         };
 
         let mut stores = self.learning.lock().map_err(|_| "Lernprofil-Sperre beschädigt.".to_owned())?;
