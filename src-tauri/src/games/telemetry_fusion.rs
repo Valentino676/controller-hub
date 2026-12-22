@@ -197,7 +197,7 @@ pub fn fuse_vehicle_telemetry(samples: &[TelemetrySample], now_ms: u64) -> Fused
     // generic audio fallback: weak self data remains unattributed.
     if has_self_candidate {
         if let Some(sample) = native_candidate.or(hud_candidate) {
-        return FusedVehicleTelemetry {
+            return FusedVehicleTelemetry {
             status: FusionStatus::Unattributed,
             observed_at_ms: sample.observed_at_ms,
             sample_age_ms: now_ms.saturating_sub(sample.observed_at_ms),
@@ -210,7 +210,7 @@ pub fn fuse_vehicle_telemetry(samples: &[TelemetrySample], now_ms: u64) -> Fused
             gear: sample.gear,
             engine_activity: sample.engine_activity,
             may_drive_self_haptics: false,
-        };
+            };
         }
         return FusedVehicleTelemetry::empty(now_ms, FusionStatus::Unattributed);
     }
