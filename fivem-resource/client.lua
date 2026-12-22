@@ -4,11 +4,15 @@ local wasDriving = false
 local lastDamageAt = 0
 local damageCooldownMs = 100
 
-local function sendVehicleState(throttle, brake)
+local function sendVehicleState(throttle, brake, speedKmh, gear, vehicleModel)
     SendNUIMessage({
         type = 'controller-hub:vehicle',
+        source = 'fivem',
         throttle = throttle,
-        brake = brake
+        brake = brake,
+        speedKmh = speedKmh,
+        gear = gear,
+        vehicleModel = vehicleModel
     })
 end
 
@@ -28,7 +32,15 @@ CreateThread(function()
             if now - lastSentAt >= heartbeatIntervalMs then
                 local throttle = math.max(0.0, math.min(1.0, GetControlNormal(0, 71)))
                 local brake = math.max(0.0, math.min(1.0, GetControlNormal(0, 72)))
-                sendVehicleState(throttle, brake)
+                local speedKmh = GetEntitySpeed(vehicle) * 3.6
+                local gear = GetVehicleCurrentGear(vehicle)
+                -- Archetype name is a GTA model identifier where supported;
+                -- never substitute a localized display label for modelName.
+                local vehicleModel = nil
+                if type(GetEntityArchetypeName) == 'function' then
+                    vehicleModel = GetEntityArchetypeName(vehicle)
+                end
+                sendVehicleState(throttle, brake, speedKmh, gear, vehicleModel)
                 lastSentAt = now
             end
         elseif wasDriving then
