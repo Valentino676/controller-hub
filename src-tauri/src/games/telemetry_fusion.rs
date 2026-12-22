@@ -206,6 +206,10 @@ pub fn fuse_vehicle_telemetry(samples: &[TelemetrySample], now_ms: u64) -> Fused
         };
     }
 
+    if native_candidate.is_some() || hud_candidate.is_some() {
+        return FusedVehicleTelemetry::empty(now_ms, FusionStatus::Unattributed);
+    }
+
     if let Some(sample) = audio {
         return FusedVehicleTelemetry {
             status: FusionStatus::AudioFallbackOnly,
