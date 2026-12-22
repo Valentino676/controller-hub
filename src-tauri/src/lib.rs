@@ -298,12 +298,27 @@ async fn start_fivem_telemetry(
 #[cfg(target_os = "windows")]
 #[tauri::command]
 async fn stop_fivem_telemetry(
+    service: State<'_, controller::ControllerService>,
     runtime: State<'_, games::telemetry_runtime::FiveMTelemetryRuntime>,
 ) -> Result<(), String> {
+    let service = service.inner().clone();
     let runtime = runtime.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || runtime.stop())
-        .await
-        .map_err(|error| format!("FiveM-Telemetrie konnte nicht sicher beendet werden: {error}"))?
+    tauri::async_runtime::spawn_blocking(move || {
+        // Stop sending adaptive trigger values before dropping the telemetry
+        // session. Even if the output queue is unavailable, still stop the
+        // session and report both failures; the bridge watchdog remains a
+        // second independent reset path.
+        let reset_result = service.set_vehicle_trigger_input(0.0, 0.0);
+        let stop_result = runtime.stop();
+        match (reset_result, stop_result) {
+            (Ok(()), Ok(())) => Ok(()),
+            (Err(reset), Ok(())) => Err(format!("FiveM-Telemetrie gestoppt, aber Trigger-Reset fehlgeschlagen: {reset}")),
+            (Ok(()), Err(stop)) => Err(format!("Trigger zurückgesetzt, aber FiveM-Telemetrie konnte nicht beendet werden: {stop}")),
+            (Err(reset), Err(stop)) => Err(format!("Trigger-Reset fehlgeschlagen: {reset}; Telemetrie-Stopp fehlgeschlagen: {stop}")),
+        }
+    })
+    .await
+    .map_err(|error| format!("FiveM-Telemetrie konnte nicht sicher beendet werden: {error}"))?
 }
 
 #[cfg(target_os = "windows")]

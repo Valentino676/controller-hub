@@ -270,7 +270,15 @@ impl OutputRuntime {
     #[cfg(target_os = "windows")]
     fn initialize_default_leds(&mut self) -> Result<(), String> {
         self.write_feedback(super::output::lightbar_setup_reset())?;
-        self.write_feedback(super::output::startup_leds())
+        self.write_feedback(super::output::startup_leds())?;
+        // A reconnect may follow an interrupted disconnect where the previous
+        // trigger-reset report could not be delivered. Start from a neutral state.
+        self.write_feedback(super::output::trigger_reset())?;
+        // The trigger cache describes the physical controller, not the last
+        // requested game value. Reconnection has just forced both triggers Off,
+        // so invalidate the cache and require the next live sample to re-apply it.
+        self.vehicle_triggers = None;
+        Ok(())
     }
 
     #[cfg(target_os = "windows")]
@@ -312,7 +320,7 @@ impl OutputRuntime {
                 self.vehicle_triggers = None;
                 crate::diagnostics::record("hid_output", "separate_output_handle_opened");
                 if let Err(error) = self.initialize_default_leds() {
-                    crate::diagnostics::record("hid_output", &format!("led_init_failed: {error}"));
+                    crate::diagnostics::record("hid_output", &format!("output_init_failed: {error}"));
                     self.close_handle();
                     self.schedule_open_retry();
                 }
@@ -390,8 +398,11 @@ impl OutputRuntime {
             // discards its last trigger effect.
             let mut stop = super::output::UsbFeedback::default();
             stop.update_rumble = true;
-            stop.update_right_trigger = true;
-            stop.update_left_trigger = true;
+            let trigger_reset = super::output::trigger_reset();
+            stop.right_trigger = trigger_reset.right_trigger;
+            stop.left_trigger = trigger_reset.left_trigger;
+            stop.update_right_trigger = trigger_reset.update_right_trigger;
+            stop.update_left_trigger = trigger_reset.update_left_trigger;
             if let Err(error) = self.write_feedback(stop) {
                 crate::diagnostics::record("hid_output", &format!("disconnect_output_reset_failed: {error}"));
             }
