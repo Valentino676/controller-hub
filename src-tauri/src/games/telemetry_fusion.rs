@@ -144,10 +144,12 @@ pub fn fuse_vehicle_telemetry(samples: &[TelemetrySample], now_ms: u64) -> Fused
         TelemetrySource::HudOcr => 1,
         TelemetrySource::ProcessAudio => 2,
     });
-    let native = valid.iter().find(|s| s.source == TelemetrySource::NativeGame
-        && s.scope == EntityScope::SelfVehicle && s.confidence >= MIN_CONTROL_CONFIDENCE).copied();
-    let hud = valid.iter().find(|s| s.source == TelemetrySource::HudOcr
-        && s.scope == EntityScope::SelfVehicle && s.confidence >= MIN_CONTROL_CONFIDENCE).copied();
+    let native_candidate = valid.iter().find(|s| s.source == TelemetrySource::NativeGame
+        && s.scope == EntityScope::SelfVehicle).copied();
+    let hud_candidate = valid.iter().find(|s| s.source == TelemetrySource::HudOcr
+        && s.scope == EntityScope::SelfVehicle).copied();
+    let native = native_candidate.filter(|s| s.confidence >= MIN_CONTROL_CONFIDENCE);
+    let hud = hud_candidate.filter(|s| s.confidence >= MIN_CONTROL_CONFIDENCE);
     let audio = valid.iter().find(|s| s.source == TelemetrySource::ProcessAudio).copied();
 
     if let (Some(n), Some(h)) = (native, hud) {
@@ -181,6 +183,26 @@ pub fn fuse_vehicle_telemetry(samples: &[TelemetrySample], now_ms: u64) -> Fused
             gear: primary.gear,
             engine_activity: primary.engine_activity.or(audio.and_then(|a| a.engine_activity)),
             may_drive_self_haptics: confidence >= MIN_CONTROL_CONFIDENCE && has_control_signal,
+        };
+    }
+
+    // Do not downgrade a present-but-low-confidence self source into the
+    // generic unattributed bucket: expose its weak evidence, but keep controls
+    // and haptics disabled until confidence is sufficient.
+    if let Some(sample) = native_candidate.or(hud_candidate) {
+        return FusedVehicleTelemetry {
+            status: FusionStatus::Unattributed,
+            observed_at_ms: sample.observed_at_ms,
+            sample_age_ms: now_ms.saturating_sub(sample.observed_at_ms),
+            confidence: sample.confidence,
+            scope: EntityScope::Unknown,
+            speed_kmh: sample.speed_kmh,
+            rpm: sample.rpm,
+            throttle: sample.throttle,
+            brake: sample.brake,
+            gear: sample.gear,
+            engine_activity: sample.engine_activity,
+            may_drive_self_haptics: false,
         };
     }
 
