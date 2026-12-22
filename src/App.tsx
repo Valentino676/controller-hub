@@ -450,9 +450,21 @@ export default function App() {
               autoStartBusyRef.current = true;
               try {
                 await invoke("stop_fivem_xinput");
-                await invoke("stop_fivem_telemetry").catch(() => undefined);
+                let telemetryStopWarning = "";
+                try {
+                  await invoke("stop_fivem_telemetry");
+                } catch (telemetryStopError) {
+                  telemetryStopWarning = String(telemetryStopError);
+                }
                 autoManagedSessionRef.current = false;
-                if (mounted) { setFivemRunning(false); setTelemetry(null); setFivemMessage("FiveM wurde beendet. XInput und lokale Telemetrie wurden gestoppt."); }
+                if (mounted) {
+                  setFivemRunning(false);
+                  setTelemetry(null);
+                  setFivemMessage("FiveM wurde beendet. XInput und lokale Telemetrie wurden gestoppt.");
+                  if (telemetryStopWarning) {
+                    setTelemetryMessage("Warnung beim Trigger-Reset: " + telemetryStopWarning);
+                  }
+                }
               } catch (error) {
                 if (mounted) setFivemMessage("Automatisches Stoppen fehlgeschlagen: " + String(error));
               } finally { autoStartBusyRef.current = false; }
