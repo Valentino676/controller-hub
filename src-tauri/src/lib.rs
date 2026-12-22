@@ -177,6 +177,73 @@ fn get_fivem_xinput_status(output: State<'_, VirtualOutputState>) -> bool {
     output.is_running()
 }
 
+
+#[cfg(target_os = "windows")]
+#[tauri::command]
+async fn import_gta_vehicle_reference(
+    app: tauri::AppHandle,
+    edition: String,
+    vehicles_xml: String,
+    handling_xml: String,
+) -> Result<games::vehicle_reference::ImportReport, String> {
+    let edition = match edition.as_str() {
+        "legacy" => games::vehicle_reference::GameEdition::Legacy,
+        "enhanced" => games::vehicle_reference::GameEdition::Enhanced,
+        _ => return Err("GTA-Edition muss legacy oder enhanced sein.".into()),
+    };
+    let database = tauri::async_runtime::spawn_blocking(move || {
+        let mut imported = games::vehicle_meta_import::import_vehicle_meta(
+            &vehicles_xml, &handling_xml, "vehicles.meta", "handling.meta"
+        )?;
+        imported.edition = edition;
+        let report = imported.validate()?;
+        Ok::<_, String>((imported, report))
+    }).await.map_err(|e| e.to_string())??;
+    let (database, report) = database;
+    let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || -> Result<games::vehicle_reference::ImportReport, String> {
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let file_name = match edition {
+            games::vehicle_reference::GameEdition::Legacy => "gta_legacy_vehicle_reference.json",
+            games::vehicle_reference::GameEdition::Enhanced => "gta_enhanced_vehicle_reference.json",
+        };
+        let target = dir.join(file_name);
+        let temp = dir.join(format!("{file_name}.tmp"));
+        let raw = serde_json::to_vec_pretty(&database).map_err(|e| e.to_string())?;
+        std::fs::write(&temp, raw).map_err(|e| e.to_string())?;
+        replace_file_atomically(&temp, &target)?;
+        Ok(report)
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[cfg(target_os = "windows")]
+#[tauri::command]
+async fn load_gta_vehicle_reference(
+    app: tauri::AppHandle,
+) -> Result<Vec<games::vehicle_reference::ImportReport>, String> {
+    let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || -> Result<Vec<games::vehicle_reference::ImportReport>, String> {
+        let mut databases = Vec::new();
+        for (edition, file_name) in [
+            (games::vehicle_reference::GameEdition::Legacy, "gta_legacy_vehicle_reference.json"),
+            (games::vehicle_reference::GameEdition::Enhanced, "gta_enhanced_vehicle_reference.json"),
+        ] {
+            let path = dir.join(file_name);
+            if !path.exists() { continue; }
+            let raw = std::fs::read_to_string(path).map_err(|e| format!("Fahrzeugreferenz konnte nicht gelesen werden: {e}"))?;
+            let database: games::vehicle_reference::VehicleReferenceDatabase =
+                serde_json::from_str(&raw).map_err(|e| format!("Fahrzeugreferenz ist beschädigt: {e}"))?;
+            if database.edition != edition {
+                return Err("Gespeicherte Fahrzeugreferenz enthält eine falsche GTA-Edition.".into());
+            }
+            databases.push(database);
+        }
+        let reports = databases.iter().map(|db| db.validate()).collect::<Result<Vec<_>, _>>()?;
+        games::vehicle_reference::set_reference_databases(databases)?;
+        Ok(reports)
+    }).await.map_err(|e| e.to_string())?
+}
+
 #[cfg(target_os = "windows")]
 #[tauri::command]
 async fn start_fivem_telemetry(
@@ -451,6 +518,12 @@ pub fn run() {
         start_fivem_telemetry,
         stop_fivem_telemetry,
         get_fivem_telemetry_snapshot,
+        import_gta_vehicle_reference,
+        load_gta_vehicle_reference,
+        get_fivem_telemetry_snapshot,
+        import_gta_vehicle_reference,
+        load_gta_vehicle_reference,
+        label_fivem_vehicle,
         label_fivem_vehicle,
         save_game_profile
     ]);
