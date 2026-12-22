@@ -212,6 +212,25 @@ async fn import_gta_vehicle_reference(
         let raw = serde_json::to_vec_pretty(&database).map_err(|e| e.to_string())?;
         std::fs::write(&temp, raw).map_err(|e| e.to_string())?;
         replace_file_atomically(&temp, &target)?;
+        let file_name = match edition {
+            games::vehicle_reference::GameEdition::Legacy => "gta_legacy_vehicle_reference.json",
+            games::vehicle_reference::GameEdition::Enhanced => "gta_enhanced_vehicle_reference.json",
+        };
+        let stored = std::fs::read_to_string(dir.join(file_name)).map_err(|e| e.to_string())?;
+        let stored_db: games::vehicle_reference::VehicleReferenceDatabase = serde_json::from_str(&stored).map_err(|e| e.to_string())?;
+        let mut databases = Vec::new();
+        for (edition, name) in [
+            (games::vehicle_reference::GameEdition::Legacy, "gta_legacy_vehicle_reference.json"),
+            (games::vehicle_reference::GameEdition::Enhanced, "gta_enhanced_vehicle_reference.json"),
+        ] {
+            let path = dir.join(name);
+            if !path.exists() { continue; }
+            let raw = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+            let db: games::vehicle_reference::VehicleReferenceDatabase = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+            if db.edition != edition { return Err("Gespeicherte GTA-Edition stimmt nicht mit dem Dateinamen überein.".into()); }
+            databases.push(db);
+        }
+        games::vehicle_reference::set_reference_databases(databases)?;
         Ok(report)
     }).await.map_err(|e| e.to_string())?
 }
