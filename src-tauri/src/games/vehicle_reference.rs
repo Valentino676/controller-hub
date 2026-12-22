@@ -5,6 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+use std::sync::{OnceLock, RwLock};
 
 pub const REFERENCE_SCHEMA_VERSION: u32 = 1;
 
@@ -104,19 +105,14 @@ impl VehicleReferenceDatabase {
 pub fn lookup_reference(model_name: &str, edition: GameEdition) -> Option<VehicleReference> {
     let normalized = model_name.trim();
     if normalized.is_empty() || normalized.len() > 96 { return None; }
-    REFERENCE_REGISTRY.with(|registry| {
-        registry.borrow().iter()
-            .find(|db| db.edition == edition)
-            .and_then(|db| db.vehicles.iter().find(|vehicle|
-                vehicle.model_name.eq_ignore_ascii_case(normalized)))
-            .cloned()
-    })
+    REFERENCE_REGISTRY.get()?.read().ok()?.iter()
+        .find(|db| db.edition == edition)
+        .and_then(|db| db.vehicles.iter().find(|vehicle|
+            vehicle.model_name.eq_ignore_ascii_case(normalized)))
+        .cloned()
 }
 
-thread_local! {
-    static REFERENCE_REGISTRY: std::cell::RefCell<Vec<VehicleReferenceDatabase>> =
-        const { std::cell::RefCell::new(Vec::new()) };
-}
+static REFERENCE_REGISTRY: OnceLock<RwLock<Vec<VehicleReferenceDatabase>>> = OnceLock::new();
 
 /// Atomically replace the in-memory local reference registry only after every
 /// supplied edition dataset passes validation.
@@ -130,7 +126,8 @@ pub fn set_reference_databases(databases: Vec<VehicleReferenceDatabase>) -> Resu
             return Err("Duplicate GTA edition dataset.".into());
         }
     }
-    REFERENCE_REGISTRY.with(|registry| *registry.borrow_mut() = databases);
+    let registry = REFERENCE_REGISTRY.get_or_init(|| RwLock::new(Vec::new()));
+    *registry.write().map_err(|_| "GTA-Fahrzeugreferenz-Sperre beschädigt.".to_owned())? = databases;
     Ok(())
 }
 
