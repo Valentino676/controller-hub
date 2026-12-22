@@ -290,6 +290,18 @@ impl FiveMTelemetryRuntime {
         Ok(store.clone())
     }
 
+
+    pub fn label_ambient_vehicle(&self, label: &str) -> Result<VehicleLearningStores, String> {
+        let slot = self.session.lock().map_err(|_| "FiveM-Telemetrie-Sperre beschädigt.".to_owned())?;
+        let session = slot.as_ref().ok_or("Keine aktive FiveM-Telemetrie.")?;
+        let timestamp = now_ms(session.started_at);
+        let features = session.latest_features.ok_or("Für das Fahrzeuglernen liegt noch kein gültiges Audio-Feature-Sample vor.")?;
+        // The current single process-loopback stream is a mixed scene. Without
+        // source separation, ambient labels would falsely claim one passing car.
+        let _ = (label, timestamp);
+        Err("Ambient-Lernen pausiert: Der aktuelle FiveM-Audio-Mix trennt vorbeifahrende Fahrzeuge nicht zuverlässig. Kein Sample wurde einem Ambient-Profil zugeordnet.".into())
+    }
+
     pub fn set_learning_store(&self, store: VehicleLearningStores) -> Result<(), String> {
         let mut learning = self.learning.lock().map_err(|_| "Lernprofil-Sperre beschädigt.".to_owned())?;
         *learning = store;
