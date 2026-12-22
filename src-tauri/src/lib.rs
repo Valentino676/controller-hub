@@ -453,10 +453,10 @@ pub fn run() {
         .expect("HID-Controller-Dienst konnte nicht initialisiert werden");
 
     // Shared local telemetry runtime: bridge events and UI snapshots must use
-    // the same session state. The bridge thread never blocks the HID worker.
-    let telemetry_runtime = std::sync::Arc::new(games::telemetry_runtime::FiveMTelemetryRuntime::default());
+    // the same session state. Both handles share the same bounded mutex state.
+    let telemetry_runtime = games::telemetry_runtime::FiveMTelemetryRuntime::default();
     // Keep FiveM's normalized haptic event ingress isolated from controller input.
-    fivem_bridge::start(controller_service.clone(), telemetry_runtime.clone());
+    fivem_bridge::start(controller_service.clone(), std::sync::Arc::new(telemetry_runtime.clone()));
 
     diagnostics::record("native", "controller_service_created");
     let builder = tauri::Builder::default()
