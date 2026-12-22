@@ -40,6 +40,7 @@ struct IncomingEvent {
     gear: Option<i8>,
     #[serde(default)]
     vehicle_model_hash: Option<i32>,
+    #[serde(default)]
     engine_rev_ratio: Option<f32>,
     #[serde(default)]
     is_driver: bool,
