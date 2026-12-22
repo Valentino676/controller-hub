@@ -2,6 +2,7 @@
 //! The bridge is isolated from the controller input worker and never writes HID input.
 use crate::controller::ControllerService;
 use crate::haptics::HapticEventKind;
+use crate::games::telemetry_runtime::FiveMTelemetryRuntime;
 use std::io::{BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
@@ -65,7 +66,7 @@ impl BridgeState {
     }
 }
 
-pub fn start(service: ControllerService) {
+pub fn start(service: ControllerService, telemetry: Arc<FiveMTelemetryRuntime>) {
     let state = Arc::new(BridgeState::new());
     let watchdog_state = Arc::clone(&state);
     let watchdog_service = service.clone();
@@ -100,14 +101,14 @@ pub fn start(service: ControllerService) {
         crate::diagnostics::record("game_bridge", &format!("listening address={ADDRESS}"));
         for incoming in listener.incoming() {
             match incoming {
-                Ok(stream) => handle_connection(stream, &service, &state),
+                Ok(stream) => handle_connection(stream, &service, &state, &telemetry),
                 Err(error) => crate::diagnostics::record("game_bridge", &format!("accept_failed error={error}")),
             }
         }
     });
 }
 
-fn handle_connection(stream: TcpStream, service: &ControllerService, state: &BridgeState) {
+fn handle_connection(stream: TcpStream, service: &ControllerService, state: &BridgeState, telemetry: &FiveMTelemetryRuntime) {
     let peer = match stream.peer_addr() {
         Ok(peer) if peer.ip().is_loopback() => peer,
         _ => return,
