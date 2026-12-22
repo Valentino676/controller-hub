@@ -64,19 +64,36 @@ impl FiveMTelemetryRuntime {
             });
         };
         let now_ms = session.started_at.elapsed().as_millis().min(u64::MAX as u128) as u64;
+        let mut capture_ended = false;
         loop {
             match session.capture.try_recv() {
                 Ok(Ok(features)) => {
                     session.estimator.ingest(features, now_ms);
                     session.latest_features = Some(features);
                 }
-                Ok(Err(error)) => session.last_error = Some(error),
+                Ok(Err(error)) => {
+                    session.last_error = Some(error);
+                    capture_ended = true;
+                    break;
+                }
                 Err(std::sync::mpsc::TryRecvError::Empty) => break,
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     session.last_error.get_or_insert_with(|| "Audio-Capture wurde unerwartet beendet.".into());
+                    capture_ended = true;
                     break;
                 }
             }
+        }
+        if capture_ended {
+            let mut ended = slot.take().expect("active session was checked above");
+            ended.capture.stop();
+            return Ok(FiveMTelemetrySnapshot {
+                running: false,
+                process_id: None,
+                estimate: VehicleEstimate::stale(now_ms, None),
+                vehicle_match: None,
+                last_error: ended.last_error,
+            });
         }
         let estimate = session.estimator.latest_or_stale(now_ms);
         let vehicle_match = session.latest_features.and_then(|f| {
@@ -91,6 +108,10 @@ impl FiveMTelemetryRuntime {
     pub fn label_current_vehicle(&self, label: &str) -> Result<VehicleLearningStore, String> {
         let slot = self.session.lock().map_err(|_| "FiveM-Telemetrie-Sperre beschädigt.".to_owned())?;
         let session = slot.as_ref().ok_or("Keine aktive FiveM-Telemetrie.")?;
+        let now_ms = session.started_at.elapsed().as_millis().min(u64::MAX as u128) as u64;
+        if !session.estimator.latest_or_stale(now_ms).valid {
+            return Err("Keine frische und gültige Motor-Telemetrie für die Fahrzeugkalibrierung vorhanden.".into());
+        }
         let features = session.latest_features.ok_or("Noch keine Audio-Samples für eine Fahrzeugkalibrierung vorhanden.")?;
         let mut learning = self.learning.lock().map_err(|_| "Lernprofil-Sperre beschädigt.".to_owned())?;
         learning.label_sample(label, features).map_err(str::to_owned)?;
