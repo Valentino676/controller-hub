@@ -9,3 +9,4 @@ pub mod vehicle_learning;
 pub mod telemetry_runtime;
 pub mod vehicle_reference;
 pub mod vehicle_meta_import;
+pub mod vehicle_attribution;
