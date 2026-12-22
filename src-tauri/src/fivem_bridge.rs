@@ -69,6 +69,10 @@ impl BridgeState {
     fn heartbeat(&self) {
         *self.last_vehicle_heartbeat.lock().unwrap_or_else(|p| p.into_inner()) = Some(Instant::now());
     }
+    fn heartbeat_is_fresh(&self) -> bool {
+        self.last_vehicle_heartbeat.lock().unwrap_or_else(|p| p.into_inner())
+            .is_some_and(|at| at.elapsed() <= VEHICLE_WATCHDOG)
+    }
     fn clear_heartbeat(&self) {
         *self.last_vehicle_heartbeat.lock().unwrap_or_else(|p| p.into_inner()) = None;
     }
@@ -229,7 +233,8 @@ fn handle_connection(stream: TcpStream, service: &ControllerService, state: &Bri
                     return;
                 }
             };
-            let (throttle, brake) = if fused.fused_telemetry.may_drive_self_haptics
+            let (throttle, brake) = if state.heartbeat_is_fresh()
+                && fused.fused_telemetry.may_drive_self_haptics
                 && fused.attribution.may_drive_self_haptics {
                 (event.throttle, event.brake)
             } else { (0.0, 0.0) };
@@ -245,6 +250,10 @@ fn handle_connection(stream: TcpStream, service: &ControllerService, state: &Bri
             }
         }
         "player.damage" | "damage" => {
+            if event.source != "fivem" {
+                respond(reader.get_mut(), "403 Forbidden", origin.as_deref());
+                return;
+            }
             if !event.intensity.is_finite() || !(0.0..=1.0).contains(&event.intensity) {
                 respond(reader.get_mut(), "400 Bad Request", origin.as_deref());
                 return;
