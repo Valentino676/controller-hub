@@ -101,7 +101,7 @@ impl VehicleReferenceDatabase {
 fn validate_handling(model: &str, h: &HandlingReference) -> Result<(), String> {
     let checks: [(&str, Option<f32>, f32, f32); 14] = [
         ("mass", h.mass, 1.0, 100_000.0),
-        ("initialDragCoeff", h.initial_drag_coefficient, 0.0, 100.0),
+        ("initialDragCoeff", h.initial_drag_coefficient, 0.0, 500.0),
         ("driveBiasFront", h.drive_bias_front, 0.0, 1.0),
         ("fDriveForce", h.drive_force, 0.0, 20.0),
         ("fInitialDriveMaxFlatVel", h.max_flat_velocity, 0.0, 500.0),
@@ -168,6 +168,13 @@ mod tests {
         let mut db = sample();
         db.vehicles[0].handling.as_mut().unwrap().drive_force = Some(f32::NAN);
         assert!(db.validate().unwrap_err().contains("Out-of-range"));
+    }
+
+    #[test]
+    fn accepts_large_drag_coefficient_used_by_heavy_legacy_vehicles() {
+        let mut db = sample();
+        db.vehicles[0].handling.as_mut().unwrap().initial_drag_coefficient = Some(300.0);
+        assert!(db.validate().is_ok());
     }
 
     #[test]
