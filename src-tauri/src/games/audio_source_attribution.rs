@@ -24,6 +24,7 @@ struct CorrelationSample {
     spectral_centroid_hz: f32,
     engine_confidence: f32,
     observed_at_ms: u64,
+    native_observed_at_ms: u64,
 }
 
 #[derive(Debug, Default)]
@@ -43,6 +44,7 @@ impl VehicleAudioAttributor {
         engine_rev_ratio: f32,
         features: AudioFeatures,
         observed_at_ms: u64,
+        native_observed_at_ms: u64,
     ) {
         if !engine_rev_ratio.is_finite()
             || !(0.0..=1.0).contains(&engine_rev_ratio)
@@ -53,7 +55,7 @@ impl VehicleAudioAttributor {
         {
             return;
         }
-        if self.samples.back().is_some_and(|last| observed_at_ms <= last.observed_at_ms) {
+        if self.samples.back().is_some_and(|last| observed_at_ms <= last.observed_at_ms || native_observed_at_ms <= last.native_observed_at_ms) {
             return;
         }
         self.samples.push_back(CorrelationSample {
@@ -61,6 +63,7 @@ impl VehicleAudioAttributor {
             spectral_centroid_hz: features.spectral_centroid_hz,
             engine_confidence: features.engine_like_confidence,
             observed_at_ms,
+            native_observed_at_ms,
         });
         while self.samples.len() > WINDOW_CAPACITY {
             self.samples.pop_front();
@@ -131,7 +134,7 @@ mod tests {
         let mut attributor = VehicleAudioAttributor::default();
         for index in 0..10 {
             let rpm = 0.2 + index as f32 * 0.07;
-            attributor.observe(rpm, features(350.0 + index as f32 * 180.0), index * 150);
+            attributor.observe(rpm, features(350.0 + index as f32 * 180.0), index * 150, index * 250);
         }
         assert!(attributor.confirms_player_engine(1_350));
     }
@@ -141,7 +144,7 @@ mod tests {
         let mut attributor = VehicleAudioAttributor::default();
         let centroids = [1_800.0, 400.0, 2_300.0, 700.0, 1_500.0, 500.0, 2_100.0, 850.0, 1_700.0, 600.0];
         for (index, centroid) in centroids.into_iter().enumerate() {
-            attributor.observe(0.2 + index as f32 * 0.07, features(centroid), index as u64 * 150);
+            attributor.observe(0.2 + index as f32 * 0.07, features(centroid), index as u64 * 150, index as u64 * 250);
         }
         assert!(!attributor.confirms_player_engine(1_350));
     }
@@ -150,7 +153,7 @@ mod tests {
     fn stable_idle_rpm_is_not_enough_to_claim_an_audio_source() {
         let mut attributor = VehicleAudioAttributor::default();
         for index in 0..10 {
-            attributor.observe(0.35, features(500.0 + index as f32 * 100.0), index * 150);
+            attributor.observe(0.35, features(500.0 + index as f32 * 100.0), index * 150, index * 250);
         }
         assert!(!attributor.confirms_player_engine(1_350));
     }
@@ -159,7 +162,7 @@ mod tests {
     fn stale_or_sparse_windows_fail_closed() {
         let mut attributor = VehicleAudioAttributor::default();
         for index in 0..10 {
-            attributor.observe(0.2 + index as f32 * 0.07, features(350.0 + index as f32 * 180.0), index * 700);
+            attributor.observe(0.2 + index as f32 * 0.07, features(350.0 + index as f32 * 180.0), index * 700, index * 700);
         }
         assert!(!attributor.confirms_player_engine(6_650));
     }
