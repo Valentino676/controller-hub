@@ -341,6 +341,19 @@ mod tests {
         assert_eq!(result.brake, None);
     }
 
+
+    #[test]
+    fn competing_self_candidates_suppress_self_haptics() {
+        let mut native_sample = native();
+        let mut hud_sample = native();
+        hud_sample.source = TelemetrySource::HudOcr;
+        hud_sample.confidence = 0.99;
+        hud_sample.throttle = Some(0.8);
+        let result = fuse_vehicle_telemetry(&[native_sample, hud_sample], 1_100);
+        assert_eq!(result.status, FusionStatus::Conflicting);
+        assert!(!result.may_drive_self_haptics);
+    }
+
     #[test]
     fn malformed_audio_cannot_claim_self_vehicle_scope() {
         let mut audio = native();
