@@ -332,7 +332,9 @@ async fn label_fivem_vehicle(
     runtime: State<'_, games::telemetry_runtime::FiveMTelemetryRuntime>,
     label: String,
 ) -> Result<usize, String> {
-    let store = runtime.label_current_vehicle(&label)?;
+    let runtime_for_learning = runtime.inner().clone();
+    let store = tauri::async_runtime::spawn_blocking(move || runtime_for_learning.label_current_vehicle(&label))
+        .await.map_err(|e| e.to_string())??;
     let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
     tauri::async_runtime::spawn_blocking(move || -> Result<usize, String> {
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
