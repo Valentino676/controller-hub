@@ -139,7 +139,7 @@ impl FiveMTelemetryRuntime {
             }, timestamp);
         }
 
-        let attribution = if estimate.valid {
+        let audio_attribution = if estimate.valid {
             attribute_vehicle(VehicleAttributionEvidence {
                 local_vehicle_context_confidence: None,
                 hud_self_vehicle_confidence: None,
@@ -151,6 +151,18 @@ impl FiveMTelemetryRuntime {
         } else {
             VehicleAttribution::stale(timestamp, timestamp.saturating_sub(estimate.sample_age_ms))
         };
+
+        let attribution = if let Some(native) = session.native_samples.back().filter(|sample|
+            timestamp.saturating_sub(sample.observed_at_ms) <= 750) {
+            attribute_vehicle(VehicleAttributionEvidence {
+                local_vehicle_context_confidence: Some(native.confidence),
+                hud_self_vehicle_confidence: None,
+                audio_self_continuity_confidence: None,
+                ambient_pass_by_confidence: None,
+                competing_vehicle_sources: 0,
+                observed_at_ms: native.observed_at_ms,
+            }, timestamp)
+        } else { audio_attribution };
 
         let mut samples: Vec<TelemetrySample> = session.native_samples.iter().copied().collect();
         if estimate.valid {
@@ -174,7 +186,13 @@ impl FiveMTelemetryRuntime {
         let candidate_match = session.latest_features.and_then(|features| {
             self.learning.lock().ok().map(|store| store.classify(features))
         });
-        let self_learning_authorized = attribution.role == VehicleEntityRole::SelfVehicle
+        // A validated adapter event carries explicit local-player vehicle context.
+        // Bridge samples are accepted only from source=fivem and are refreshed by
+        // the adapter heartbeat. Revoke their authority when the last event goes stale.
+        let native_fresh = session.native_samples.back().is_some_and(|sample|
+            timestamp.saturating_sub(sample.observed_at_ms) <= 750);
+        let self_learning_authorized = native_fresh
+            && attribution.role == VehicleEntityRole::SelfVehicle
             && attribution.confidence >= 0.80
             && attribution.may_update_self_profile
             && fused_telemetry.may_drive_self_haptics;
