@@ -4,7 +4,7 @@ local wasDriving = false
 local lastDamageAt = 0
 local damageCooldownMs = 100
 
-local function sendVehicleState(throttle, brake, speedKmh, gear, vehicleModel, isDriver, drivingVehicle)
+local function sendVehicleState(throttle, brake, speedKmh, gear, vehicleModel, isDriver, drivingVehicle, seatedVehicle)
     SendNUIMessage({
         type = 'controller-hub:vehicle',
         source = 'fivem',
@@ -14,7 +14,8 @@ local function sendVehicleState(throttle, brake, speedKmh, gear, vehicleModel, i
         gear = gear,
         vehicleModel = vehicleModel,
         isDriver = isDriver == true,
-        drivingVehicle = drivingVehicle == true
+        drivingVehicle = drivingVehicle == true,
+        seatedVehicle = seatedVehicle == true
     })
 end
 
@@ -23,10 +24,12 @@ CreateThread(function()
         Wait(50)
         local ped = PlayerPedId()
         local driving = false
+        local seatedVehicle = false
         local now = GetGameTimer()
         if ped ~= 0 and IsPedInAnyVehicle(ped, false) then
             local vehicle = GetVehiclePedIsIn(ped, false)
-            driving = vehicle ~= 0 and GetPedInVehicleSeat(vehicle, -1) == ped
+            seatedVehicle = vehicle ~= 0
+            driving = seatedVehicle and GetPedInVehicleSeat(vehicle, -1) == ped
         end
 
         if driving then
@@ -42,12 +45,13 @@ CreateThread(function()
                 if type(GetEntityArchetypeName) == 'function' then
                     vehicleModel = GetEntityArchetypeName(vehicle)
                 end
-                sendVehicleState(throttle, brake, speedKmh, gear, vehicleModel, true, true)
+                sendVehicleState(throttle, brake, speedKmh, gear, vehicleModel, true, true, true)
                 lastSentAt = now
             end
-        elseif wasDriving then
-            -- Reset when leaving the car, changing seats, or losing driver status.
-            sendVehicleState(0.0, 0.0, nil, nil, nil, false, false)
+        elseif wasDriving or seatedVehicle then
+            -- Reset self controls on seat changes; retain only anonymous occupancy.
+            sendVehicleState(0.0, 0.0, nil, nil, nil, false, false, seatedVehicle)
+            lastSentAt = now
         end
         wasDriving = driving
     end
