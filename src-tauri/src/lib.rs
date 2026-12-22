@@ -212,6 +212,31 @@ fn get_fivem_telemetry_snapshot(
 ) -> Result<games::telemetry_runtime::FiveMTelemetrySnapshot, String> { runtime.snapshot() }
 
 #[cfg(target_os = "windows")]
+fn replace_file_atomically(source: &std::path::Path, destination: &std::path::Path) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
+    const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn MoveFileExW(existing_file_name: *const u16, new_file_name: *const u16, flags: u32) -> i32;
+    }
+    let source_wide: Vec<u16> = source.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let destination_wide: Vec<u16> = destination.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let result = unsafe {
+        MoveFileExW(
+            source_wide.as_ptr(),
+            destination_wide.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    };
+    if result == 0 {
+        Err(format!("Fahrzeug-Lernprofile konnten nicht sicher ersetzt werden: {}", std::io::Error::last_os_error()))
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "windows")]
 #[tauri::command]
 async fn label_fivem_vehicle(
     app: tauri::AppHandle,
@@ -226,7 +251,7 @@ async fn label_fivem_vehicle(
         let temp = dir.join("fivem_vehicle_profiles.json.tmp");
         let raw = serde_json::to_vec_pretty(&store).map_err(|e| e.to_string())?;
         std::fs::write(&temp, raw).map_err(|e| e.to_string())?;
-        std::fs::rename(&temp, &target).map_err(|e| e.to_string())?;
+        replace_file_atomically(&temp, &target)?;
         Ok(store.profiles.len())
     }).await.map_err(|e| e.to_string())?
 }
