@@ -331,7 +331,7 @@ impl FiveMTelemetryRuntime {
         }, observed_at_ms);
     }
 
-    pub fn label_current_vehicle(&self, label: &str) -> Result<VehicleLearningStores, String> {
+    pub fn label_current_vehicle(&self, _label: &str) -> Result<VehicleLearningStores, String> {
         let slot = self.session.lock().map_err(|_| "FiveM-Telemetrie-Sperre beschädigt.".to_owned())?;
         let session = slot.as_ref().ok_or("Keine aktive FiveM-Telemetrie.")?;
         let timestamp = now_ms(session.started_at);
@@ -340,13 +340,12 @@ impl FiveMTelemetryRuntime {
         if !self_vehicle_fresh {
             return Err("Fahrzeuglernen pausiert: Es liegt keine frische, bestätigte lokale Fahrzeugquelle vor.".into());
         }
-        if !session.estimator.latest_or_stale(timestamp).valid {
-            return Err("Fahrzeuglernen pausiert: Das aktuelle Audio-Sample ist veraltet oder nicht zuverlässig genug.".into());
-        }
-        let features = session.latest_features.ok_or("Für das Fahrzeuglernen liegt noch kein gültiges Audio-Feature-Sample vor.")?;
-        let mut store = self.learning.lock().map_err(|_| "Lernprofil-Sperre beschädigt.".to_owned())?;
-        store.label(LearningRole::SelfVehicle, label, features).map_err(str::to_owned)?;
-        Ok(store.clone())
+
+        // Native telemetry confirms which vehicle the player controls, but the
+        // current process-loopback audio is still a mixture of game audio and
+        // potentially passing vehicles. Until source separation is available,
+        // storing those features as a self profile would contaminate training.
+        Err("Fahrzeuglernen pausiert: Die aktuelle Audioquelle ist ein gemischter FiveM-Soundmix. Das eigene Fahrzeug kann akustisch noch nicht zuverlässig isoliert werden. Kein Trainingssample wurde gespeichert.".into())
     }
 
 
