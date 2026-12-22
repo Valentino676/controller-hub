@@ -62,12 +62,12 @@ mod platform {
     }
     fn run_capture(pid: u32, stop: &AtomicBool, sender: &SyncSender<Result<AudioFeatures, String>>) -> Result<(), String> {
         use wasapi::{initialize_mta, AudioClient, Direction, SampleType, StreamMode, WaveFormat};
-        initialize_mta().map_err(|e| format!("WASAPI COM-Initialisierung fehlgeschlagen: {e}"))?;
+        initialize_mta().ok().map_err(|e| format!("WASAPI COM-Initialisierung fehlgeschlagen: {e}"))?;
         let mut client = AudioClient::new_application_loopback_client(pid, true)
             .map_err(|e| format!("FiveM-Prozess-Audio konnte nicht geöffnet werden: {e}"))?;
-        let format = WaveFormat::new(32, 32, SampleType::Float, 48_000, 2, None);
+        let format = WaveFormat::new(32, 32, &SampleType::Float, 48_000, 2, None);
         let mode = StreamMode::PollingShared { autoconvert: true, buffer_duration_hns: 200_000 };
-        client.initialize_client(&format, Direction::Capture, mode, None)
+        client.initialize_client(&format, &Direction::Capture, &mode)
             .map_err(|e| format!("WASAPI-Capture konnte nicht initialisiert werden: {e}"))?;
         let capture = client.get_audiocaptureclient().map_err(|e| format!("WASAPI-Capture-Schnittstelle fehlt: {e}"))?;
         let extractor = AudioFeatureExtractor::new(48_000).map_err(|e| format!("Audioanalyse konnte nicht initialisiert werden: {e:?}"))?;
