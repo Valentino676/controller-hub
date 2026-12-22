@@ -1033,7 +1033,7 @@ export default function App() {
             </section>}
             {FIVEM_ENABLED && <section className="tester-card tester-output-card profile-fivem-card">
               <div className="tester-card-heading">
-                <div><div className="console-eyebrow">FIVEM ENHANCED / LOKALE TELEMETRIE</div><h2>Fahrzeug- und Motoranalyse</h2></div>
+                <div><div className="console-eyebrow">FIVEM / LOKALE TELEMETRIE</div><h2>Fahrzeug- und Motoranalyse</h2></div>
                 <span className={"tester-output-tag " + (telemetry?.running ? "channel-state" : "")}>{telemetry?.running ? "CAPTURE LIVE" : "WARTET"}</span>
               </div>
               <p className="tester-footnote">Lokale Prozess-Audioanalyse ohne Server-Script. Die Werte sind technische Schätzungen und noch keine echten RPM-, Gang- oder Geschwindigkeitsdaten.</p>
