@@ -13,6 +13,7 @@ const MIN_WINDOW_MS: u64 = 1_000;
 const MAX_WINDOW_MS: u64 = 1_800;
 const MAX_SAMPLE_GAP_MS: u64 = 500;
 const MAX_SAMPLE_AGE_MS: u64 = 350;
+const MAX_PAIR_DELTA_MS: u64 = 150;
 const MIN_RPM_RANGE: f32 = 0.12;
 const MIN_CENTROID_RANGE_HZ: f32 = 90.0;
 const MIN_ENGINE_CONFIDENCE: f32 = 0.35;
@@ -46,7 +47,8 @@ impl VehicleAudioAttributor {
         observed_at_ms: u64,
         native_observed_at_ms: u64,
     ) {
-        if !engine_rev_ratio.is_finite()
+        if observed_at_ms.abs_diff(native_observed_at_ms) > MAX_PAIR_DELTA_MS
+            || !engine_rev_ratio.is_finite()
             || !(0.0..=1.0).contains(&engine_rev_ratio)
             || !features.spectral_centroid_hz.is_finite()
             || !(0.0..=24_000.0).contains(&features.spectral_centroid_hz)
@@ -153,7 +155,7 @@ mod tests {
     fn stable_idle_rpm_is_not_enough_to_claim_an_audio_source() {
         let mut attributor = VehicleAudioAttributor::default();
         for index in 0..10 {
-            attributor.observe(0.35, features(500.0 + index as f32 * 100.0), index * 150, index * 250);
+            attributor.observe(0.35, features(500.0 + index as f32 * 100.0), index * 250, index * 250);
         }
         assert!(!attributor.confirms_player_engine(1_350));
     }
@@ -165,6 +167,13 @@ mod tests {
             attributor.observe(0.2 + index as f32 * 0.07, features(350.0 + index as f32 * 180.0), index * 700, index * 700);
         }
         assert!(!attributor.confirms_player_engine(6_650));
+    }
+
+    #[test]
+    fn audio_far_from_native_rpm_timestamp_is_rejected() {
+        let mut attributor = VehicleAudioAttributor::default();
+        attributor.observe(0.5, features(900.0), 500, 100);
+        assert!(attributor.samples.is_empty());
     }
 
     #[test]
