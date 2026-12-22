@@ -238,6 +238,7 @@ impl FiveMTelemetryRuntime {
         gear: Option<i8>,
         vehicle_model: Option<String>,
         is_driver: bool,
+        seated_vehicle: bool,
     ) {
         let Ok(mut slot) = self.session.lock() else { return; };
         let Some(session) = slot.as_mut() else { return; };
@@ -252,16 +253,18 @@ impl FiveMTelemetryRuntime {
         }
         let observed_at_ms = now_ms(session.started_at);
         if !is_driver {
-            // Preserve a bounded, explicitly ambient presence observation, but
-            // never attach the player's pedals or model identity to that entity.
-            session.scene.observe(VehicleObservation {
-                source_key: "fivem-local-occupied-vehicle".into(),
-                source: VehicleObservationSource::NativeGameTelemetry,
-                role: VehicleTrackRole::AmbientVehicle,
-                confidence: 0.99,
-                observed_at_ms,
-                model_key: None,
-            }, observed_at_ms);
+            // A passenger seat confirms only occupied-scene presence. Do not
+            // attach player pedals or a self-model identity to this observation.
+            if seated_vehicle {
+                session.scene.observe(VehicleObservation {
+                    source_key: "fivem-local-occupied-vehicle".into(),
+                    source: VehicleObservationSource::NativeGameTelemetry,
+                    role: VehicleTrackRole::AmbientVehicle,
+                    confidence: 0.99,
+                    observed_at_ms,
+                    model_key: None,
+                }, observed_at_ms);
+            }
             return;
         }
         let sample = TelemetrySample {
