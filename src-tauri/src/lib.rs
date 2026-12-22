@@ -213,26 +213,32 @@ async fn import_gta_vehicle_reference(
         let temp = dir.join(format!("{file_name}.tmp"));
         let raw = serde_json::to_vec_pretty(&database).map_err(|e| e.to_string())?;
         std::fs::write(&temp, raw).map_err(|e| e.to_string())?;
-        replace_file_atomically(&temp, &target)?;
-        let file_name = match edition {
+
+        // Build the next registry in memory first; publish it only after both
+        // edition datasets validate, so a failed import keeps the old registry.
+        let other_edition = match edition {
+            games::vehicle_reference::GameEdition::Legacy => games::vehicle_reference::GameEdition::Enhanced,
+            games::vehicle_reference::GameEdition::Enhanced => games::vehicle_reference::GameEdition::Legacy,
+        };
+        let other_name = match other_edition {
             games::vehicle_reference::GameEdition::Legacy => "gta_legacy_vehicle_reference.json",
             games::vehicle_reference::GameEdition::Enhanced => "gta_enhanced_vehicle_reference.json",
         };
-        let mut databases = Vec::new();
-        for (edition, name) in [
-            (games::vehicle_reference::GameEdition::Legacy, "gta_legacy_vehicle_reference.json"),
-            (games::vehicle_reference::GameEdition::Enhanced, "gta_enhanced_vehicle_reference.json"),
-        ] {
-            let path = dir.join(name);
-            if !path.exists() { continue; }
-            let raw = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-            let db: games::vehicle_reference::VehicleReferenceDatabase = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
-            if db.edition != edition { return Err("Gespeicherte GTA-Edition stimmt nicht mit dem Dateinamen überein.".into()); }
-            databases.push(db);
+        let mut databases = vec![database.clone()];
+        let other_path = dir.join(other_name);
+        if other_path.exists() {
+            let other_raw = std::fs::read_to_string(other_path).map_err(|e| e.to_string())?;
+            let other: games::vehicle_reference::VehicleReferenceDatabase =
+                serde_json::from_str(&other_raw).map_err(|e| e.to_string())?;
+            if other.edition != other_edition { return Err("Stored reference edition mismatch.".into()); }
+            other.validate()?;
+            databases.push(other);
         }
         games::vehicle_reference::set_reference_databases(databases)?;
+        replace_file_atomically(&temp, &target)?;
         Ok(report)
     }).await.map_err(|e| e.to_string())?
+}
 }
 
 #[cfg(target_os = "windows")]
