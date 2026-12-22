@@ -104,6 +104,17 @@ mod platform {
     pub use ProcessAudioCapture as Session;
 }
 #[cfg(not(target_os = "windows"))]
-mod platform { pub struct Session; }
-#[cfg(target_os = "windows")]
+mod platform {
+    use super::AudioFeatures;
+    pub struct Session;
+    impl Session {
+        pub fn start(_process_id: u32) -> Result<Self, String> {
+            Err("Lokale FiveM-Prozess-Audioaufnahme wird nur unter Windows unterstützt.".into())
+        }
+        pub fn try_recv(&self) -> Result<Result<AudioFeatures, String>, std::sync::mpsc::TryRecvError> {
+            Err(std::sync::mpsc::TryRecvError::Disconnected)
+        }
+        pub fn stop(&mut self) {}
+    }
+}
 pub use platform::Session as ProcessAudioCapture;

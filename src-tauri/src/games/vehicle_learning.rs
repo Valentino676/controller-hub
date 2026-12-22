@@ -64,7 +64,7 @@ impl VehicleLearningStore {
 
     pub fn classify(&self, features: AudioFeatures) -> VehicleMatch {
         let Ok(vector) = feature_vector(features) else {
-            return VehicleMatch { label: None, confidence: 0.0, distance: f32::INFINITY, samples_seen: 0 };
+            return VehicleMatch { label: None, confidence: 0.0, distance: 1.0, samples_seen: 0 };
         };
         let best = self.profiles.iter().map(|p| {
             let distance = p.centroid.iter().zip(vector).map(|(a, b)| (a - b).powi(2)).sum::<f32>().sqrt();
