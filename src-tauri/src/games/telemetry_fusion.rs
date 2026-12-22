@@ -1,0 +1,262 @@
+//! Source-aware telemetry fusion for the universal game intelligence layer.
+//!
+//! Native game telemetry is authoritative, HUD/OCR is corroborating, and
+//! process-loopback audio is scene-level fallback only. Audio can describe
+//! engine-like activity but can never manufacture speed, throttle, brake,
+//! gear, or self-vehicle identity.
+
+use serde::{Deserialize, Serialize};
+
+const MAX_SAMPLE_AGE_MS: u64 = 750;
+const MAX_FUTURE_SKEW_MS: u64 = 100;
+const MIN_CONTROL_CONFIDENCE: f32 = 0.80;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TelemetrySource {
+    NativeGame,
+    HudOcr,
+    ProcessAudio,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EntityScope {
+    SelfVehicle,
+    AmbientVehicle,
+    Scene,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TelemetrySample {
+    pub source: TelemetrySource,
+    pub scope: EntityScope,
+    pub observed_at_ms: u64,
+    pub confidence: f32,
+    pub speed_kmh: Option<f32>,
+    pub rpm: Option<f32>,
+    pub throttle: Option<f32>,
+    pub brake: Option<f32>,
+    pub gear: Option<i8>,
+    /// Normalized engine activity/load proxy, not physical engine torque.
+    pub engine_activity: Option<f32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FusionStatus {
+    Authoritative,
+    Corroborated,
+    AudioFallbackOnly,
+    Unattributed,
+    Stale,
+    Conflicting,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FusedVehicleTelemetry {
+    pub status: FusionStatus,
+    pub observed_at_ms: u64,
+    pub sample_age_ms: u64,
+    pub confidence: f32,
+    pub scope: EntityScope,
+    pub speed_kmh: Option<f32>,
+    pub rpm: Option<f32>,
+    pub throttle: Option<f32>,
+    pub brake: Option<f32>,
+    pub gear: Option<i8>,
+    pub engine_activity: Option<f32>,
+    pub may_drive_self_haptics: bool,
+}
+
+impl FusedVehicleTelemetry {
+    pub fn empty(now_ms: u64, status: FusionStatus) -> Self {
+        Self {
+            status,
+            observed_at_ms: now_ms,
+            sample_age_ms: u64::MAX,
+            confidence: 0.0,
+            scope: EntityScope::Unknown,
+            speed_kmh: None,
+            rpm: None,
+            throttle: None,
+            brake: None,
+            gear: None,
+            engine_activity: None,
+            may_drive_self_haptics: false,
+        }
+    }
+}
+
+fn valid_optional(value: Option<f32>, min: f32, max: f32) -> Option<f32> {
+    value.filter(|v| v.is_finite() && *v >= min && *v <= max)
+}
+
+fn validate_sample(sample: TelemetrySample, now_ms: u64) -> bool {
+    if !sample.confidence.is_finite()
+        || !(0.0..=1.0).contains(&sample.confidence)
+        || sample.observed_at_ms > now_ms.saturating_add(MAX_FUTURE_SKEW_MS)
+        || now_ms.saturating_sub(sample.observed_at_ms) > MAX_SAMPLE_AGE_MS
+    {
+        return false;
+    }
+    let valid_fields = sample.speed_kmh.map_or(true, |v| v.is_finite() && (0.0..=600.0).contains(&v))
+        && sample.rpm.map_or(true, |v| v.is_finite() && (0.0..=30_000.0).contains(&v))
+        && sample.throttle.map_or(true, |v| v.is_finite() && (0.0..=1.0).contains(&v))
+        && sample.brake.map_or(true, |v| v.is_finite() && (0.0..=1.0).contains(&v))
+        && sample.gear.map_or(true, |v| (-1..=16).contains(&v))
+        && sample.engine_activity.map_or(true, |v| v.is_finite() && (0.0..=1.0).contains(&v));
+    if !valid_fields { return false; }
+
+    match sample.source {
+        TelemetrySource::ProcessAudio => {
+            sample.scope == EntityScope::Scene
+                && sample.speed_kmh.is_none()
+                && sample.rpm.is_none()
+                && sample.throttle.is_none()
+                && sample.brake.is_none()
+                && sample.gear.is_none()
+        }
+        TelemetrySource::NativeGame => sample.scope == EntityScope::SelfVehicle,
+        TelemetrySource::HudOcr => matches!(sample.scope, EntityScope::SelfVehicle | EntityScope::Unknown),
+    }
+}
+
+/// Fuse one bounded batch. Highest-authority fresh samples win; audio only
+/// contributes the scene-level engine activity fallback. Contradictory
+/// high-confidence native/HUD values suppress self haptics.
+pub fn fuse_vehicle_telemetry(samples: &[TelemetrySample], now_ms: u64) -> FusedVehicleTelemetry {
+    let mut valid: Vec<TelemetrySample> = samples.iter().copied()
+        .filter(|s| validate_sample(*s, now_ms))
+        .collect();
+    if valid.is_empty() {
+        let had_stale = samples.iter().any(|s| s.observed_at_ms <= now_ms
+            && now_ms.saturating_sub(s.observed_at_ms) > MAX_SAMPLE_AGE_MS);
+        return FusedVehicleTelemetry::empty(now_ms,
+            if had_stale { FusionStatus::Stale } else { FusionStatus::Unattributed });
+    }
+
+    valid.sort_by_key(|s| match s.source {
+        TelemetrySource::NativeGame => 0,
+        TelemetrySource::HudOcr => 1,
+        TelemetrySource::ProcessAudio => 2,
+    });
+    let native = valid.iter().find(|s| s.source == TelemetrySource::NativeGame
+        && s.scope == EntityScope::SelfVehicle && s.confidence >= MIN_CONTROL_CONFIDENCE).copied();
+    let hud = valid.iter().find(|s| s.source == TelemetrySource::HudOcr
+        && s.scope == EntityScope::SelfVehicle && s.confidence >= MIN_CONTROL_CONFIDENCE).copied();
+    let audio = valid.iter().find(|s| s.source == TelemetrySource::ProcessAudio).copied();
+
+    if let (Some(n), Some(h)) = (native, hud) {
+        let disagree = n.speed_kmh.zip(h.speed_kmh).is_some_and(|(a,b)| (a-b).abs() > 35.0)
+            || n.rpm.zip(h.rpm).is_some_and(|(a,b)| (a-b).abs() > 2_500.0)
+            || n.gear.zip(h.gear).is_some_and(|(a,b)| a != b);
+        if disagree && n.confidence < 0.97 {
+            return FusedVehicleTelemetry::empty(now_ms, FusionStatus::Conflicting);
+        }
+    }
+
+    if let Some(primary) = native.or(hud) {
+        let corroborated = native.is_some() && hud.is_some();
+        let confidence = if corroborated {
+            (primary.confidence * 0.8 + hud.unwrap().confidence * 0.2).min(1.0)
+        } else { primary.confidence };
+        return FusedVehicleTelemetry {
+            status: if corroborated { FusionStatus::Corroborated } else { FusionStatus::Authoritative },
+            observed_at_ms: primary.observed_at_ms,
+            sample_age_ms: now_ms.saturating_sub(primary.observed_at_ms),
+            confidence,
+            scope: EntityScope::SelfVehicle,
+            speed_kmh: primary.speed_kmh,
+            rpm: primary.rpm,
+            throttle: primary.throttle,
+            brake: primary.brake,
+            gear: primary.gear,
+            engine_activity: primary.engine_activity.or(audio.and_then(|a| a.engine_activity)),
+            may_drive_self_haptics: confidence >= MIN_CONTROL_CONFIDENCE,
+        };
+    }
+
+    if let Some(sample) = audio {
+        return FusedVehicleTelemetry {
+            status: FusionStatus::AudioFallbackOnly,
+            observed_at_ms: sample.observed_at_ms,
+            sample_age_ms: now_ms.saturating_sub(sample.observed_at_ms),
+            confidence: sample.confidence.min(0.65),
+            scope: EntityScope::Scene,
+            speed_kmh: None, rpm: None, throttle: None, brake: None, gear: None,
+            engine_activity: sample.engine_activity,
+            may_drive_self_haptics: false,
+        };
+    }
+
+    FusedVehicleTelemetry::empty(now_ms, FusionStatus::Unattributed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn native() -> TelemetrySample {
+        TelemetrySample {
+            source: TelemetrySource::NativeGame, scope: EntityScope::SelfVehicle,
+            observed_at_ms: 1_000, confidence: 0.95, speed_kmh: Some(84.0),
+            rpm: Some(3_200.0), throttle: Some(0.72), brake: Some(0.0),
+            gear: Some(4), engine_activity: Some(0.7),
+        }
+    }
+
+    #[test]
+    fn native_telemetry_is_authoritative_for_self_vehicle() {
+        let result = fuse_vehicle_telemetry(&[native()], 1_100);
+        assert_eq!(result.status, FusionStatus::Authoritative);
+        assert!(result.may_drive_self_haptics);
+        assert_eq!(result.speed_kmh, Some(84.0));
+    }
+
+    #[test]
+    fn audio_never_creates_vehicle_controls_or_self_haptics() {
+        let audio = TelemetrySample {
+            source: TelemetrySource::ProcessAudio, scope: EntityScope::Scene,
+            observed_at_ms: 1_000, confidence: 0.99, speed_kmh: None,
+            rpm: None, throttle: None, brake: None, gear: None,
+            engine_activity: Some(0.8),
+        };
+        let result = fuse_vehicle_telemetry(&[audio], 1_100);
+        assert_eq!(result.status, FusionStatus::AudioFallbackOnly);
+        assert_eq!(result.engine_activity, Some(0.8));
+        assert!(result.speed_kmh.is_none());
+        assert!(!result.may_drive_self_haptics);
+    }
+
+    #[test]
+    fn stale_samples_are_rejected() {
+        let result = fuse_vehicle_telemetry(&[native()], 2_000);
+        assert_eq!(result.status, FusionStatus::Stale);
+        assert!(!result.may_drive_self_haptics);
+    }
+
+    #[test]
+    fn contradictory_native_and_hud_samples_fail_closed() {
+        let mut hud = native();
+        hud.source = TelemetrySource::HudOcr;
+        hud.speed_kmh = Some(150.0);
+        hud.rpm = Some(6_500.0);
+        hud.gear = Some(2);
+        let result = fuse_vehicle_telemetry(&[native(), hud], 1_100);
+        assert_eq!(result.status, FusionStatus::Conflicting);
+        assert!(!result.may_drive_self_haptics);
+    }
+
+    #[test]
+    fn malformed_audio_cannot_claim_self_vehicle_scope() {
+        let mut audio = native();
+        audio.source = TelemetrySource::ProcessAudio;
+        let result = fuse_vehicle_telemetry(&[audio], 1_100);
+        assert_eq!(result.status, FusionStatus::Unattributed);
+        assert!(!result.may_drive_self_haptics);
+    }
+}
