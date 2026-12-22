@@ -320,6 +320,27 @@ mod tests {
         assert!(!result.may_drive_self_haptics);
     }
 
+
+    #[test]
+    fn audio_does_not_override_present_but_weak_self_sample() {
+        let mut weak = native();
+        weak.confidence = 0.79;
+        let mut audio = native();
+        audio.source = TelemetrySource::ProcessAudio;
+        audio.scope = EntityScope::Scene;
+        audio.speed_kmh = None;
+        audio.rpm = None;
+        audio.throttle = None;
+        audio.brake = None;
+        audio.gear = None;
+        audio.confidence = 0.99;
+        let result = fuse_vehicle_telemetry(&[weak, audio], 1_100);
+        assert_eq!(result.status, FusionStatus::Unattributed);
+        assert!(!result.may_drive_self_haptics);
+        assert_eq!(result.throttle, None);
+        assert_eq!(result.brake, None);
+    }
+
     #[test]
     fn malformed_audio_cannot_claim_self_vehicle_scope() {
         let mut audio = native();
