@@ -46,7 +46,7 @@ pub struct FiveMTelemetrySnapshot {
     pub vehicle_reference_found: bool,
     pub adaptive_triggers: Option<AdaptiveTriggerOutput>,
     pub self_learning_authorized: bool,
-    pub self_audio_source_isolated: bool,
+    pub self_audio_source_correlated: bool,
     pub last_error: Option<String>,
 }
 
@@ -74,7 +74,7 @@ fn empty_snapshot(status: super::telemetry_fusion::FusionStatus) -> FiveMTelemet
         vehicle_reference_found: false,
         adaptive_triggers: None,
         self_learning_authorized: false,
-        self_audio_source_isolated: false,
+        self_audio_source_correlated: false,
         last_error: None,
     }
 }
@@ -158,7 +158,7 @@ impl FiveMTelemetryRuntime {
             return Ok(output);
         }
 
-        let self_audio_source_isolated = session.audio_attributor.confirms_player_engine(timestamp);
+        let self_audio_source_correlated = session.audio_attributor.confirms_player_engine(timestamp);
         let estimate = session.estimator.latest_or_stale(timestamp);
         // A process-loopback stream is one mixed scene; never manufacture
         // per-vehicle identities from one combined audio signal.
@@ -222,7 +222,7 @@ impl FiveMTelemetryRuntime {
 
         // Matching is informational only until an explicit, fresh self source
         // agrees with the fusion gate. It cannot grant an attribution by itself.
-        let candidate_match = if estimate.valid && self_audio_source_isolated {
+        let candidate_match = if estimate.valid && self_audio_source_correlated {
             session.latest_features.and_then(|features| {
                 self.learning.lock().ok().map(|stores| stores.classify(LearningRole::SelfVehicle, features))
             })
@@ -271,7 +271,7 @@ impl FiveMTelemetryRuntime {
             vehicle_reference_found,
             adaptive_triggers,
             self_learning_authorized,
-            self_audio_source_isolated,
+            self_audio_source_correlated,
             last_error: session.last_error.clone(),
         })
     }
