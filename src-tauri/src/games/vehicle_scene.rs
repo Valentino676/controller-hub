@@ -82,10 +82,10 @@ impl VehicleSceneRegistry {
                 role,
                 VehicleTrackRole::SelfVehicle | VehicleTrackRole::AmbientVehicle | VehicleTrackRole::Unattributed
             ),
-            VehicleObservationSource::HudOcr => matches!(
-                role,
-                VehicleTrackRole::SelfVehicle | VehicleTrackRole::Unattributed
-            ),
+            // HUD/OCR is corroborating evidence, not standalone proof of
+            // entity ownership. The attribution layer must combine it with
+            // independent continuity or native local-player context first.
+            VehicleObservationSource::HudOcr => role == VehicleTrackRole::Unattributed,
             VehicleObservationSource::SeparatedAudio => matches!(
                 role,
                 VehicleTrackRole::AmbientVehicle | VehicleTrackRole::Unattributed
@@ -294,11 +294,13 @@ mod tests {
     }
 
     #[test]
-    fn hud_ocr_cannot_claim_an_ambient_vehicle_without_entity_identity() {
+    fn hud_ocr_cannot_claim_self_or_ambient_identity_without_corroboration() {
         let mut scene = VehicleSceneRegistry::default();
-        let mut sample = observation("hud-source", VehicleTrackRole::AmbientVehicle, 100);
-        sample.source = VehicleObservationSource::HudOcr;
-        assert!(!scene.observe(sample, 100));
+        for role in [VehicleTrackRole::SelfVehicle, VehicleTrackRole::AmbientVehicle] {
+            let mut sample = observation("hud-source", role, 100);
+            sample.source = VehicleObservationSource::HudOcr;
+            assert!(!scene.observe(sample, 100));
+        }
         assert!(scene.snapshot(100).tracks.is_empty());
     }
 
