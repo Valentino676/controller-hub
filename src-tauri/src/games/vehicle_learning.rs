@@ -24,7 +24,8 @@ pub struct VehicleLearningStore {
     pub profiles: Vec<VehicleSoundProfile>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct VehicleMatch {
     pub label: Option<String>,
     pub confidence: f32,

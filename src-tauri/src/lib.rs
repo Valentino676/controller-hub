@@ -176,6 +176,59 @@ fn get_fivem_xinput_status(output: State<'_, VirtualOutputState>) -> bool {
     output.is_running()
 }
 
+#[cfg(target_os = "windows")]
+#[tauri::command]
+async fn start_fivem_telemetry(
+    app: tauri::AppHandle,
+    runtime: State<'_, games::telemetry_runtime::FiveMTelemetryRuntime>,
+) -> Result<games::telemetry_runtime::FiveMTelemetrySnapshot, String> {
+    let pid = tauri::async_runtime::spawn_blocking(games::detection::find_fivem_process_id)
+        .await.map_err(|e| e.to_string())??
+        .ok_or("FiveM-GTA-Prozess wurde nicht gefunden.")?;
+    let runtime = runtime.inner();
+    runtime.start(pid)?;
+    let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
+    let file = dir.join("fivem_vehicle_profiles.json");
+    if file.exists() {
+        let raw = std::fs::read_to_string(file).map_err(|e| e.to_string())?;
+        let store = serde_json::from_str(&raw).map_err(|e| format!("Fahrzeug-Lernprofile sind beschädigt: {e}"))?;
+        runtime.set_learning_store(store)?;
+    }
+    runtime.snapshot()
+}
+
+#[cfg(target_os = "windows")]
+#[tauri::command]
+fn stop_fivem_telemetry(
+    runtime: State<'_, games::telemetry_runtime::FiveMTelemetryRuntime>,
+) -> Result<(), String> { runtime.stop() }
+
+#[cfg(target_os = "windows")]
+#[tauri::command]
+fn get_fivem_telemetry_snapshot(
+    runtime: State<'_, games::telemetry_runtime::FiveMTelemetryRuntime>,
+) -> Result<games::telemetry_runtime::FiveMTelemetrySnapshot, String> { runtime.snapshot() }
+
+#[cfg(target_os = "windows")]
+#[tauri::command]
+async fn label_fivem_vehicle(
+    app: tauri::AppHandle,
+    runtime: State<'_, games::telemetry_runtime::FiveMTelemetryRuntime>,
+    label: String,
+) -> Result<usize, String> {
+    let store = runtime.label_current_vehicle(&label)?;
+    let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || -> Result<usize, String> {
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let target = dir.join("fivem_vehicle_profiles.json");
+        let temp = dir.join("fivem_vehicle_profiles.json.tmp");
+        let raw = serde_json::to_vec_pretty(&store).map_err(|e| e.to_string())?;
+        std::fs::write(&temp, raw).map_err(|e| e.to_string())?;
+        std::fs::rename(&temp, &target).map_err(|e| e.to_string())?;
+        Ok(store.profiles.len())
+    }).await.map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 async fn get_game_profiles(
     app: tauri::AppHandle,
@@ -307,6 +360,7 @@ pub fn run() {
     diagnostics::record("native", "controller_service_created");
     let builder = tauri::Builder::default()
         .manage(controller_service)
+        .manage(games::telemetry_runtime::FiveMTelemetryRuntime::default())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init());
 
@@ -360,6 +414,11 @@ pub fn run() {
         get_running_game_profile,
         is_fivem_running,
         get_fivem_process_id,
+        get_fivem_process_id,
+        start_fivem_telemetry,
+        stop_fivem_telemetry,
+        get_fivem_telemetry_snapshot,
+        label_fivem_vehicle,
         save_game_profile
     ]);
 
@@ -380,6 +439,11 @@ pub fn run() {
         get_game_profiles,
         get_running_game_profile,
         get_fivem_process_id,
+        get_fivem_process_id,
+        start_fivem_telemetry,
+        stop_fivem_telemetry,
+        get_fivem_telemetry_snapshot,
+        label_fivem_vehicle,
         save_game_profile
     ]);
 

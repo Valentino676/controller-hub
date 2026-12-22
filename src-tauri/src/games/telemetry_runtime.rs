@@ -1,0 +1,109 @@
+//! Runtime orchestration for the local FiveM telemetry prototype.
+//! Capture and inference are isolated from the controller/HID workers.
+use super::{
+    audio_features::AudioFeatures,
+    process_audio::ProcessAudioCapture,
+    telemetry::{VehicleEstimate, VehicleStateEstimator},
+    vehicle_learning::{VehicleLearningStore, VehicleMatch},
+};
+use serde::Serialize;
+use std::sync::Mutex;
+use std::time::Instant;
+
+struct ActiveSession {
+    process_id: u32,
+    started_at: Instant,
+    capture: ProcessAudioCapture,
+    estimator: VehicleStateEstimator,
+    latest_features: Option<AudioFeatures>,
+    last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FiveMTelemetrySnapshot {
+    pub running: bool,
+    pub process_id: Option<u32>,
+    pub estimate: VehicleEstimate,
+    pub vehicle_match: Option<VehicleMatch>,
+    pub last_error: Option<String>,
+}
+
+#[derive(Default)]
+pub struct FiveMTelemetryRuntime {
+    session: Mutex<Option<ActiveSession>>,
+    learning: Mutex<VehicleLearningStore>,
+}
+
+impl FiveMTelemetryRuntime {
+    pub fn start(&self, process_id: u32) -> Result<(), String> {
+        if process_id == 0 { return Err("Ungültige FiveM-Prozess-ID.".into()); }
+        let mut slot = self.session.lock().map_err(|_| "FiveM-Telemetrie-Sperre beschädigt.".to_owned())?;
+        if slot.as_ref().is_some_and(|s| s.process_id == process_id) { return Ok(()); }
+        *slot = None;
+        let capture = ProcessAudioCapture::start(process_id)?;
+        *slot = Some(ActiveSession {
+            process_id, started_at: Instant::now(), capture,
+            estimator: VehicleStateEstimator::default(), latest_features: None, last_error: None,
+        });
+        Ok(())
+    }
+
+    pub fn stop(&self) -> Result<(), String> {
+        let mut slot = self.session.lock().map_err(|_| "FiveM-Telemetrie-Sperre beschädigt.".to_owned())?;
+        *slot = None;
+        Ok(())
+    }
+
+    pub fn snapshot(&self) -> Result<FiveMTelemetrySnapshot, String> {
+        let mut slot = self.session.lock().map_err(|_| "FiveM-Telemetrie-Sperre beschädigt.".to_owned())?;
+        let Some(session) = slot.as_mut() else {
+            return Ok(FiveMTelemetrySnapshot {
+                running: false, process_id: None,
+                estimate: VehicleEstimate::stale(0, None), vehicle_match: None, last_error: None,
+            });
+        };
+        let now_ms = session.started_at.elapsed().as_millis().min(u64::MAX as u128) as u64;
+        loop {
+            match session.capture.try_recv() {
+                Ok(Ok(features)) => {
+                    session.estimator.ingest(features, now_ms);
+                    session.latest_features = Some(features);
+                }
+                Ok(Err(error)) => session.last_error = Some(error),
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    session.last_error.get_or_insert_with(|| "Audio-Capture wurde unerwartet beendet.".into());
+                    break;
+                }
+            }
+        }
+        let estimate = session.estimator.latest_or_stale(now_ms);
+        let vehicle_match = session.latest_features.and_then(|f| {
+            self.learning.lock().ok().map(|store| store.classify(f))
+        });
+        Ok(FiveMTelemetrySnapshot {
+            running: true, process_id: Some(session.process_id), estimate,
+            vehicle_match, last_error: session.last_error.clone(),
+        })
+    }
+
+    pub fn label_current_vehicle(&self, label: &str) -> Result<VehicleLearningStore, String> {
+        let slot = self.session.lock().map_err(|_| "FiveM-Telemetrie-Sperre beschädigt.".to_owned())?;
+        let session = slot.as_ref().ok_or("Keine aktive FiveM-Telemetrie.")?;
+        let features = session.latest_features.ok_or("Noch keine Audio-Samples für eine Fahrzeugkalibrierung vorhanden.")?;
+        let mut learning = self.learning.lock().map_err(|_| "Lernprofil-Sperre beschädigt.".to_owned())?;
+        learning.label_sample(label, features).map_err(str::to_owned)?;
+        Ok(learning.clone())
+    }
+
+    pub fn set_learning_store(&self, store: VehicleLearningStore) -> Result<(), String> {
+        let mut learning = self.learning.lock().map_err(|_| "Lernprofil-Sperre beschädigt.".to_owned())?;
+        *learning = store;
+        Ok(())
+    }
+
+    pub fn learning_store(&self) -> Result<VehicleLearningStore, String> {
+        self.learning.lock().map_err(|_| "Lernprofil-Sperre beschädigt.".to_owned()).map(|s| s.clone())
+    }
+}
