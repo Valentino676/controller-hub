@@ -3,9 +3,9 @@ name: Windows 11 validation
 on:
   workflow_dispatch:
   push:
-    branches: [dev, main, feature/fivem-audio-telemetry-prototype]
+    branches: [dev, main, feature/fivem-audio-telemetry-prototype, feature/gta-legacy-vehicle-reference]
   pull_request:
-    branches: [dev, main]
+    branches: [dev, main, feature/fivem-enhanced-telemetry-haptics]
 
 permissions:
   contents: read
@@ -28,7 +28,7 @@ jobs:
           dotnet-version: 10.0.x
 
       - name: Build and verify the pinned HIDMaestro XInput helper
-        if: github.ref_name == 'dev' || github.base_ref == 'dev' || github.ref_name == 'feature/fivem-audio-telemetry-prototype'
+        if: github.ref_name == 'dev' || github.base_ref == 'dev' || github.base_ref == 'feature/fivem-enhanced-telemetry-haptics' || github.ref_name == 'feature/fivem-audio-telemetry-prototype' || github.ref_name == 'feature/gta-legacy-vehicle-reference'
         uses: ./.github/actions/build-fivem-helper
 
       - uses: dtolnay/rust-toolchain@stable
@@ -53,7 +53,7 @@ jobs:
       - name: Build frontend for selected channel
         run: npm run build
         env:
-          VITE_FIVEM_ENABLED: ${{ (github.ref_name == 'dev' || github.base_ref == 'dev' || github.ref_name == 'feature/fivem-audio-telemetry-prototype') && 'true' || 'false' }}
+          VITE_FIVEM_ENABLED: ${{ (github.ref_name == 'dev' || github.base_ref == 'dev' || github.base_ref == 'feature/fivem-enhanced-telemetry-haptics' || github.ref_name == 'feature/fivem-audio-telemetry-prototype' || github.ref_name == 'feature/gta-legacy-vehicle-reference') && 'true' || 'false' }}
 
       - name: Run Rust tests for both feature sets
         run: |
@@ -68,7 +68,7 @@ jobs:
         run: npm run tauri build -- --config src-tauri/tauri.conf.json --bundles nsis
 
       - name: Build development FiveM test installer
-        if: github.ref_name == 'dev' || github.base_ref == 'dev' || github.ref_name == 'feature/fivem-audio-telemetry-prototype'
+        if: github.ref_name == 'dev' || github.base_ref == 'dev' || github.base_ref == 'feature/fivem-enhanced-telemetry-haptics' || github.ref_name == 'feature/fivem-audio-telemetry-prototype' || github.ref_name == 'feature/gta-legacy-vehicle-reference'
         run: npm run tauri build -- --config src-tauri/tauri.fivem-test.conf.json --features fivem-xinput --bundles nsis
 
       - name: Upload stable Windows installer
@@ -81,7 +81,7 @@ jobs:
           retention-days: 14
 
       - name: Upload development FiveM test installer
-        if: github.ref_name == 'dev' || github.base_ref == 'dev' || github.ref_name == 'feature/fivem-audio-telemetry-prototype'
+        if: github.ref_name == 'dev' || github.base_ref == 'dev' || github.base_ref == 'feature/fivem-enhanced-telemetry-haptics' || github.ref_name == 'feature/fivem-audio-telemetry-prototype' || github.ref_name == 'feature/gta-legacy-vehicle-reference'
         uses: actions/upload-artifact@v4
         with:
           name: controller-hub-dev-fivem-windows-x64
