@@ -4,6 +4,7 @@ mod controller;
 mod diagnostics;
 mod games;
 mod haptics;
+mod fivem_bridge;
 
 
 use serde::Serialize;
@@ -176,12 +177,193 @@ fn get_fivem_xinput_status(output: State<'_, VirtualOutputState>) -> bool {
     output.is_running()
 }
 
+
+#[cfg(target_os = "windows")]
+#[tauri::command]
+async fn import_gta_vehicle_reference(
+    app: tauri::AppHandle,
+    edition: String,
+    vehicles_file_name: String,
+    handling_file_name: String,
+    vehicles_xml: String,
+    handling_xml: String,
+) -> Result<games::vehicle_reference::ImportReport, String> {
+    let edition = match edition.as_str() {
+        "legacy" => games::vehicle_reference::GameEdition::Legacy,
+        "enhanced" => games::vehicle_reference::GameEdition::Enhanced,
+        _ => return Err("GTA-Edition muss legacy oder enhanced sein.".into()),
+    };
+    let database = tauri::async_runtime::spawn_blocking(move || {
+        let mut imported = games::vehicle_meta_import::import_vehicle_meta(
+            &vehicles_xml, &handling_xml, vehicles_file_name, handling_file_name
+        )?;
+        imported.edition = edition;
+        let report = imported.validate()?;
+        Ok::<_, String>((imported, report))
+    }).await.map_err(|e| e.to_string())??;
+    let (database, report) = database;
+    let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || -> Result<games::vehicle_reference::ImportReport, String> {
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let file_name = match edition {
+            games::vehicle_reference::GameEdition::Legacy => "gta_legacy_vehicle_reference.json",
+            games::vehicle_reference::GameEdition::Enhanced => "gta_enhanced_vehicle_reference.json",
+        };
+        let target = dir.join(file_name);
+        let temp = dir.join(format!("{file_name}.tmp"));
+        let raw = serde_json::to_vec_pretty(&database).map_err(|e| e.to_string())?;
+        std::fs::write(&temp, raw).map_err(|e| e.to_string())?;
+
+        // Build the next registry in memory first; publish it only after both
+        // edition datasets validate, so a failed import keeps the old registry.
+        let other_edition = match edition {
+            games::vehicle_reference::GameEdition::Legacy => games::vehicle_reference::GameEdition::Enhanced,
+            games::vehicle_reference::GameEdition::Enhanced => games::vehicle_reference::GameEdition::Legacy,
+        };
+        let other_name = match other_edition {
+            games::vehicle_reference::GameEdition::Legacy => "gta_legacy_vehicle_reference.json",
+            games::vehicle_reference::GameEdition::Enhanced => "gta_enhanced_vehicle_reference.json",
+        };
+        let mut databases = vec![database.clone()];
+        let other_path = dir.join(other_name);
+        if other_path.exists() {
+            let other_raw = std::fs::read_to_string(other_path).map_err(|e| e.to_string())?;
+            let other: games::vehicle_reference::VehicleReferenceDatabase =
+                serde_json::from_str(&other_raw).map_err(|e| e.to_string())?;
+            if other.edition != other_edition { return Err("Stored reference edition mismatch.".into()); }
+            other.validate()?;
+            databases.push(other);
+        }
+        games::vehicle_reference::set_reference_databases(databases)?;
+        replace_file_atomically(&temp, &target)?;
+        Ok(report)
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[cfg(target_os = "windows")]
+#[tauri::command]
+async fn load_gta_vehicle_reference(
+    app: tauri::AppHandle,
+) -> Result<Vec<games::vehicle_reference::ImportReport>, String> {
+    let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || -> Result<Vec<games::vehicle_reference::ImportReport>, String> {
+        let mut databases = Vec::new();
+        for (edition, file_name) in [
+            (games::vehicle_reference::GameEdition::Legacy, "gta_legacy_vehicle_reference.json"),
+            (games::vehicle_reference::GameEdition::Enhanced, "gta_enhanced_vehicle_reference.json"),
+        ] {
+            let path = dir.join(file_name);
+            if !path.exists() { continue; }
+            let raw = std::fs::read_to_string(path).map_err(|e| format!("Fahrzeugreferenz konnte nicht gelesen werden: {e}"))?;
+            let database: games::vehicle_reference::VehicleReferenceDatabase =
+                serde_json::from_str(&raw).map_err(|e| format!("Fahrzeugreferenz ist beschädigt: {e}"))?;
+            if database.edition != edition {
+                return Err("Gespeicherte Fahrzeugreferenz enthält eine falsche GTA-Edition.".into());
+            }
+            databases.push(database);
+        }
+        let reports = databases.iter().map(|db| db.validate()).collect::<Result<Vec<_>, _>>()?;
+        games::vehicle_reference::set_reference_databases(databases)?;
+        Ok(reports)
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[cfg(target_os = "windows")]
+#[tauri::command]
+async fn start_fivem_telemetry(
+    app: tauri::AppHandle,
+    runtime: State<'_, games::telemetry_runtime::FiveMTelemetryRuntime>,
+) -> Result<games::telemetry_runtime::FiveMTelemetrySnapshot, String> {
+    let pid = tauri::async_runtime::spawn_blocking(games::detection::find_fivem_process_id)
+        .await.map_err(|e| e.to_string())??
+        .ok_or("FiveM-GTA-Prozess wurde nicht gefunden.")?;
+    let runtime = runtime.inner().clone();
+    // Load the edition-separated GTA references and persisted role stores away
+    // from the UI thread, then start the shared capture session.
+    let _reference_reports = load_gta_vehicle_reference(app.clone()).await?;
+    let app_for_store = app.clone();
+    let store = tauri::async_runtime::spawn_blocking(move || -> Result<Option<games::vehicle_learning::VehicleLearningStores>, String> {
+        let dir = app_for_store.path().app_config_dir().map_err(|e| e.to_string())?;
+        let file = dir.join("fivem_vehicle_profiles.json");
+        if !file.exists() { return Ok(None); }
+        let raw = std::fs::read_to_string(file).map_err(|e| format!("Fahrzeug-Lernprofile konnten nicht gelesen werden: {e}"))?;
+        let parsed = serde_json::from_str(&raw).map_err(|e| format!("Fahrzeug-Lernprofile sind beschädigt: {e}"))?;
+        Ok(Some(parsed))
+    }).await.map_err(|e| e.to_string())??;
+    if let Some(store) = store { runtime.set_learning_store(store)?; }
+    runtime.start(pid)?;
+    runtime.snapshot()
+}
+
+#[cfg(target_os = "windows")]
+#[tauri::command]
+async fn stop_fivem_telemetry(
+    runtime: State<'_, games::telemetry_runtime::FiveMTelemetryRuntime>,
+) -> Result<(), String> {
+    let runtime = runtime.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || runtime.stop())
+        .await
+        .map_err(|error| format!("FiveM-Telemetrie konnte nicht sicher beendet werden: {error}"))?
+}
+
+#[cfg(target_os = "windows")]
+#[tauri::command]
+fn get_fivem_telemetry_snapshot(
+    runtime: State<'_, games::telemetry_runtime::FiveMTelemetryRuntime>,
+) -> Result<games::telemetry_runtime::FiveMTelemetrySnapshot, String> { runtime.snapshot() }
+
+#[cfg(target_os = "windows")]
+fn replace_file_atomically(source: &std::path::Path, destination: &std::path::Path) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
+    const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn MoveFileExW(existing_file_name: *const u16, new_file_name: *const u16, flags: u32) -> i32;
+    }
+    let source_wide: Vec<u16> = source.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let destination_wide: Vec<u16> = destination.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let result = unsafe {
+        MoveFileExW(
+            source_wide.as_ptr(),
+            destination_wide.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    };
+    if result == 0 {
+        Err(format!("Fahrzeug-Lernprofile konnten nicht sicher ersetzt werden: {}", std::io::Error::last_os_error()))
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "windows")]
+#[tauri::command]
+async fn label_fivem_vehicle(
+    app: tauri::AppHandle,
+    runtime: State<'_, games::telemetry_runtime::FiveMTelemetryRuntime>,
+    label: String,
+) -> Result<usize, String> {
+    let runtime_for_learning = runtime.inner().clone();
+    let store = tauri::async_runtime::spawn_blocking(move || runtime_for_learning.label_current_vehicle(&label))
+        .await.map_err(|e| e.to_string())??;
+    let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || -> Result<usize, String> {
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let target = dir.join("fivem_vehicle_profiles.json");
+        let temp = dir.join("fivem_vehicle_profiles.json.tmp");
+        let raw = serde_json::to_vec_pretty(&store).map_err(|e| e.to_string())?;
+        std::fs::write(&temp, raw).map_err(|e| e.to_string())?;
+        replace_file_atomically(&temp, &target)?;
+        Ok(store.self_store.profiles.len() + store.ambient_store.profiles.len())
+    }).await.map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 async fn get_game_profiles(
     app: tauri::AppHandle,
 ) -> Result<Vec<games::profile::GameProfile>, String> {
     let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
-
     tauri::async_runtime::spawn_blocking(
         move || -> Result<Vec<games::profile::GameProfile>, String> {
             let file = dir.join("profiles.json");
@@ -194,6 +376,12 @@ async fn get_game_profiles(
     )
     .await
     .map_err(|error| format!("Spielprofile konnten nicht geladen werden: {error}"))?
+}
+
+#[tauri::command]
+async fn get_fivem_process_id() -> Result<Option<u32>, String> {
+    tauri::async_runtime::spawn_blocking(games::detection::find_fivem_process_id)
+        .await.map_err(|error| format!("FiveM-PID-Erkennung konnte nicht abgeschlossen werden: {error}"))?
 }
 
 #[tauri::command]
@@ -298,9 +486,17 @@ pub fn run() {
     let controller_service = controller::ControllerService::new()
         .expect("HID-Controller-Dienst konnte nicht initialisiert werden");
 
+    // Shared local telemetry runtime: bridge events and UI snapshots must use
+    // the same session state. Both handles share the same bounded mutex state.
+    let telemetry_runtime = games::telemetry_runtime::FiveMTelemetryRuntime::default();
+    // Both bridge and Tauri state share the same bounded runtime interior.
+    // The bridge is independent of the HID input worker.
+    fivem_bridge::start(controller_service.clone(), std::sync::Arc::new(telemetry_runtime.clone()));
+
     diagnostics::record("native", "controller_service_created");
     let builder = tauri::Builder::default()
         .manage(controller_service)
+        .manage(telemetry_runtime.clone())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init());
 
@@ -353,6 +549,13 @@ pub fn run() {
         get_game_profiles,
         get_running_game_profile,
         is_fivem_running,
+        get_fivem_process_id,
+        start_fivem_telemetry,
+        stop_fivem_telemetry,
+        get_fivem_telemetry_snapshot,
+        import_gta_vehicle_reference,
+        load_gta_vehicle_reference,
+        label_fivem_vehicle,
         save_game_profile
     ]);
 
@@ -372,6 +575,13 @@ pub fn run() {
         test_controller_rumble,
         get_game_profiles,
         get_running_game_profile,
+        get_fivem_process_id,
+        start_fivem_telemetry,
+        stop_fivem_telemetry,
+        get_fivem_telemetry_snapshot,
+        import_gta_vehicle_reference,
+        load_gta_vehicle_reference,
+        label_fivem_vehicle,
         save_game_profile
     ]);
 

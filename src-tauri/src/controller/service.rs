@@ -3,7 +3,7 @@ use super::model::{
     DetectedController, InputCapabilities,
 };
 use std::sync::{mpsc, Arc, Condvar, Mutex};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use std::collections::VecDeque;
@@ -19,6 +19,8 @@ use std::ffi::CString;
 pub struct ControllerService {
     // Drop producers first, then input discovery, then the independent output worker.
     haptics: Arc<HapticWorkerHandle>,
+    haptics_enabled: Arc<AtomicBool>,
+    haptics_intensity: Arc<AtomicU8>,
     worker: Arc<WorkerHandle>,
     output: Arc<OutputWorkerHandle>,
     latest_report: Arc<(Mutex<Option<([u8; 64], std::time::Instant)>>, Condvar)>,
@@ -314,12 +316,16 @@ impl ControllerService {
             .map_err(|error| format!("HID-Controller-Dienst konnte nicht gestartet werden: {error}"))?;
 
         let haptics = Arc::new(HapticWorkerHandle::new(output_sender)?);
+        let haptics_enabled = Arc::new(AtomicBool::new(false));
+        let haptics_intensity = Arc::new(AtomicU8::new(70));
 
         Ok(Self {
             latest_report,
             state_cache,
             latency_metrics,
             haptics,
+            haptics_enabled,
+            haptics_intensity,
             worker: Arc::new(WorkerHandle {
                 sender,
                 join: Mutex::new(Some(join)),
@@ -417,12 +423,36 @@ impl ControllerService {
             enabled,
             intensity: f32::from(intensity_percent) / 100.0,
             ..HapticProfile::default()
-        })
+        })?;
+        self.haptics_enabled.store(enabled, Ordering::Release);
+        self.haptics_intensity.store(intensity_percent, Ordering::Release);
+        if !enabled {
+            self.output.sender.send(OutputCommand::VehicleTriggers { throttle: 0, brake: 0 })
+                .map_err(|error| format!("Trigger-Reset beim Deaktivieren fehlgeschlagen: {error}"))?;
+        }
+        Ok(())
     }
 
     /// Non-blocking event entry point for future game integrations.
     pub fn submit_haptic_event(&self, kind: HapticEventKind, intensity: f32) -> Result<(), String> {
         self.haptics.submit(HapticEvent { kind, intensity, occurred_at_ms: 0 })
+    }
+
+    /// Update the independent R2 accelerator and L2 brake resistance from normalized FiveM controls.
+    pub fn set_vehicle_trigger_input(&self, throttle: f32, brake: f32) -> Result<(), String> {
+        if !throttle.is_finite() || !brake.is_finite() {
+            return Err("Ungültige Fahrzeug-Triggerdaten.".into());
+        }
+        if !self.haptics_enabled.load(Ordering::Acquire) {
+            self.output.sender.send(OutputCommand::VehicleTriggers { throttle: 0, brake: 0 })
+                .map_err(|error| format!("Trigger-Reset fehlgeschlagen: {error}"))?;
+            return Ok(());
+        }
+        let intensity = f32::from(self.haptics_intensity.load(Ordering::Acquire)) / 100.0;
+        let throttle = (throttle.clamp(0.0, 1.0) * intensity * 255.0).round() as u8;
+        let brake = (brake.clamp(0.0, 1.0) * intensity * 255.0).round() as u8;
+        self.output.sender.send(OutputCommand::VehicleTriggers { throttle, brake })
+            .map_err(|error| format!("Fahrzeug-Trigger konnten nicht übergeben werden: {error}"))
     }
 
     pub fn test_rumble(&self) -> Result<(), String> {

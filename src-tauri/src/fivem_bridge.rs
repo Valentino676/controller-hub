@@ -1,0 +1,371 @@
+//! Localhost-only, versioned game-event ingress. Adapters submit normalized events here.
+//! The bridge is isolated from the controller input worker and never writes HID input.
+use crate::controller::ControllerService;
+use crate::haptics::HapticEventKind;
+use crate::games::telemetry_runtime::FiveMTelemetryRuntime;
+use std::io::{BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+const ADDRESS: &str = "127.0.0.1:47831";
+const MAX_BODY_BYTES: usize = 1024;
+const MAX_HEADER_BYTES: usize = 8192;
+const MAX_HEADER_COUNT: usize = 32;
+const MAX_REQUEST_LINE_BYTES: usize = 256;
+const MAX_REQUESTS_PER_SECOND: u32 = 30;
+const VEHICLE_WATCHDOG: Duration = Duration::from_millis(750);
+const WATCHDOG_TICK: Duration = Duration::from_millis(100);
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IncomingEvent {
+    #[serde(default = "default_schema_version")]
+    schema_version: u8,
+    #[serde(default = "default_source")]
+    source: String,
+    event: String,
+    #[serde(default)]
+    intensity: f32,
+    #[serde(default)]
+    throttle: f32,
+    #[serde(default)]
+    brake: f32,
+    #[serde(default)]
+    speed_kmh: Option<f32>,
+    #[serde(default)]
+    rpm: Option<f32>,
+    #[serde(default)]
+    gear: Option<i8>,
+    #[serde(default)]
+    vehicle_model_hash: Option<i64>,
+    #[serde(default)]
+    engine_rev_ratio: Option<f32>,
+    #[serde(default)]
+    is_driver: bool,
+    #[serde(default)]
+    driving_vehicle: bool,
+    #[serde(default)]
+    seated_vehicle: bool,
+}
+fn default_schema_version() -> u8 { 1 }
+fn default_source() -> String { "legacy-fivem".to_string() }
+
+fn normalize_vehicle_model_hash(value: i64) -> Option<i32> {
+    if value < i32::MIN as i64 || value > u32::MAX as i64 {
+        return None;
+    }
+    Some(value as u32 as i32)
+}
+
+#[derive(Default)]
+struct RateWindow { started_at: Option<Instant>, requests: u32 }
+
+struct BridgeState {
+    last_vehicle_heartbeat: Mutex<Option<Instant>>,
+    rate_window: Mutex<RateWindow>,
+}
+impl BridgeState {
+    fn new() -> Self {
+        Self { last_vehicle_heartbeat: Mutex::new(None), rate_window: Mutex::new(RateWindow::default()) }
+    }
+    fn allow_request(&self) -> bool {
+        let now = Instant::now();
+        let mut w = self.rate_window.lock().unwrap_or_else(|p| p.into_inner());
+        if w.started_at.map_or(true, |at| now.duration_since(at) >= Duration::from_secs(1)) {
+            w.started_at = Some(now);
+            w.requests = 0;
+        }
+        if w.requests >= MAX_REQUESTS_PER_SECOND { return false; }
+        w.requests += 1;
+        true
+    }
+    fn heartbeat(&self) {
+        *self.last_vehicle_heartbeat.lock().unwrap_or_else(|p| p.into_inner()) = Some(Instant::now());
+    }
+    fn heartbeat_is_fresh(&self) -> bool {
+        self.last_vehicle_heartbeat.lock().unwrap_or_else(|p| p.into_inner())
+            .is_some_and(|at| at.elapsed() <= VEHICLE_WATCHDOG)
+    }
+    fn clear_heartbeat(&self) {
+        *self.last_vehicle_heartbeat.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    }
+}
+
+pub fn start(service: ControllerService, telemetry: Arc<FiveMTelemetryRuntime>) {
+    let state = Arc::new(BridgeState::new());
+    let watchdog_state = Arc::clone(&state);
+    let watchdog_service = service.clone();
+    let _ = thread::Builder::new().name("controller-hub-game-event-watchdog".into()).spawn(move || {
+        let mut reset_sent = true;
+        loop {
+            thread::sleep(WATCHDOG_TICK);
+            let last = *watchdog_state.last_vehicle_heartbeat.lock().unwrap_or_else(|p| p.into_inner());
+            let expired = last.map_or(false, |at| at.elapsed() > VEHICLE_WATCHDOG);
+            if expired && !reset_sent {
+                if let Err(error) = watchdog_service.set_vehicle_trigger_input(0.0, 0.0) {
+                    crate::diagnostics::record("game_bridge", &format!("watchdog_reset_failed error={error}"));
+                } else {
+                    crate::diagnostics::record("game_bridge", "vehicle_watchdog_reset");
+                }
+                watchdog_state.clear_heartbeat();
+                reset_sent = true;
+            } else if last.is_some() && !expired {
+                reset_sent = false;
+            }
+        }
+    });
+
+    let _ = thread::Builder::new().name("controller-hub-game-event-bridge".into()).spawn(move || {
+        let listener = match TcpListener::bind(ADDRESS) {
+            Ok(listener) => listener,
+            Err(error) => {
+                crate::diagnostics::record("game_bridge", &format!("listener_unavailable address={ADDRESS} error={error}"));
+                return;
+            }
+        };
+        crate::diagnostics::record("game_bridge", &format!("listening address={ADDRESS}"));
+        for incoming in listener.incoming() {
+            match incoming {
+                Ok(stream) => handle_connection(stream, &service, &state, &telemetry),
+                Err(error) => crate::diagnostics::record("game_bridge", &format!("accept_failed error={error}")),
+            }
+        }
+    });
+}
+
+fn handle_connection(stream: TcpStream, service: &ControllerService, state: &BridgeState, telemetry: &FiveMTelemetryRuntime) {
+    let peer = match stream.peer_addr() {
+        Ok(peer) if peer.ip().is_loopback() => peer,
+        _ => return,
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(300)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(300)));
+    let mut reader = BufReader::new(stream);
+    let mut request_line = Vec::new();
+    if read_bounded_line(&mut reader, &mut request_line, MAX_REQUEST_LINE_BYTES).is_err() { return; }
+    let request = match std::str::from_utf8(&request_line) {
+        Ok(line) => line.trim_end_matches(&['\r', '\n'][..]),
+        Err(_) => { respond(reader.get_mut(), "400 Bad Request", None); return; }
+    };
+    let mut parts = request.split_whitespace();
+    if parts.next() != Some("POST") || parts.next() != Some("/event") || parts.next() != Some("HTTP/1.1") {
+        respond(reader.get_mut(), "404 Not Found", None);
+        return;
+    }
+
+    let mut content_length = None;
+    let mut content_length_seen = false;
+    let mut origin: Option<String> = None;
+    let mut total_header_bytes = 0usize;
+    let mut header_count = 0usize;
+    let mut header = Vec::new();
+    loop {
+        header.clear();
+        if read_bounded_line(&mut reader, &mut header, MAX_HEADER_BYTES).is_err() { return; }
+        total_header_bytes = total_header_bytes.saturating_add(header.len());
+        header_count += 1;
+        if total_header_bytes > MAX_HEADER_BYTES || header_count > MAX_HEADER_COUNT {
+            respond(reader.get_mut(), "431 Request Header Fields Too Large", None);
+            return;
+        }
+        if header == b"\r\n" || header == b"\n" { break; }
+        let Ok(line) = std::str::from_utf8(&header) else {
+            respond(reader.get_mut(), "400 Bad Request", None);
+            return;
+        };
+        let Some((name, value)) = line.trim_end_matches(&['\r', '\n'][..]).split_once(':') else {
+            respond(reader.get_mut(), "400 Bad Request", None);
+            return;
+        };
+        if name.eq_ignore_ascii_case("transfer-encoding") {
+            respond(reader.get_mut(), "400 Bad Request", None);
+            return;
+        }
+        if name.eq_ignore_ascii_case("content-length") {
+            if content_length_seen {
+                respond(reader.get_mut(), "400 Bad Request", None);
+                return;
+            }
+            content_length_seen = true;
+            let Ok(parsed_length) = value.trim().parse::<usize>() else {
+                respond(reader.get_mut(), "400 Bad Request", None);
+                return;
+            };
+            content_length = Some(parsed_length);
+        }
+        if name.eq_ignore_ascii_case("origin") { origin = Some(value.trim().to_string()); }
+    }
+
+    // This listener is for the FiveM NUI adapter only. A loopback POST from
+    // an arbitrary website must not be able to trigger local haptics (simple
+    // text/plain requests do not require a browser CORS preflight).
+    if !origin.as_deref().is_some_and(is_allowed_nui_origin) {
+        respond(reader.get_mut(), "403 Forbidden", None);
+        return;
+    }
+
+    let Some(length) = content_length.filter(|n| *n > 0 && *n <= MAX_BODY_BYTES) else {
+        respond(reader.get_mut(), "413 Payload Too Large", origin.as_deref());
+        return;
+    };
+    if !state.allow_request() {
+        respond(reader.get_mut(), "429 Too Many Requests", origin.as_deref());
+        return;
+    }
+    let mut body = vec![0u8; length];
+    if reader.read_exact(&mut body).is_err() {
+        respond(reader.get_mut(), "400 Bad Request", origin.as_deref());
+        return;
+    }
+
+    let event: IncomingEvent = match serde_json::from_slice(&body) {
+        Ok(event) => event,
+        Err(_) => { respond(reader.get_mut(), "400 Bad Request", origin.as_deref()); return; }
+    };
+    if event.schema_version != 1 || !matches!(event.source.as_str(), "fivem" | "legacy-fivem") {
+        respond(reader.get_mut(), "400 Bad Request", origin.as_deref());
+        return;
+    }
+    // Previous adapter messages remain available for legacy damage feedback,
+    // but only the explicit current adapter schema may carry driving controls.
+    if matches!(event.event.as_str(), "vehicle.state" | "vehicle") && event.source != "fivem" {
+        respond(reader.get_mut(), "403 Forbidden", origin.as_deref());
+        return;
+    }
+
+    match event.event.as_str() {
+        "vehicle.state" | "vehicle" => {
+            if !event.throttle.is_finite() || !event.brake.is_finite()
+                || !(0.0..=1.0).contains(&event.throttle) || !(0.0..=1.0).contains(&event.brake) {
+                respond(reader.get_mut(), "400 Bad Request", origin.as_deref());
+                return;
+            }
+            if event.speed_kmh.is_some_and(|v| !v.is_finite() || !(0.0..=600.0).contains(&v))
+                || event.rpm.is_some_and(|v| !v.is_finite() || !(0.0..=30_000.0).contains(&v))
+                || event.engine_rev_ratio.is_some_and(|v| !v.is_finite() || !(0.0..=1.0).contains(&v))
+                || event.gear.is_some_and(|v| !(-1..=16).contains(&v))
+                // GTA model hashes are unsigned 32-bit values; some runtimes
+                // serialize them as signed i32, others as positive u32.
+                || event.vehicle_model_hash.is_some_and(|v| normalize_vehicle_model_hash(v).is_none()) {
+                respond(reader.get_mut(), "400 Bad Request", origin.as_deref());
+                return;
+            }
+            state.heartbeat();
+            telemetry.ingest_bridge_vehicle_state(
+                event.source.clone(), event.throttle, event.brake,
+                event.speed_kmh, event.rpm, event.gear, event.vehicle_model_hash.and_then(normalize_vehicle_model_hash), event.engine_rev_ratio, event.is_driver && event.driving_vehicle, event.seated_vehicle,
+            );
+            // Vehicle output is only applied after the shared fusion gate confirms
+            // a fresh local self sample. Never let raw adapter input bypass fusion.
+            let fused = match telemetry.snapshot() {
+                Ok(snapshot) => snapshot,
+                Err(error) => {
+                    crate::diagnostics::record("game_bridge", &format!("telemetry_snapshot_failed error={error}"));
+                    respond(reader.get_mut(), "503 Service Unavailable", origin.as_deref());
+                    return;
+                }
+            };
+            let (throttle, brake) = if state.heartbeat_is_fresh()
+                && fused.self_learning_authorized
+                && fused.fused_telemetry.may_drive_self_haptics
+                && fused.attribution.may_drive_self_haptics {
+                fused.adaptive_triggers.map(|value|
+                    (value.throttle_resistance, value.brake_resistance)
+                ).unwrap_or((0.0, 0.0))
+            } else { (0.0, 0.0) };
+            match service.set_vehicle_trigger_input(throttle, brake) {
+                Ok(()) => {
+                    respond(reader.get_mut(), "204 No Content", origin.as_deref());
+                }
+                Err(error) => {
+                    crate::diagnostics::record("game_bridge", &format!("vehicle_state_rejected error={error}"));
+                    respond(reader.get_mut(), "503 Service Unavailable", origin.as_deref());
+                }
+            }
+        }
+        "player.damage" | "damage" => {
+            if !matches!(event.source.as_str(), "fivem" | "legacy-fivem") {
+                respond(reader.get_mut(), "403 Forbidden", origin.as_deref());
+                return;
+            }
+            if !event.intensity.is_finite() || !(0.0..=1.0).contains(&event.intensity) {
+                respond(reader.get_mut(), "400 Bad Request", origin.as_deref());
+                return;
+            }
+            match service.submit_haptic_event(HapticEventKind::Damage, event.intensity) {
+                Ok(()) => {
+                    crate::diagnostics::record("game_bridge", &format!("event_accepted source={} type=player.damage peer={}", event.source, peer.ip()));
+                    respond(reader.get_mut(), "204 No Content", origin.as_deref());
+                }
+                Err(error) => {
+                    crate::diagnostics::record("game_bridge", &format!("event_rejected error={error}"));
+                    respond(reader.get_mut(), "503 Service Unavailable", origin.as_deref());
+                }
+            }
+        }
+        _ => respond(reader.get_mut(), "422 Unprocessable Entity", origin.as_deref()),
+    }
+}
+
+fn read_bounded_line<R: Read>(reader: &mut R, line: &mut Vec<u8>, limit: usize) -> std::io::Result<()> {
+    let mut byte = [0u8; 1];
+    loop {
+        reader.read_exact(&mut byte)?;
+        line.push(byte[0]);
+        if line.len() > limit { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "line too long")); }
+        if byte[0] == b'\n' { return Ok(()); }
+    }
+}
+
+fn is_allowed_nui_origin(origin: &str) -> bool {
+    // The adapter folder/resource name is intentionally fixed. Accepting any
+    // cfx-nui-* origin would let an unrelated server resource submit localhost
+    // events and potentially trigger local haptics.
+    origin == "https://cfx-nui-fivem-resource"
+}
+
+fn respond(stream: &mut TcpStream, status: &str, origin: Option<&str>) {
+    let allowed_origin = origin.filter(|value| is_allowed_nui_origin(value));
+    let cors = allowed_origin.map(|value| format!("Access-Control-Allow-Origin: {value}\r\nVary: Origin\r\n")).unwrap_or_default();
+    let body = if status == "204 No Content" { "" } else { " " };
+    let response = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n{cors}\r\n{body}", body.len());
+    let _ = stream.write_all(response.as_bytes());
+}
+
+
+#[cfg(test)]
+mod origin_tests {
+    use super::is_allowed_nui_origin;
+
+    #[test]
+    fn accepts_only_plain_fivem_nui_resource_origins() {
+        assert!(is_allowed_nui_origin("https://cfx-nui-fivem-resource"));
+        assert!(!is_allowed_nui_origin("https://cfx-nui-controller-hub"));
+        assert!(!is_allowed_nui_origin("https://cfx-nui-unrelated_resource"));
+        assert!(!is_allowed_nui_origin("https://example.com"));
+        assert!(!is_allowed_nui_origin("https://cfx-nui-resource.example.com"));
+        assert!(!is_allowed_nui_origin("https://cfx-nui-resource:443"));
+        assert!(!is_allowed_nui_origin("https://cfx-nui-"));
+        assert!(!is_allowed_nui_origin("null"));
+    }
+}
+
+
+#[cfg(test)]
+mod vehicle_hash_tests {
+    use super::normalize_vehicle_model_hash;
+
+    #[test]
+    fn accepts_signed_and_unsigned_gta_hash_representations() {
+        assert_eq!(normalize_vehicle_model_hash(0xB779A091), Some(0xB779A091u32 as i32));
+        assert_eq!(normalize_vehicle_model_hash(0xB779A091u32 as i32 as i64), Some(0xB779A091u32 as i32));
+    }
+
+    #[test]
+    fn rejects_values_outside_the_gta_u32_hash_range() {
+        assert_eq!(normalize_vehicle_model_hash(i32::MIN as i64 - 1), None);
+        assert_eq!(normalize_vehicle_model_hash(u32::MAX as i64 + 1), None);
+    }
+}

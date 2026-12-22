@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Controller Hub Game Event Adapter</title>
+</head>
+<body>
+<script>
+  const endpoint = 'http://127.0.0.1:47831/event';
+  const MIN_VEHICLE_INTERVAL_MS = 200;
+  let lastVehiclePostAt = 0;
+  let vehiclePostInFlight = false;
+  let pendingVehiclePayload = null;
+  let vehicleFlushTimer = null;
+
+  function queueVehiclePayload(payload) {
+    // Keep only the newest state. This is bounded to one item and ensures
+    // seat-exit / driver-loss resets are not silently discarded during a POST.
+    pendingVehiclePayload = payload;
+    flushVehiclePayload();
+  }
+
+  function flushVehiclePayload() {
+    if (vehiclePostInFlight || pendingVehiclePayload === null || vehicleFlushTimer !== null) return;
+    const waitMs = Math.max(0, MIN_VEHICLE_INTERVAL_MS - (Date.now() - lastVehiclePostAt));
+    if (waitMs > 0) {
+      vehicleFlushTimer = window.setTimeout(() => {
+        vehicleFlushTimer = null;
+        flushVehiclePayload();
+      }, waitMs);
+      return;
+    }
+
+    const payload = pendingVehiclePayload;
+    pendingVehiclePayload = null;
+    vehiclePostInFlight = true;
+    lastVehiclePostAt = Date.now();
+
+    fetch(endpoint, {
+      method: 'POST',
+      mode: 'cors',
+      headers: { 'Content-Type': 'text/plain' },
+      body: JSON.stringify(payload),
+      cache: 'no-store'
+    }).catch(() => {
+      // The desktop watchdog releases adaptive triggers if this adapter disappears.
+    }).finally(() => {
+      vehiclePostInFlight = false;
+      // If a newer state arrived during the request, send that one next.
+      flushVehiclePayload();
+    });
+  }
+
+  window.addEventListener('message', (event) => {
+    const message = event.data;
+    if (!message) return;
+
+    if (message.type === 'controller-hub:damage') {
+      const payload = {
+        schema_version: 1,
+        source: 'fivem',
+        event: 'player.damage',
+        intensity: Number(message.intensity)
+      };
+      fetch(endpoint, {
+        method: 'POST',
+        mode: 'cors',
+        headers: { 'Content-Type': 'text/plain' },
+        body: JSON.stringify(payload),
+        cache: 'no-store'
+      }).catch(() => {
+        // Damage feedback is best-effort; vehicle safety uses its own watchdog.
+      });
+      return;
+    }
+
+    if (message.type !== 'controller-hub:vehicle') return;
+    queueVehiclePayload({
+      schema_version: 1,
+      source: 'fivem',
+      event: 'vehicle.state',
+      throttle: Number(message.throttle),
+      brake: Number(message.brake),
+      speed_kmh: message.speedKmh != null && Number.isFinite(Number(message.speedKmh)) ? Number(message.speedKmh) : null,
+      gear: message.gear != null && Number.isFinite(Number(message.gear)) ? Number(message.gear) : null,
+      vehicle_model_hash: message.vehicleModelHash != null && Number.isInteger(Number(message.vehicleModelHash)) ? Number(message.vehicleModelHash) : null,
+      engine_rev_ratio: message.engineRevRatio != null && Number.isFinite(Number(message.engineRevRatio)) ? Number(message.engineRevRatio) : null,
+      is_driver: message.isDriver === true,
+      driving_vehicle: message.drivingVehicle === true,
+      seated_vehicle: message.seatedVehicle === true
+    });
+  });
+</script>
+</body>
+</html>
