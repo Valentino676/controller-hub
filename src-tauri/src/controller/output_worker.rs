@@ -273,7 +273,12 @@ impl OutputRuntime {
         self.write_feedback(super::output::startup_leds())?;
         // A reconnect may follow an interrupted disconnect where the previous
         // trigger-reset report could not be delivered. Start from a neutral state.
-        self.write_feedback(super::output::trigger_reset())
+        self.write_feedback(super::output::trigger_reset())?;
+        // The trigger cache describes the physical controller, not the last
+        // requested game value. Reconnection has just forced both triggers Off,
+        // so invalidate the cache and require the next live sample to re-apply it.
+        self.vehicle_triggers = None;
+        Ok(())
     }
 
     #[cfg(target_os = "windows")]
