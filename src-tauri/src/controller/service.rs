@@ -179,17 +179,22 @@ pub(super) struct HapticOutputCompletion {
 const HAPTIC_OUTPUT_DEADLINE: Duration = Duration::from_millis(500);
 
 fn record_haptic_completion(completion: HapticOutputCompletion) {
-    crate::diagnostics::record(
-        "haptics_output",
-        &format!(
-            "completion id={} delivered={} deadline_missed={} dispatch_latency_ms={:.3} error={}",
-            completion.request_id,
-            completion.delivered,
-            completion.deadline_missed,
-            completion.dispatch_latency_ms,
-            completion.error.as_deref().unwrap_or("none"),
-        ),
-    );
+    // Successful rumble completions are the normal hot path. Do not perform
+    // synchronous file I/O for every pulse on the Haptic Worker; retain
+    // diagnostics only for exceptional delivery outcomes.
+    if !completion.delivered || completion.deadline_missed {
+        crate::diagnostics::record(
+            "haptics_output",
+            &format!(
+                "completion id={} delivered={} deadline_missed={} dispatch_latency_ms={:.3} error={}",
+                completion.request_id,
+                completion.delivered,
+                completion.deadline_missed,
+                completion.dispatch_latency_ms,
+                completion.error.as_deref().unwrap_or("none"),
+            ),
+        );
+    }
 }
 
 struct HapticWorkerHandle {
