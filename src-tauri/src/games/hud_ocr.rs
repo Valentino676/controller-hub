@@ -82,15 +82,27 @@ fn parse_gear(value: &str) -> Option<i8> {
 pub fn recognize_bgra(width: u32, height: u32, pixels: &[u8]) -> Result<String, String> {
     use std::ptr::copy_nonoverlapping;
     use windows::{
-        core::initialize_mta,
+        core::Interface,
         Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap},
         Media::Ocr::OcrEngine,
         Storage::Streams::Buffer,
-        Win32::System::WinRT::IBufferByteAccess,
+        Win32::System::WinRT::{
+            IBufferByteAccess, RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED,
+        },
     };
 
-    let _apartment = initialize_mta()
-        .map_err(|error| format!("Windows OCR COM-Initialisierung fehlgeschlagen: {error}"))?;
+    // OCR is executed on its dedicated worker, never on the HID or UI thread.
+    // Initialize the Windows Runtime apartment for this call and always balance
+    // successful initialization, including every early-return path.
+    struct RoApartment;
+    impl Drop for RoApartment {
+        fn drop(&mut self) {
+            unsafe { RoUninitialize(); }
+        }
+    }
+    unsafe { RoInitialize(RO_INIT_MULTITHREADED) }
+        .map_err(|error| format!("Windows OCR Runtime-Initialisierung fehlgeschlagen: {error}"))?;
+    let _apartment = RoApartment;
     if width == 0 || height == 0 || width > i32::MAX as u32 || height > i32::MAX as u32 {
         return Err("HUD-Bildgröße ist ungültig.".into());
     }
@@ -130,7 +142,7 @@ pub fn recognize_bgra(width: u32, height: u32, pixels: &[u8]) -> Result<String, 
     ).map_err(|error| format!("OCR-Bitmap konnte nicht erstellt werden: {error}"))?;
     let result = engine.RecognizeAsync(&bitmap)
         .map_err(|error| format!("Windows-OCR konnte nicht gestartet werden: {error}"))?
-        .get()
+        .join()
         .map_err(|error| format!("Windows-OCR ist fehlgeschlagen: {error}"))?;
     result.Text()
         .map(|text| text.to_string())
