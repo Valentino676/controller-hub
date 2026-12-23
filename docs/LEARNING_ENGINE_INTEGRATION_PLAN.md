@@ -4,31 +4,31 @@ Status: PR #47 core, PR #48 host lifecycle, and PR #49 HID completion / learning
 
 ## Current architecture findings
 
-- `games::event_core::GameEventPipeline` validates adapter identity, event metadata, ordering, payload size, trust, and effective confidence. It is currently a module-level capability; the application startup path does not yet manage a shared pipeline instance.
+- `games::event_core::GameEventPipeline` validates adapter identity, event metadata, ordering, payload size, trust, and effective confidence. `controller::game_event_runtime::GameEventRuntime` now owns the shared pipeline as Tauri-managed application state and exposes adapter registration plus normalized event ingestion.
 - `haptics::HapticEngine` is a deterministic bounded event evaluator. It owns no HID handles and does not create threads.
 - `controller::HapticWorkerHandle` runs the Haptic Engine on its own thread and forwards compact rumble commands to the separate HID output worker.
 - `controller::OutputWorkerHandle` owns HID output and applies rumble / trigger commands. Its current command channel is one-way for haptic rumble; a successful channel send means queued, not physically delivered.
-- The FiveM bridge currently submits haptic events and vehicle trigger values directly through `ControllerService`. It must remain a game-specific producer and must not become a dependency of the universal Learning Engine.
+- The FiveM bridge continues to submit its existing haptic events and vehicle trigger values directly through `ControllerService`. It is deliberately not registered with the universal dispatcher and remains outside this integration.
 - The Learning Engine host is explicitly enabled by the user, persists its bounded local store, and attaches its ingress to the controller service. The universal dispatcher forwards only accepted events for which a registered adapter mapper returns an explicit haptic mapping. No concrete production adapter is registered yet.
 
 ## Required integration boundary
 
-1. A game adapter registers with the app-owned \`GameEventRuntime\`, together with a separate explicit haptic mapper, then submits native telemetry through its \`ingest\` method.
+1. A game adapter registers with the app-owned `GameEventRuntime`, together with a separate explicit haptic mapper, then submits native telemetry through its `ingest` method.
 2. Only an event returned as `AcceptedGameEvent` may be considered for learning. Rejected, stale, duplicate, low-trust, or malformed events must never reach the learning ingress.
 3. The host passes only `event.event_type` and `effective_confidence` to `LearningIngress`. Do not copy raw payloads, event IDs, process memory, source data, or game-specific objects into the learning store.
-4. \`GameEventRuntime\` invokes the registered mapper only after Event Core acceptance and submits the mapped haptic intent through \`ControllerService::submit_accepted_game_event\`. The Haptic Engine continues to process haptic events on its existing worker. Learning must not run inside that worker, the USB input worker, the HID output worker, or a FiveM bridge callback.
+4. `GameEventRuntime` invokes the registered mapper only after Event Core acceptance and submits the mapped haptic intent through `ControllerService::submit_accepted_game_event`. The Haptic Engine continues to process haptic events on its existing worker. Learning must not run inside that worker, the USB input worker, the HID output worker, or a FiveM bridge callback.
 5. The learning path receives a bounded, non-blocking observation only after the haptic decision/outcome is known. Queue-full or busy results are dropped; they must never back-pressure haptic or controller work.
 
 ## Technical outcome measurement gap
 
 The Haptic Worker now attaches a request ID, enqueue timestamp, 500 ms dispatch deadline, and bounded completion sender to each rumble command. The HID output worker acknowledges the actual `write_feedback` result, records dispatch latency, and marks completions that finish after the deadline. The completion callback uses `try_send`; a full or disconnected receiver drops the sample rather than blocking the HID output worker. The 500 ms budget is aligned with the existing Haptic Engine event freshness window, but remains a separate output-dispatch deadline.
 
-Before technical delivery metrics are used for learning, add a separate bounded completion path from the HID output worker. It should report:
+The bounded completion path from the HID output worker reports:
 - whether the HID write succeeded (not merely whether the command was queued),
 - whether the output deadline was missed,
 - dispatch latency measured at the output boundary.
 
-The completion path must be asynchronous and non-blocking for the Haptic Worker. It must not wait for the HID worker or hold any lock used by controller input. If completion cannot be delivered, learning should discard that sample rather than infer success.
+The completion path is asynchronous and non-blocking for the Haptic Worker. It does not wait for the HID worker or hold any lock used by controller input. If completion cannot be delivered, learning discards that sample rather than inferring success.
 
 ## Worker lifecycle and off switch
 
@@ -46,8 +46,8 @@ Technical delivery metrics and explicit user feedback remain separate inputs. No
 
 1. Complete PR #47 CI and review the game-independent ingress changes. **Complete:** PR #47 CI passed; the follow-on branch is stacked on its exact head.
 2. Add a host-owned lifecycle/controller for explicit enable/disable and bounded local store persistence, without connecting to haptics yet. **Implemented in this follow-on:** explicit Settings switch, no startup activation, a dedicated low-priority worker that blocks on coalesced event notifications, explicit stop/join, bounded 64 KiB local model persistence, and persistence on disable or budget pause.
-3. Add an asynchronous HID output completion acknowledgement. **Implemented in PR #49 branch:** successful/failed write classification, dispatch latency, 500 ms deadline tracking, and non-blocking handling of full/disconnected completion queues are covered by unit tests. Physical-device disconnect and Windows HID runtime behavior still require Windows CI and real-controller validation.
-4. Connect accepted Event Core metadata and completed haptic outcomes to the separate learning worker using bounded, non-blocking ingress. **Implemented in PR #49 branch:** the app-owned \`GameEventRuntime\` is managed at startup; adapters register an explicit mapper; accepted events are routed to the controller service; actual HID completions feed Learning. The dispatcher has a test covering mapped and unmapped events. A real production adapter still needs to register and supply events.
+3. Add an asynchronous HID output completion acknowledgement. **Implemented in PR #49 branch:** successful/failed write classification, dispatch latency, 500 ms deadline tracking, and non-blocking handling of full/disconnected completion queues are covered by unit tests. Physical-device disconnect and Windows HID runtime behavior still require real-controller validation.
+4. Connect accepted Event Core metadata and completed haptic outcomes to the separate learning worker using bounded, non-blocking ingress. **Implemented in PR #49 branch:** the app-owned `GameEventRuntime` is managed at startup; adapters register an explicit mapper; accepted events are routed to the controller service; actual HID completions feed Learning. The dispatcher has a test covering mapped and unmapped events. A real production adapter still needs to register and supply events.
 5. Add explicit user-feedback UI and storage only after the technical outcome path is verified.
 6. Measure CPU, RAM, storage, and controller input / HID latency on Windows under idle, event bursts, disable, pause, and resume conditions.
 
