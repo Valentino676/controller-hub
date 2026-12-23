@@ -96,3 +96,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+
+/// In-memory gate shared by HUD frame ingestion and the consent command.
+/// It avoids filesystem access on the frame path and defaults to deny.
+#[derive(Debug, Default)]
+pub struct RuntimeConsent(std::sync::atomic::AtomicBool);
+
+impl RuntimeConsent {
+    pub fn new(granted: bool) -> Self {
+        Self(std::sync::atomic::AtomicBool::new(granted))
+    }
+
+    pub fn is_granted(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub fn set_granted(&self, granted: bool) {
+        self.0.store(granted, std::sync::atomic::Ordering::Release);
+    }
+}
