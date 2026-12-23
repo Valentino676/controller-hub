@@ -121,7 +121,10 @@ fn validate_sample(sample: TelemetrySample, now_ms: u64) -> bool {
                 && sample.gear.is_none()
         }
         TelemetrySource::NativeGame => sample.scope == EntityScope::SelfVehicle,
-        TelemetrySource::HudOcr => matches!(sample.scope, EntityScope::SelfVehicle | EntityScope::Unknown),
+        // OCR can read dashboard context, never physical pedal state. Keep this
+        // invariant here as well as at the runtime ingress boundary.
+        TelemetrySource::HudOcr => matches!(sample.scope, EntityScope::SelfVehicle | EntityScope::Unknown)
+            && sample.throttle.is_none() && sample.brake.is_none(),
     }
 }
 
@@ -405,6 +408,17 @@ mod tests {
         let result = fuse_vehicle_telemetry(&[native_sample, hud_sample], 1_100);
         assert_eq!(result.status, FusionStatus::Conflicting);
         assert!(!result.may_drive_self_haptics);
+    }
+
+    #[test]
+    fn hud_ocr_cannot_supply_pedals_or_authorize_self_haptics() {
+        let mut hud = native();
+        hud.source = TelemetrySource::HudOcr;
+        let result = fuse_vehicle_telemetry(&[hud], 1_100);
+        assert_eq!(result.status, FusionStatus::Unattributed);
+        assert!(!result.may_drive_self_haptics);
+        assert_eq!(result.throttle, None);
+        assert_eq!(result.brake, None);
     }
 
     #[test]
