@@ -434,6 +434,13 @@ mod event_payload_tests {
     }
 
     #[test]
+    fn unknown_json_fields_are_rejected() {
+        assert!(serde_json::from_str::<IncomingEvent>(
+            r#"{"event":"player.damage","intensity":0.3,"unexpected":true}"#
+        ).is_err());
+    }
+
+    #[test]
     fn vehicle_requires_both_pedals_and_rejects_damage_intensity() {
         assert_eq!(
             parse(r#"{"event":"vehicle.state","throttle":0.4,"brake":0.1}"#).vehicle_controls(),
