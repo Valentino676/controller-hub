@@ -50,10 +50,12 @@ Every current adapter request sends these fields explicitly:
 }
 ```
 
-- `schema_version`: integer; currently exactly `1`.
-- `source`: currently `fivem` or `legacy-fivem`.
-- `event`: one of the event names listed below (legacy aliases are retained
-  for compatibility).
+- `schema_version`: integer; currently exactly `1`. It defaults to `1`
+  only for compatibility with older payloads; new adapters must send it.
+- `source`: currently `fivem` or `legacy-fivem`. It defaults to
+  `legacy-fivem` only for older payloads; new adapters must send `fivem`.
+- `event`: required; one of the event names listed below (legacy aliases are
+  retained for compatibility).
 - Fields not defined for an event are not accepted.
 
 ## Normalized events
