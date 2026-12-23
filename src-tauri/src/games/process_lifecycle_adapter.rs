@@ -176,6 +176,33 @@ mod tests {
     }
 
     #[test]
+    fn process_lifecycle_event_reaches_shared_event_core_without_haptics() {
+        let service = crate::controller::ControllerService::new()
+            .expect("controller service should initialize");
+        let runtime = crate::controller::game_event_runtime::GameEventRuntime::new(service);
+        let (adapter, mapper) = adapter_registration();
+        runtime.register_adapter(
+            adapter,
+            crate::games::event_core::SourceTrust::LocalProcess,
+            mapper,
+        ).expect("process adapter should register");
+
+        let mut tracker = ProcessLifecycleTracker::default();
+        let changes = tracker.update([process(77, "sample-game.exe")]);
+        let mut inputs = tracker.into_adapter_inputs(changes, 60_000);
+        let result = runtime.ingest(
+            PROCESS_LIFECYCLE_ADAPTER_ID,
+            inputs.remove(0),
+            60_000,
+        ).expect("process event should pass Event Core validation");
+
+        assert_eq!(result.accepted.event.event_type, "process.started");
+        assert_eq!(result.accepted.event.quality.trust, crate::games::event_core::SourceTrust::LocalProcess);
+        assert!(!result.haptic_submitted);
+        assert!(result.haptic_error.is_none());
+    }
+
+    #[test]
     fn lifecycle_mapper_never_requests_haptics() {
         let mapper = ProcessLifecycleNoHaptics;
         let event = AcceptedGameEvent {
