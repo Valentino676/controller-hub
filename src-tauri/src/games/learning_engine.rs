@@ -59,7 +59,6 @@ pub struct HapticOutcome {
 /// the stated rolling windows from worker CPU time, not total machine CPU load.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ResourceSnapshot {
-    pub sampled_at_ms: u64,
     pub sample_age_ms: u32,
     pub average_window_ms: u32,
     pub peak_window_ms: u32,
@@ -385,22 +384,20 @@ impl LearningEngine {
             None => return,
         };
         let entry = &mut self.store.entries[index];
+        let weighted_quality = (observation.quality_score * observation.confidence).clamp(0.0, 1.0);
         let alpha = 1.0 / (entry.total_samples.min(31) as f32 + 1.0);
-        entry.quality_ema += alpha * (observation.quality_score - entry.quality_ema);
+        entry.quality_ema += alpha * (weighted_quality - entry.quality_ema);
         entry.total_samples = entry.total_samples.saturating_add(1);
 
-        // Only positive, explicit feedback is allowed to influence the suggested
-        // intensity. Low-quality outcomes are counted but never become a target.
-        if observation.quality_score >= MIN_POSITIVE_FEEDBACK {
+        // Only positive, explicit and source-confidence-weighted feedback is
+        // allowed to influence the suggested intensity.
+        if weighted_quality >= MIN_POSITIVE_FEEDBACK {
             let success_alpha = 1.0 / (entry.successful_samples.min(31) as f32 + 1.0);
             entry.successful_intensity_ema +=
                 success_alpha * (observation.applied_intensity - entry.successful_intensity_ema);
             entry.successful_samples = entry.successful_samples.saturating_add(1);
         }
 
-        // Confidence is validated at ingress; retaining the minimum source quality
-        // is deliberately conservative and does not store raw event telemetry.
-        let _source_confidence = observation.confidence;
     }
 
     fn pause_and_clear(&mut self) {
@@ -461,7 +458,6 @@ mod tests {
 
     fn safe_snapshot() -> ResourceSnapshot {
         ResourceSnapshot {
-            sampled_at_ms: 10_000,
             sample_age_ms: 0,
             average_window_ms: CPU_AVERAGE_WINDOW_MS,
             peak_window_ms: CPU_PEAK_WINDOW_MS,
