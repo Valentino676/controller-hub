@@ -25,15 +25,27 @@ struct LearningHostStatus {
 async fn set_learning_enabled(
     app: tauri::AppHandle,
     host: State<'_, learning_host::LearningHost>,
+    service: State<'_, controller::ControllerService>,
     enabled: bool,
 ) -> Result<(), String> {
     let host = host.inner().clone();
+    let service = service.inner().clone();
     let store_path = app.path().app_config_dir()
         .map_err(|error| error.to_string())?
         .join("learning_engine_v2.json");
-    tauri::async_runtime::spawn_blocking(move || host.set_enabled(enabled, store_path))
-        .await
-        .map_err(|error| format!("Learning lifecycle task failed: {error}"))?
+    tauri::async_runtime::spawn_blocking(move || {
+        if enabled {
+            host.set_enabled(true, store_path)?;
+            service.set_learning_ingress(host.ingress())
+        } else {
+            // Detach the producer before stopping the worker so no new
+            // completion can race with the host's shutdown.
+            service.set_learning_ingress(None)?;
+            host.set_enabled(false, store_path)
+        }
+    })
+    .await
+    .map_err(|error| format!("Learning lifecycle task failed: {error}"))?
 }
 
 #[tauri::command]
@@ -54,6 +66,23 @@ struct RuntimeStatus {
     controller_backend: String,
     controller_connected: bool,
     implementation_stage: &'static str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HapticLearningDiagnostics {
+    dropped_haptic_completions: u64,
+    dropped_learning_observations: u64,
+}
+
+#[tauri::command]
+fn get_haptic_learning_diagnostics(
+    service: State<'_, controller::ControllerService>,
+) -> HapticLearningDiagnostics {
+    HapticLearningDiagnostics {
+        dropped_haptic_completions: service.dropped_haptic_completions(),
+        dropped_learning_observations: service.dropped_learning_observations(),
+    }
 }
 
 #[tauri::command]
@@ -582,6 +611,7 @@ pub fn run() {
         write_startup_diagnostic,
         set_learning_enabled,
         get_learning_status,
+        get_haptic_learning_diagnostics,
         get_haptic_settings,
         save_haptic_settings,
         get_runtime_status,
