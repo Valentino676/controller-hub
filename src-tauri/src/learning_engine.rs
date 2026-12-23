@@ -24,6 +24,12 @@ pub const CPU_AVERAGE_WINDOW_MS: u32 = 60_000;
 pub const CPU_PEAK_WINDOW_MS: u32 = 2_000;
 const CPU_AVERAGE_WINDOW_TICKS: u64 = 600_000_000;
 const CPU_PEAK_WINDOW_TICKS: u64 = 20_000_000;
+// 100 ms buckets preserve the 2 s peak window without the up-to-1 s blind spot
+// caused by summing only two coarse 1 s buckets. One extra bucket covers the
+// partially overlapping oldest bucket conservatively at arbitrary sample times.
+const CPU_BUCKET_TICKS: u64 = 1_000_000;
+const CPU_AVERAGE_BUCKETS: usize = 601;
+const CPU_PEAK_BUCKETS: usize = 21;
 pub const MIN_SUCCESSFUL_SAMPLES: u32 = 20;
 const MIN_EVENT_CONFIDENCE: f32 = 0.65;
 const MIN_POSITIVE_FEEDBACK: f32 = 0.65;
@@ -200,20 +206,20 @@ struct Observation {
 /// CPU time is used instead of total machine load; no polling thread is created.
 struct WorkerCpuMonitor {
     origin: Option<Instant>,
-    current_second: u64,
+    current_bucket: u64,
     last_cpu_ticks: Option<u64>,
     thread_id: Option<u32>,
-    buckets: [u64; 60],
+    buckets: [u64; CPU_AVERAGE_BUCKETS],
 }
 
 impl Default for WorkerCpuMonitor {
     fn default() -> Self {
         Self {
             origin: None,
-            current_second: 0,
+            current_bucket: 0,
             last_cpu_ticks: None,
             thread_id: None,
-            buckets: [0; 60],
+            buckets: [0; CPU_AVERAGE_BUCKETS],
         }
     }
 }
@@ -230,10 +236,12 @@ impl WorkerCpuMonitor {
         self.thread_id = Some(thread_id);
         let now = Instant::now();
         let origin = *self.origin.get_or_insert(now);
-        let second = now.duration_since(origin).as_secs();
+        let elapsed_ticks = (now.duration_since(origin).as_nanos() / 100)
+            .min(u64::MAX as u128) as u64;
+        let bucket = elapsed_ticks / CPU_BUCKET_TICKS;
 
         let Some(previous_ticks) = self.last_cpu_ticks.replace(cpu_ticks) else {
-            self.current_second = second;
+            self.current_bucket = bucket;
             return Some(ResourceSnapshot {
                 sample_age_ms: 0,
                 average_window_ms: CPU_AVERAGE_WINDOW_MS,
@@ -244,30 +252,34 @@ impl WorkerCpuMonitor {
             });
         };
 
-        let elapsed_seconds = second.saturating_sub(self.current_second);
-        if elapsed_seconds >= 60 {
+        let elapsed_buckets = bucket.saturating_sub(self.current_bucket);
+        if elapsed_buckets >= CPU_AVERAGE_BUCKETS as u64 {
             self.buckets.fill(0);
         } else {
-            for step in 1..=elapsed_seconds {
-                let expired = ((self.current_second + step) % 60) as usize;
+            for step in 1..=elapsed_buckets {
+                let expired = ((self.current_bucket + step) % CPU_AVERAGE_BUCKETS as u64) as usize;
                 self.buckets[expired] = 0;
             }
         }
-        self.current_second = second;
-        let current_bucket = (second % 60) as usize;
-        self.buckets[current_bucket] =
-            self.buckets[current_bucket].saturating_add(cpu_ticks.saturating_sub(previous_ticks));
+        self.current_bucket = bucket;
+        let current_index = (bucket % CPU_AVERAGE_BUCKETS as u64) as usize;
+        self.buckets[current_index] =
+            self.buckets[current_index].saturating_add(cpu_ticks.saturating_sub(previous_ticks));
 
         let total_ticks = self.buckets.iter().copied().fold(0u64, u64::saturating_add);
-        let previous_bucket = ((second + 59) % 60) as usize;
-        let peak_ticks = self.buckets[current_bucket].saturating_add(self.buckets[previous_bucket]);
+        // Sum the current 100 ms bucket plus the 20 preceding buckets. This
+        // includes every part of the trailing 2 s interval; the oldest bucket
+        // may include up to 100 ms outside it, which is intentionally conservative.
+        let mut peak_ticks = 0u64;
+        for offset in 0..CPU_PEAK_BUCKETS {
+            let index = (bucket.saturating_sub(offset as u64) % CPU_AVERAGE_BUCKETS as u64) as usize;
+            peak_ticks = peak_ticks.saturating_add(self.buckets[index]);
+        }
 
         // During startup, divide by the time actually observed instead of
         // pretending that the not-yet-collected part of either window was idle.
         // Once a full window has elapsed, the denominator naturally caps at
         // the configured 60s / 2s window lengths.
-        let elapsed_ticks = (now.duration_since(origin).as_nanos() / 100)
-            .min(u64::MAX as u128) as u64;
         let average_denominator = elapsed_ticks.min(CPU_AVERAGE_WINDOW_TICKS).max(1);
         let peak_denominator = elapsed_ticks.min(CPU_PEAK_WINDOW_TICKS).max(1);
         Some(ResourceSnapshot {
@@ -950,6 +962,22 @@ mod tests {
         assert!(restored.proposal(stable_event_key("impact")).is_some());
         assert!(bytes.len() <= MAX_STORE_BYTES);
         assert!(restored.import_store(br#"{"schemaVersion":1,"entries":[]}"#).is_err());
+    }
+
+    #[test]
+    fn cpu_peak_window_includes_all_twenty_one_100ms_buckets() {
+        let mut monitor = WorkerCpuMonitor::default();
+        // At 2.05 s the trailing 2 s overlaps bucket 0 through bucket 20.
+        // The oldest bucket must not disappear as it did with two 1 s buckets.
+        monitor.buckets[0] = 11;
+        monitor.buckets[20] = 13;
+        monitor.buckets[1] = 17;
+        let bucket = 20u64;
+        let peak_ticks = (0..CPU_PEAK_BUCKETS).fold(0u64, |sum, offset| {
+            let index = (bucket.saturating_sub(offset as u64) % CPU_AVERAGE_BUCKETS as u64) as usize;
+            sum.saturating_add(monitor.buckets[index])
+        });
+        assert_eq!(peak_ticks, 41);
     }
 
     #[cfg(windows)]
