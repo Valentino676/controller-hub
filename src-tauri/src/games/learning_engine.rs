@@ -315,8 +315,8 @@ impl LearningIngress {
 }
 
 /// Caller-driven learning engine. It starts disabled and creates no worker thread.
-/// The host must invoke process_pending from a low-priority worker and supply a
-/// fresh, measured ResourceSnapshot before any model update is allowed.
+/// The host must invoke process_pending_measured from one dedicated low-priority
+/// worker thread before any model update is allowed.
 pub struct LearningEngine {
     queue: Arc<Mutex<VecDeque<Observation>>>,
     ingress: LearningIngress,
@@ -642,7 +642,7 @@ mod tests {
         engine.set_enabled(false);
         assert_eq!(engine.state(), LearningState::Disabled);
         engine.set_enabled(true);
-        assert_eq!(engine.process_pending(safe_snapshot(), 8), ProcessResult::Processed(0));
+        assert_eq!(engine.process_pending_with_snapshot(safe_snapshot(), 8), ProcessResult::Processed(0));
     }
 
     #[test]
