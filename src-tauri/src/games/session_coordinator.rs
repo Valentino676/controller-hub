@@ -11,10 +11,11 @@ use std::collections::HashMap;
 use std::sync::mpsc::{self, SyncSender};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 enum CoordinatorMessage {
     ProcessChanged(ProcessLifecycleChange),
-    ProfilesUpdated(Vec<GameProfile>),
+    ProfilesUpdated(Vec<GameProfile>, SyncSender<()>),
     Shutdown,
 }
 
@@ -57,7 +58,7 @@ impl GameSessionCoordinator {
                                 audio_sessions.remove(&process.pid);
                             }
                         }
-                        CoordinatorMessage::ProfilesUpdated(updated) => {
+                        CoordinatorMessage::ProfilesUpdated(updated, completed) => {
                             profiles = updated;
                             // Reconcile active sessions immediately when consent changes.
                             let active_processes = active.values().cloned().collect::<Vec<_>>();
@@ -69,9 +70,13 @@ impl GameSessionCoordinator {
                                         start_audio_session(process.pid, &runtime, &mut audio_sessions);
                                     }
                                 } else {
+                                    // Removing the final monitor drops its capture
+                                    // subscription and joins its publisher before
+                                    // the consent update is acknowledged.
                                     audio_sessions.remove(&process.pid);
                                 }
                             }
+                            let _ = completed.send(());
                         }
                         CoordinatorMessage::Shutdown => break,
                     }
@@ -96,8 +101,11 @@ impl GameSessionCoordinator {
     }
 
     pub fn update_profiles(&self, profiles: Vec<GameProfile>) -> Result<(), String> {
-        self.sender.try_send(CoordinatorMessage::ProfilesUpdated(profiles))
-            .map_err(|error| format!("Game-session profile update queue unavailable: {error}"))
+        let (completed_sender, completed_receiver) = mpsc::sync_channel(1);
+        self.sender.try_send(CoordinatorMessage::ProfilesUpdated(profiles, completed_sender))
+            .map_err(|error| format!("Game-session profile update queue unavailable: {error}"))?;
+        completed_receiver.recv_timeout(Duration::from_secs(5))
+            .map_err(|error| format!("Game-session profile update was not applied: {error}"))
     }
 }
 
