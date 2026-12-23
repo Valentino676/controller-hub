@@ -165,11 +165,8 @@ impl FiveMTelemetryRuntime {
         // stops, keep the FiveM adapter session alive so authoritative vehicle
         // telemetry and safe adaptive triggers continue to work independently.
         if !session.audio_capture_ended {
-            let Some(capture) = session.capture.as_ref() else {
-                session.audio_capture_ended = true;
-                return Err("FiveM-Audioaufnahme ist nicht verfügbar.".into());
-            };
-            loop {
+            if let Some(capture) = session.capture.as_ref() {
+                loop {
                 match capture.try_recv() {
                     Ok(Ok(captured)) => {
                         let features = captured.features;
@@ -201,6 +198,8 @@ impl FiveMTelemetryRuntime {
                         break;
                     }
                 }
+            } else {
+                session.audio_capture_ended = true;
             }
         }
 
