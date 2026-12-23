@@ -169,6 +169,12 @@ mod tests {
     }
 
     #[test]
+    fn parses_rpm_with_slash_unit_after_normalization() {
+        let reading = parse_hud_text("U/MIN 3600").unwrap();
+        assert_eq!(reading.rpm, Some(3600.0));
+    }
+
+    #[test]
     fn converts_explicit_mph_to_kmh() {
         let reading = parse_hud_text("60 MPH").unwrap();
         assert!((reading.speed_kmh.unwrap() - 96.56064).abs() < 0.01);
