@@ -189,8 +189,10 @@ static LEARNING_OBSERVATION_DROPS: std::sync::atomic::AtomicU64 =
 fn record_haptic_completion(
     completion: HapticOutputCompletion,
     learning_ingress: Option<&LearningIngress>,
+    learning_enabled: bool,
 ) {
-    if let (Some(ingress), Some(context)) = (learning_ingress, completion.learning_context.as_ref()) {
+    if learning_enabled {
+        if let (Some(ingress), Some(context)) = (learning_ingress, completion.learning_context.as_ref()) {
         let result = ingress.submit(
             &context.event_type,
             context.effective_confidence,
@@ -204,8 +206,9 @@ fn record_haptic_completion(
                 user_feedback: None,
             },
         );
-        if !matches!(result, SubmitResult::Queued | SubmitResult::Disabled | SubmitResult::Paused | SubmitResult::LowConfidence) {
-            LEARNING_OBSERVATION_DROPS.fetch_add(1, Ordering::Relaxed);
+            if !matches!(result, SubmitResult::Queued | SubmitResult::Disabled | SubmitResult::Paused | SubmitResult::LowConfidence) {
+                LEARNING_OBSERVATION_DROPS.fetch_add(1, Ordering::Relaxed);
+            }
         }
     }
     // Successful rumble completions are the normal hot path. Do not perform
@@ -232,8 +235,12 @@ struct HapticWorkerHandle {
 }
 
 impl HapticWorkerHandle {
-    fn new(output_sender: mpsc::Sender<OutputCommand>) -> Result<Self, String> {
+    fn new(
+        output_sender: mpsc::Sender<OutputCommand>,
+        learning_enabled: Arc<AtomicBool>,
+    ) -> Result<Self, String> {
         let (sender, receiver) = mpsc::sync_channel::<HapticWorkerCommand>(32);
+        let worker_learning_enabled = Arc::clone(&learning_enabled);
         let completion_sender = sender.clone();
         let join = thread::Builder::new()
             .name("controller-hub-haptics".into())
@@ -244,7 +251,11 @@ impl HapticWorkerHandle {
                 let mut learning_ingress: Option<LearningIngress> = None;
                 while let Ok(command) = receiver.recv() {
                     match command {
-                        HapticWorkerCommand::OutputCompleted(completion) => record_haptic_completion(completion, learning_ingress.as_ref()),
+                        HapticWorkerCommand::OutputCompleted(completion) => record_haptic_completion(
+                            completion,
+                            learning_ingress.as_ref(),
+                            worker_learning_enabled.load(Ordering::Acquire),
+                        ),
                         HapticWorkerCommand::SetLearningIngress(ingress) => learning_ingress = ingress,
                         HapticWorkerCommand::SetProfile(profile) => {
                             let disable = !profile.enabled;
@@ -278,7 +289,11 @@ impl HapticWorkerHandle {
                                         let at_ms = clock_origin.elapsed().as_millis().min(u64::MAX as u128) as u64;
                                         let _ = engine.push_correlated(next, context, at_ms);
                                     }
-                                    Ok(HapticWorkerCommand::OutputCompleted(completion)) => record_haptic_completion(completion, learning_ingress.as_ref()),
+                                    Ok(HapticWorkerCommand::OutputCompleted(completion)) => record_haptic_completion(
+                                        completion,
+                                        learning_ingress.as_ref(),
+                                        worker_learning_enabled.load(Ordering::Acquire),
+                                    ),
                                     Ok(HapticWorkerCommand::SetLearningIngress(ingress)) => learning_ingress = ingress,
                                     Ok(HapticWorkerCommand::SetProfile(profile)) => {
                                         let disable = !profile.enabled;
@@ -418,10 +433,10 @@ impl ControllerService {
             .spawn(move || worker_loop(receiver, worker_output_sender, worker_report, worker_state_cache, worker_latency_metrics))
             .map_err(|error| format!("HID-Controller-Dienst konnte nicht gestartet werden: {error}"))?;
 
-        let haptics = Arc::new(HapticWorkerHandle::new(output_sender)?);
+        let learning_enabled = Arc::new(AtomicBool::new(false));
+        let haptics = Arc::new(HapticWorkerHandle::new(output_sender, Arc::clone(&learning_enabled))?);
         let haptics_enabled = Arc::new(AtomicBool::new(false));
         let haptics_intensity = Arc::new(AtomicU8::new(70));
-        let learning_enabled = Arc::new(AtomicBool::new(false));
 
         Ok(Self {
             latest_report,
