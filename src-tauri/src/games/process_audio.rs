@@ -88,25 +88,29 @@ mod platform {
             }
 
             let registry = CAPTURES.get_or_init(|| Mutex::new(HashMap::new()));
-            let mut captures = registry.lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            // Prune dead weak entries so the registry stays bounded across
-            // many short-lived game processes with different PIDs.
-            captures.retain(|_, capture| capture.strong_count() > 0);
             let (sender, receiver) = mpsc::sync_channel(4);
 
-            if let Some(shared) = subscribe_existing(&mut captures, process_id, sender.clone()) {
-                let session_offset_ms = signed_offset_ms(session_started_at, shared.started_at);
-                return Ok(Self {
-                    shared: Some(shared),
-                    receiver: Some(receiver),
-                    session_offset_ms,
-                });
+            // Fast path: reuse a live stream while holding the registry lock only
+            // for the short lookup/subscription operation.
+            {
+                let mut captures = registry.lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                captures.retain(|_, capture| capture.strong_count() > 0);
+                if let Some(shared) = subscribe_existing(&mut captures, process_id, sender.clone()) {
+                    let session_offset_ms = signed_offset_ms(session_started_at, shared.started_at);
+                    return Ok(Self {
+                        shared: Some(shared),
+                        receiver: Some(receiver),
+                        session_offset_ms,
+                    });
+                }
             }
 
+            // WASAPI/COM initialization can take seconds. Never hold the global
+            // registry lock while spawning or waiting for this process worker.
             let stop = Arc::new(AtomicBool::new(false));
             let running = Arc::new(AtomicBool::new(true));
-            let subscribers = Arc::new(Mutex::new(vec![sender]));
+            let subscribers = Arc::new(Mutex::new(vec![sender.clone()]));
             let worker_stop = Arc::clone(&stop);
             let worker_running = Arc::clone(&running);
             let worker_subscribers = Arc::clone(&subscribers);
@@ -132,18 +136,45 @@ mod platform {
 
             match startup_receiver.recv_timeout(Duration::from_secs(5)) {
                 Ok(Ok(())) => {
-                    let shared = Arc::new(SharedCapture {
+                    let new_shared = Arc::new(SharedCapture {
                         stop,
                         running,
                         subscribers,
                         worker: Mutex::new(Some(worker)),
                         started_at: session_started_at,
                     });
-                    captures.insert(process_id, Arc::downgrade(&shared));
+
+                    // Another caller may have completed startup for this PID while
+                    // this worker initialized. Recheck under the registry lock and
+                    // reuse the winner; discard the duplicate after releasing lock.
+                    let (selected, is_new) = {
+                        let mut captures = registry.lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        captures.retain(|_, capture| capture.strong_count() > 0);
+                        if let Some(existing) = subscribe_existing(
+                            &mut captures,
+                            process_id,
+                            sender,
+                        ) {
+                            (existing, false)
+                        } else {
+                            captures.insert(process_id, Arc::downgrade(&new_shared));
+                            (Arc::clone(&new_shared), true)
+                        }
+                    };
+
+                    if !is_new {
+                        drop(new_shared); // signals and joins the duplicate worker outside the registry lock
+                    }
+                    let session_offset_ms = if is_new {
+                        0
+                    } else {
+                        signed_offset_ms(session_started_at, selected.started_at)
+                    };
                     Ok(Self {
-                        shared: Some(shared),
+                        shared: Some(selected),
                         receiver: Some(receiver),
-                        session_offset_ms: 0,
+                        session_offset_ms,
                     })
                 }
                 Ok(Err(error)) => {
