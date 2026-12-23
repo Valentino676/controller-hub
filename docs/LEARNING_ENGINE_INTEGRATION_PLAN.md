@@ -1,0 +1,60 @@
+# Learning Engine Host Integration Plan
+
+Status: design preparation only. No Haptic Engine, HID output, controller input, or FiveM bridge behavior is changed by this plan.
+
+## Current architecture findings
+
+- `games::event_core::GameEventPipeline` validates adapter identity, event metadata, ordering, payload size, trust, and effective confidence. It is currently a module-level capability; the application startup path does not yet manage a shared pipeline instance.
+- `haptics::HapticEngine` is a deterministic bounded event evaluator. It owns no HID handles and does not create threads.
+- `controller::HapticWorkerHandle` runs the Haptic Engine on its own thread and forwards compact rumble commands to the separate HID output worker.
+- `controller::OutputWorkerHandle` owns HID output and applies rumble / trigger commands. Its current command channel is one-way for haptic rumble; a successful channel send means queued, not physically delivered.
+- The FiveM bridge currently submits haptic events and vehicle trigger values directly through `ControllerService`. It must remain a game-specific producer and must not become a dependency of the universal Learning Engine.
+- The Learning Engine is currently an isolated core. The application does not yet start it, feed it accepted events, persist its store, or provide user-feedback UI.
+
+## Required integration boundary
+
+1. A game adapter submits native telemetry to the shared Event Core pipeline.
+2. Only an event returned as `AcceptedGameEvent` may be considered for learning. Rejected, stale, duplicate, low-trust, or malformed events must never reach the learning ingress.
+3. The host passes only `event.event_type` and `effective_confidence` to `LearningIngress`. Do not copy raw payloads, event IDs, process memory, source data, or game-specific objects into the learning store.
+4. The Haptic Engine continues to process haptic events on its existing worker. Learning must not run inside that worker, the USB input worker, the HID output worker, or a FiveM bridge callback.
+5. The learning path receives a bounded, non-blocking observation only after the haptic decision/outcome is known. Queue-full or busy results are dropped; they must never back-pressure haptic or controller work.
+
+## Technical outcome measurement gap
+
+The current Haptic Worker sends `OutputCommand::HapticRumble` to the HID output worker without a completion acknowledgement. A successful `mpsc::Sender::send` only proves that the command entered the queue; it does not prove that the HID report was written successfully.
+
+Before technical delivery metrics are used for learning, add a separate bounded completion path from the HID output worker. It should report:
+- whether the HID write succeeded (not merely whether the command was queued),
+- whether the output deadline was missed,
+- dispatch latency measured at the output boundary.
+
+The completion path must be asynchronous and non-blocking for the Haptic Worker. It must not wait for the HID worker or hold any lock used by controller input. If completion cannot be delivered, learning should discard that sample rather than infer success.
+
+## Worker lifecycle and off switch
+
+- Learning starts disabled and must not collect events while disabled.
+- To honor the no-background-activity requirement, the host must not leave a polling or timer-driven learning worker running while learning is disabled. Start the low-priority worker only on explicit enable; stop it on explicit disable and preserve the bounded model store.
+- The worker owns CPU accounting and model updates. It uses bounded batches and the existing resource gates; it never creates additional worker threads.
+- A budget pause is not an implicit re-enable. Only an explicit user action may resume learning.
+- The worker must be independent from the Haptic Worker so a learning stall or budget pause cannot delay rumble generation or HID output.
+
+## User feedback
+
+Technical delivery metrics and explicit user feedback remain separate inputs. No positive feedback may be inferred from silence, a successful HID write, or the absence of a complaint. Until a deliberate UI exists, missing user feedback remains `None`; it is not negative feedback.
+
+## Implementation sequence
+
+1. Complete PR #47 CI and review the game-independent ingress changes.
+2. Add a host-owned lifecycle/controller for explicit enable/disable and bounded local store persistence, without connecting to haptics yet.
+3. Add an asynchronous HID output completion acknowledgement with tests for successful writes, failed writes, missed deadlines, disconnects, and dropped acknowledgements.
+4. Connect accepted Event Core metadata and completed haptic outcomes to the separate learning worker using bounded, non-blocking ingress.
+5. Add explicit user-feedback UI and storage only after the technical outcome path is verified.
+6. Measure CPU, RAM, storage, and controller input / HID latency on Windows under idle, event bursts, disable, pause, and resume conditions.
+
+## Non-goals
+
+- No FiveM-specific learning logic in the universal engine.
+- No changes to controller input polling, input forwarding, or hot-path locks.
+- No synchronous learning calls from haptic or HID output code.
+- No network dependency, GPU work, or automatic activation.
+- No release or merge without explicit approval.
