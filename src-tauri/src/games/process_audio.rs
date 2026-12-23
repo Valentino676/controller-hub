@@ -11,7 +11,7 @@ pub struct CapturedAudioFeatures {
 
 #[cfg(target_os = "windows")]
 mod platform {
-    use super::{AudioFeatureExtractor, AudioFeatures, CapturedAudioFeatures};
+    use super::{AudioFeatureExtractor, CapturedAudioFeatures};
     use std::collections::HashMap;
     use std::sync::{
         atomic::{AtomicBool, Ordering},
@@ -300,12 +300,6 @@ mod platform {
                 subscribers,
                 Ok(CapturedAudioFeatures { features, observed_at_ms }),
             );
-            if subscribers.lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .is_empty()
-            {
-                break;
-            }
         }
         let _ = client.stop_stream();
         Ok(())
