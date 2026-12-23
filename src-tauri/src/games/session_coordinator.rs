@@ -102,9 +102,9 @@ impl GameSessionCoordinator {
 
     pub fn update_profiles(&self, profiles: Vec<GameProfile>) -> Result<(), String> {
         let (completed_sender, completed_receiver) = mpsc::sync_channel(1);
-        self.sender.try_send(CoordinatorMessage::ProfilesUpdated(profiles, completed_sender))
-            .map_err(|error| format!("Game-session profile update queue unavailable: {error}"))?;
-        completed_receiver.recv_timeout(Duration::from_secs(5))
+        self.sender.send(CoordinatorMessage::ProfilesUpdated(profiles, completed_sender))
+            .map_err(|error| format!("Game-session coordinator is unavailable: {error}"))?;
+        completed_receiver.recv_timeout(Duration::from_secs(10))
             .map_err(|error| format!("Game-session profile update was not applied: {error}"))
     }
 }
