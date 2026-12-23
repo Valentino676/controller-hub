@@ -7,7 +7,7 @@ impl GameAdapter for FiveMAdapter {
     fn descriptor(&self) -> AdapterDescriptor {
         AdapterDescriptor {
             adapter_id: "fivem".into(),
-            game_id: "gta5".into()
+            game_id: "gta5".into(),
             protocol_versions: vec![EVENT_SCHEMA_VERSION],
             // The desktop ingress additionally enforces the exact NUI origin.
             trust: SourceTrust::GameAdapter,
