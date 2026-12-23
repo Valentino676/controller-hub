@@ -337,6 +337,8 @@ mod tests {
         hud.source = TelemetrySource::HudOcr;
         hud.confidence = 0.99;
         hud.speed_kmh = Some(150.0);
+        hud.throttle = None;
+        hud.brake = None;
         let result = fuse_vehicle_telemetry(&[native(), hud], 1_100);
         assert_eq!(result.status, FusionStatus::Conflicting);
         assert!(!result.may_drive_self_haptics);
@@ -371,6 +373,8 @@ mod tests {
         hud.speed_kmh = Some(150.0);
         hud.rpm = Some(6_500.0);
         hud.gear = Some(2);
+        hud.throttle = None;
+        hud.brake = None;
         let result = fuse_vehicle_telemetry(&[native(), hud], 1_100);
         assert_eq!(result.status, FusionStatus::Conflicting);
         assert!(!result.may_drive_self_haptics);
@@ -404,7 +408,9 @@ mod tests {
         let mut hud_sample = native();
         hud_sample.source = TelemetrySource::HudOcr;
         hud_sample.confidence = 0.99;
-        hud_sample.throttle = Some(0.8);
+        hud_sample.speed_kmh = Some(150.0);
+        hud_sample.throttle = None;
+        hud_sample.brake = None;
         let result = fuse_vehicle_telemetry(&[native_sample, hud_sample], 1_100);
         assert_eq!(result.status, FusionStatus::Conflicting);
         assert!(!result.may_drive_self_haptics);
@@ -419,6 +425,13 @@ mod tests {
         assert!(!result.may_drive_self_haptics);
         assert_eq!(result.throttle, None);
         assert_eq!(result.brake, None);
+    }
+
+    #[test]
+    fn hud_ocr_with_pedal_fields_is_rejected_as_malformed() {
+        let mut hud = native();
+        hud.source = TelemetrySource::HudOcr;
+        assert!(!validate_sample(hud, 1_100));
     }
 
     #[test]
