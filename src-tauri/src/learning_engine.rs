@@ -236,6 +236,22 @@ impl WorkerCpuMonitor {
         })
     }
 
+    fn record_cpu_delta(&mut self, bucket: u64, cpu_delta_ticks: u64) {
+        let elapsed_buckets = bucket.saturating_sub(self.current_bucket);
+        if elapsed_buckets >= CPU_AVERAGE_BUCKETS as u64 {
+            self.buckets.fill(0);
+        } else {
+            for step in 1..=elapsed_buckets {
+                let expired = ((self.current_bucket + step) % CPU_AVERAGE_BUCKETS as u64) as usize;
+                self.buckets[expired] = 0;
+            }
+        }
+        self.current_bucket = bucket;
+        let current_index = (bucket % CPU_AVERAGE_BUCKETS as u64) as usize;
+        self.buckets[current_index] =
+            self.buckets[current_index].saturating_add(cpu_delta_ticks);
+    }
+
     fn snapshot(&mut self, engine_memory_bytes: usize) -> Option<ResourceSnapshot> {
         if self.thread_id.is_none() && !set_current_thread_low_priority() {
             return None;
@@ -263,19 +279,7 @@ impl WorkerCpuMonitor {
             });
         };
 
-        let elapsed_buckets = bucket.saturating_sub(self.current_bucket);
-        if elapsed_buckets >= CPU_AVERAGE_BUCKETS as u64 {
-            self.buckets.fill(0);
-        } else {
-            for step in 1..=elapsed_buckets {
-                let expired = ((self.current_bucket + step) % CPU_AVERAGE_BUCKETS as u64) as usize;
-                self.buckets[expired] = 0;
-            }
-        }
-        self.current_bucket = bucket;
-        let current_index = (bucket % CPU_AVERAGE_BUCKETS as u64) as usize;
-        self.buckets[current_index] =
-            self.buckets[current_index].saturating_add(cpu_ticks.saturating_sub(previous_ticks));
+        self.record_cpu_delta(bucket, cpu_ticks.saturating_sub(previous_ticks));
 
         let total_ticks = self.buckets.iter().copied().fold(0u64, u64::saturating_add);
         // Sum the current 100 ms bucket plus the 20 preceding buckets. This
@@ -987,6 +991,27 @@ mod tests {
         monitor.buckets[0] = 7;
         monitor.buckets[5] = 3;
         assert_eq!(monitor.peak_window_ticks(5), 10);
+    }
+
+    #[test]
+    fn cpu_bucket_ring_expires_old_values_on_wrap_and_long_gaps() {
+        let mut monitor = WorkerCpuMonitor::default();
+        monitor.buckets[0] = 5;
+
+        // At exactly 60 s the oldest partially overlapping bucket is retained.
+        monitor.record_cpu_delta(600, 7);
+        assert_eq!(monitor.buckets[0], 5);
+        assert_eq!(monitor.buckets[600], 7);
+
+        // At 60.1 s that bucket has expired and its ring slot is reused.
+        monitor.record_cpu_delta(601, 11);
+        assert_eq!(monitor.buckets[0], 11);
+        assert_eq!(monitor.buckets[600], 7);
+
+        // A gap longer than the entire ring must discard every stale bucket.
+        monitor.record_cpu_delta(1_203, 13);
+        assert_eq!(monitor.buckets.iter().filter(|value| **value != 0).count(), 1);
+        assert_eq!(monitor.buckets[1_203 % CPU_AVERAGE_BUCKETS as u64 as usize], 13);
     }
 
     #[cfg(windows)]
