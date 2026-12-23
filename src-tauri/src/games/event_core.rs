@@ -6,6 +6,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
 
 pub const EVENT_SCHEMA_VERSION: u16 = 1;
@@ -126,7 +127,6 @@ pub struct AdapterDescriptor {
     pub adapter_id: String,
     pub game_id: String,
     pub protocol_versions: Vec<u16>,
-    pub trust: SourceTrust,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -168,7 +168,7 @@ pub fn normalize_adapter_event(
         sequence: input.sequence,
         occurred_at_unix_ms: input.occurred_at_unix_ms,
         event_type: input.event_type,
-        quality: EventQuality { confidence: input.confidence, trust: descriptor.trust },
+        quality: EventQuality { confidence: input.confidence, trust: SourceTrust::Unverified },
         context: input.context,
         payload: input.payload,
     })
@@ -177,6 +177,7 @@ pub fn normalize_adapter_event(
 struct RegisteredAdapter {
     implementation: Arc<dyn GameAdapter>,
     descriptor: AdapterDescriptor,
+    trust: SourceTrust,
 }
 
 #[derive(Default)]
@@ -185,7 +186,7 @@ pub struct AdapterRegistry {
 }
 
 impl AdapterRegistry {
-    pub fn register(&mut self, adapter: Arc<dyn GameAdapter>) -> Result<(), &'static str> {
+    pub fn register(&mut self, adapter: Arc<dyn GameAdapter>, trust: SourceTrust) -> Result<(), &'static str> {
         let descriptor = adapter.descriptor();
         if !valid_identifier(&descriptor.adapter_id) || !valid_identifier(&descriptor.game_id)
             || descriptor.protocol_versions.is_empty()
@@ -202,6 +203,7 @@ impl AdapterRegistry {
         self.adapters.insert(descriptor.adapter_id.clone(), RegisteredAdapter {
             implementation: adapter,
             descriptor,
+            trust,
         });
         Ok(())
     }
@@ -224,9 +226,8 @@ impl AdapterRegistry {
         {
             return Err(EventRejectReason::InvalidIdentifier);
         }
-        if event.quality.trust != registered.descriptor.trust {
-            return Err(EventRejectReason::InvalidQuality);
-        }
+        let mut event = event;
+        event.quality.trust = registered.trust;
         Ok(event)
     }
 
@@ -278,11 +279,9 @@ impl EventProcessor {
         {
             return Err(EventRejectReason::InvalidIdentifier);
         }
-        let payload_size = serde_json::to_vec(&event.payload)
-            .map_err(|_| EventRejectReason::PayloadTooLarge)?.len();
-        if payload_size > MAX_PAYLOAD_BYTES {
-            return Err(EventRejectReason::PayloadTooLarge);
-        }
+        let mut payload_size = BoundedPayloadWriter { written: 0 };
+        serde_json::to_writer(&mut payload_size, &event.payload)
+            .map_err(|_| EventRejectReason::PayloadTooLarge)?;
 
         let has_ordering_metadata = event.event_id.is_some()
             || event.sequence.is_some()
@@ -292,7 +291,9 @@ impl EventProcessor {
             if event.sequence.is_none() { return Err(EventRejectReason::MissingSequence); }
             if event.occurred_at_unix_ms.is_none() { return Err(EventRejectReason::MissingTimestamp); }
         }
-        let source_key = format!("{}:{}:{}", event.game_id, event.adapter_id, event.source_id);
+        // Session identity is part of the stream key: sequence counters and event IDs may restart with a new session.
+        let session_id = event.context.session_id.as_deref().unwrap_or("");
+        let source_key = format!("{}:{}:{}:{}", event.game_id, event.adapter_id, event.source_id, session_id);
         let deduplication_key = event.event_id.as_deref().map(|id| format!("{source_key}:{id}"));
         if let Some(id) = event.event_id.as_deref() {
             if id.is_empty() || id.len() > MAX_EVENT_ID_BYTES
@@ -381,8 +382,8 @@ impl Default for GameEventPipeline {
 }
 
 impl GameEventPipeline {
-    pub fn register_adapter(&mut self, adapter: Arc<dyn GameAdapter>) -> Result<(), &'static str> {
-        self.registry.register(adapter)
+    pub fn register_adapter(&mut self, adapter: Arc<dyn GameAdapter>, trust: SourceTrust) -> Result<(), &'static str> {
+        self.registry.register(adapter, trust)
     }
 
     pub fn ingest(
@@ -399,6 +400,25 @@ impl GameEventPipeline {
     pub fn expire_inactive_sources(&self, now_ms: u64, timeout_ms: u64) -> Vec<String> {
         self.processor.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
             .expire_inactive_sources(now_ms, timeout_ms)
+    }
+}
+
+struct BoundedPayloadWriter {
+    written: usize,
+}
+
+impl Write for BoundedPayloadWriter {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        let next = self.written.saturating_add(buffer.len());
+        if next > MAX_PAYLOAD_BYTES {
+            return Err(io::Error::new(io::ErrorKind::Other, "payload limit exceeded"));
+        }
+        self.written = next;
+        Ok(buffer.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }
 
@@ -437,7 +457,6 @@ mod tests {
                 adapter_id: "example.adapter".into(),
                 game_id: "example.game".into(),
                 protocol_versions: vec![EVENT_SCHEMA_VERSION],
-                trust: SourceTrust::GameAdapter,
             }
         }
     }
@@ -445,9 +464,9 @@ mod tests {
     #[test]
     fn registry_accepts_independent_adapters_and_rejects_duplicates() {
         let mut registry = AdapterRegistry::default();
-        assert!(registry.register(Arc::new(ExampleAdapter)).is_ok());
+        assert!(registry.register(Arc::new(ExampleAdapter), SourceTrust::GameAdapter).is_ok());
         assert_eq!(registry.descriptor("example.adapter").unwrap().game_id, "example.game");
-        assert!(registry.register(Arc::new(ExampleAdapter)).is_err());
+        assert!(registry.register(Arc::new(ExampleAdapter), SourceTrust::GameAdapter).is_err());
         let normalized = registry.normalize("example.adapter", AdapterInput {
             event_id: Some("example-1".into()),
             source_id: "process-1".into(),
@@ -471,7 +490,7 @@ mod tests {
     #[test]
     fn shared_pipeline_normalizes_and_processes_adapter_events() {
         let mut pipeline = GameEventPipeline::default();
-        pipeline.register_adapter(Arc::new(ExampleAdapter)).unwrap();
+        pipeline.register_adapter(Arc::new(ExampleAdapter), SourceTrust::GameAdapter).unwrap();
         let input = AdapterInput {
             event_id: Some("pipeline-event-1".into()),
             source_id: "process-1".into(),
@@ -599,4 +618,72 @@ mod tests {
         };
         assert!(EventProcessor::default().ingest(valid, 10_000).is_ok());
     }
+    #[test]
+    fn registration_assigns_trust_instead_of_accepting_adapter_claims() {
+        let mut registry = AdapterRegistry::default();
+        registry.register(Arc::new(ExampleAdapter), SourceTrust::Unverified).unwrap();
+        let normalized = registry.normalize("example.adapter", AdapterInput {
+            event_id: Some("trust-test".into()),
+            source_id: "process-1".into(),
+            sequence: Some(1),
+            occurred_at_unix_ms: Some(10_000),
+            event_type: "player.state".into(),
+            confidence: 1.0,
+            context: EventContext::default(),
+            payload: json!({"active": true}),
+        }).unwrap();
+        assert_eq!(normalized.quality.trust, SourceTrust::Unverified);
+    }
+
+    #[test]
+    fn new_session_resets_sequence_and_deduplication_scope() {
+        let mut processor = EventProcessor::default();
+        let mut first = event("reused-id", 1, 10_000);
+        first.context.session_id = Some("session-a".into());
+        assert!(processor.ingest(first, 10_000).is_ok());
+
+        let mut next_session = event("reused-id", 1, 10_001);
+        next_session.context.session_id = Some("session-b".into());
+        assert!(processor.ingest(next_session, 10_001).is_ok());
+    }
+
+    #[test]
+    fn source_capacity_is_bounded_at_configured_limit() {
+        let mut processor = EventProcessor::default();
+        for index in 0..MAX_TRACKED_SOURCES {
+            let mut item = event(&format!("evt-{index}"), 1, 10_000);
+            item.source_id = format!("source-{index}");
+            assert!(processor.ingest(item, 10_000).is_ok());
+        }
+        let mut overflow = event("overflow", 1, 10_000);
+        overflow.source_id = "source-overflow".into();
+        assert_eq!(processor.ingest(overflow, 10_000), Err(EventRejectReason::SourceCapacityReached));
+    }
+
+    #[test]
+    fn adapter_registry_is_bounded_at_configured_limit() {
+        struct NamedAdapter(String);
+        impl GameAdapter for NamedAdapter {
+            fn descriptor(&self) -> AdapterDescriptor {
+                AdapterDescriptor {
+                    adapter_id: self.0.clone(),
+                    game_id: "example.game".into(),
+                    protocol_versions: vec![EVENT_SCHEMA_VERSION],
+                }
+            }
+        }
+        let mut registry = AdapterRegistry::default();
+        for index in 0..MAX_REGISTERED_ADAPTERS {
+            assert!(registry.register(
+                Arc::new(NamedAdapter(format!("adapter-{index}"))),
+                SourceTrust::Unverified
+            ).is_ok());
+        }
+        assert_eq!(registry.len(), MAX_REGISTERED_ADAPTERS);
+        assert!(registry.register(
+            Arc::new(NamedAdapter("adapter-overflow".into())),
+            SourceTrust::Unverified
+        ).is_err());
+    }
+
 }
