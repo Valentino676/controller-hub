@@ -583,14 +583,14 @@ async fn save_game_profile(
     // Keep both the session coordinator and process discovery aligned with the
     // profile file. Otherwise edited executable names would remain stale until
     // the next application restart.
-    if let Some(coordinator) = app.try_state::<games::session_coordinator::GameSessionCoordinator>() {
-        coordinator.update_profiles(profiles.clone())?;
-    }
     #[cfg(target_os = "windows")]
     if let Some(monitor) = app.try_state::<games::process_lifecycle_adapter::ProcessLifecycleMonitor>() {
         monitor.update_executable_names(
             profiles.iter().flat_map(|profile| profile.executable_names.iter().cloned()),
         );
+    }
+    if let Some(coordinator) = app.try_state::<games::session_coordinator::GameSessionCoordinator>() {
+        coordinator.update_profiles(profiles)?;
     }
 
     Ok(())
