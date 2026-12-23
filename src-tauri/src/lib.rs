@@ -615,10 +615,17 @@ pub fn run() {
                 .collect::<Vec<_>>();
             let runtime = app.state::<std::sync::Arc<controller::game_event_runtime::GameEventRuntime>>()
                 .inner().clone();
-            app.manage(games::process_lifecycle_adapter::ProcessLifecycleMonitor::start(
+            match games::process_lifecycle_adapter::ProcessLifecycleMonitor::start(
                 runtime,
                 executable_names,
-            ));
+            ) {
+                Ok(monitor) => {
+                    app.manage(monitor);
+                }
+                Err(error) => {
+                    diagnostics::record("process_lifecycle", &format!("monitor_start_failed:{error}"));
+                }
+            }
         }
         Ok(())
     });
