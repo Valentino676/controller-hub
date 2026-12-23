@@ -102,7 +102,10 @@ provide a stable entity identity.
   per-install token or OS-authenticated IPC in addition to its origin policy.
 - The FiveM NUI adapter assigns separate ordered source streams for vehicle
   state and damage events. Vehicle state is coalesced to the newest pending
-  sample; damage delivery is serialized and retains at most one pending sample.
+  sample; damage delivery is serialized with at most one request in flight and
+  a bounded FIFO of eight pending events. Under overload, the oldest pending
+  damage event is discarded to preserve recent feedback without unbounded
+  memory growth.
 - The FiveM server resource in `fivem-resource/` is optional. It provides
   explicit local-player and vehicle context when a server owner/admin can
   install it. It is not required for local FiveM process/audio telemetry.
