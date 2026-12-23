@@ -1122,6 +1122,71 @@ mod tests {
         );
     }
 
+    struct TestGameAdapter;
+
+    impl crate::games::event_core::GameAdapter for TestGameAdapter {
+        fn descriptor(&self) -> crate::games::event_core::AdapterDescriptor {
+            crate::games::event_core::AdapterDescriptor {
+                adapter_id: "test.adapter".into(),
+                game_id: "test.game".into(),
+                protocol_versions: vec![crate::games::event_core::EVENT_SCHEMA_VERSION],
+            }
+        }
+    }
+
+    #[test]
+    fn accepted_event_reaches_hid_completion_and_learning_ingress() {
+        use crate::games::event_core::{
+            AdapterInput, EventContext, GameEventPipeline, SourceTrust,
+        };
+        use serde_json::json;
+        use std::time::{Duration, Instant};
+
+        let mut pipeline = GameEventPipeline::default();
+        pipeline.register_adapter(
+            std::sync::Arc::new(TestGameAdapter),
+            SourceTrust::AuthenticatedAdapter,
+        ).expect("test adapter should register");
+        let accepted = pipeline.ingest("test.adapter", AdapterInput {
+            event_id: Some("test-event-1".into()),
+            source_id: "test-source".into(),
+            sequence: Some(1),
+            occurred_at_unix_ms: Some(10_000),
+            event_type: "player.damage".into(),
+            confidence: 1.0,
+            context: EventContext::default(),
+            payload: json!({"amount": 12}),
+        }, 10_000).expect("Event Core should accept the fresh event");
+
+        let (mut engine, ingress, receiver) =
+            crate::learning_engine::LearningEngine::new_with_worker_wake();
+        engine.set_enabled(true);
+        drop(receiver);
+
+        let service = ControllerService::new().expect("controller service should start");
+        service.set_learning_ingress(Some(ingress.clone()))
+            .expect("learning ingress should attach");
+        service.set_haptic_profile(true, 70)
+            .expect("haptics should enable");
+        service.submit_accepted_game_event(
+            accepted,
+            crate::haptics::HapticEventKind::Damage,
+            0.8,
+        ).expect("accepted event should enter the haptic worker");
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while ingress.pending_observation_count() == 0 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            ingress.pending_observation_count(),
+            1,
+            "the HID output completion should create exactly one learning observation",
+        );
+        service.set_learning_ingress(None)
+            .expect("learning ingress should detach cleanly");
+    }
+
     #[test]
     fn one_worker_services_parallel_status_requests() {
         let service = ControllerService::new().expect("worker should start");
