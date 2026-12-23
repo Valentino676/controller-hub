@@ -19,3 +19,5 @@ pub mod adaptive_haptics;
 pub mod event_core;
 
 pub mod process_lifecycle_adapter;
+
+pub mod session_coordinator;
