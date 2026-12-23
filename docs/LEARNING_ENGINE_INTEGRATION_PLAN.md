@@ -28,7 +28,9 @@ The universal audio adapter is now registered by native app startup as `windows.
 - PCM remains in the capture worker and is never placed in Event Core payloads.
 - Events are `audio.scene.features` with `EntityScope::Scene`; they describe sound texture only, not a player, vehicle, weapon, damage, or other gameplay action.
 - The adapter is registered as `Unverified`, and its mapper always returns no haptic intent. These observations cannot trigger haptics or become Learning samples.
-- The monitor is an explicit native API, not an automatic always-on capture. The game/session owner decides when to start and stop it. It runs outside UI and HID workers and joins its worker on stop/drop.
+- The monitor is an explicit native API, not an automatic always-on capture. The game/session owner starts it only after the user has authorized audio features for that process, retains the monitor handle for the lifetime of that game session, and calls `stop()` when the process/session ends or consent is revoked. Process discovery alone must never start audio capture.
+- Startup failures (including publisher-thread creation) are returned to the caller. Runtime capture/Event Core failures terminate the publisher, are recorded once in diagnostics, and can be queried through `last_error()`; `is_running()` lets the session owner detect an unexpectedly stopped publisher. The owner must not silently restart capture in a loop.
+- The capture and publisher workers are joined on stop/drop. The source remains separate from the HID input/output workers. A game adapter that already owns a WASAPI loopback capture must reuse/fan out that capture rather than start a second capture for the same PID.
 - This is a reusable universal source boundary, not a semantic audio classifier. Any future game adapter must supply its own independently validated attribution before treating audio as evidence about a specific entity or gameplay event.
 
 ## Technical outcome measurement gap
