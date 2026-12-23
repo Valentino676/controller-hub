@@ -1,7 +1,7 @@
 //! Lightweight, allocation-free feature extraction for game-process PCM audio.
 //!
 //! Capture is intentionally separate: this module only consumes PCM blocks supplied
-//! by a future Windows process-loopback adapter. It never touches the HID input worker.
+//! by the game-independent process-loopback source. It never touches the HID input worker.
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AudioFeatures {
