@@ -571,9 +571,18 @@ pub fn run() {
     diagnostics::record("native", "run_entered");
     let controller_service = controller::ControllerService::new()
         .expect("HID-Controller-Dienst konnte nicht initialisiert werden");
-    let game_event_runtime = controller::game_event_runtime::GameEventRuntime::new(
-        controller_service.clone(),
+    let game_event_runtime = std::sync::Arc::new(
+        controller::game_event_runtime::GameEventRuntime::new(controller_service.clone()),
     );
+    let (process_adapter, process_mapper) =
+        games::process_lifecycle_adapter::adapter_registration();
+    game_event_runtime
+        .register_adapter(
+            process_adapter,
+            games::event_core::SourceTrust::LocalProcess,
+            process_mapper,
+        )
+        .expect("process lifecycle adapter registration failed");
 
     // Shared local telemetry runtime: bridge events and UI snapshots must use
     // the same session state. Both handles share the same bounded mutex state.
@@ -590,6 +599,29 @@ pub fn run() {
         .manage(learning_host::LearningHost::default())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init());
+
+    let builder = builder.setup(|app| {
+        #[cfg(windows)]
+        {
+            let profiles_path = app.path().app_config_dir()
+                .map_err(|error| Box::<dyn std::error::Error>::from(error))?
+                .join("profiles.json");
+            let profiles = std::fs::read_to_string(&profiles_path)
+                .ok()
+                .and_then(|raw| serde_json::from_str::<Vec<games::profile::GameProfile>>(&raw).ok())
+                .unwrap_or_else(games::profile::default_profiles);
+            let executable_names = profiles.into_iter()
+                .flat_map(|profile| profile.executable_names)
+                .collect::<Vec<_>>();
+            let runtime = app.state::<std::sync::Arc<controller::game_event_runtime::GameEventRuntime>>()
+                .inner().clone();
+            app.manage(games::process_lifecycle_adapter::ProcessLifecycleMonitor::start(
+                runtime,
+                executable_names,
+            ));
+        }
+        Ok(())
+    });
 
     #[cfg(feature = "fivem-xinput")]
     let builder = builder
