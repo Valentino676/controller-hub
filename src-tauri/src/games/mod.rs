@@ -4,6 +4,7 @@ pub mod detection;
 pub mod audio_features;
 pub mod audio_source_attribution;
 pub mod process_audio;
+pub mod process_audio_adapter;
 pub mod telemetry;
 pub mod vehicle_learning;
 
