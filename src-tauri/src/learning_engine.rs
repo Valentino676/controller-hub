@@ -380,6 +380,16 @@ impl LearningIngress {
         let _ = self.wake.try_send(());
     }
 
+    /// Fail closed if the dedicated worker terminates unexpectedly.
+    /// This is host-side cleanup, never part of the controller hot path.
+    pub fn disable_after_worker_failure(&self) {
+        self.state.store(STATE_DISABLED, Ordering::Release);
+        match self.queue.lock() {
+            Ok(mut queue) => queue.clear(),
+            Err(poisoned) => poisoned.into_inner().clear(),
+        }
+    }
+
     /// Submit only after the universal Event Core accepted the event and
     /// Haptic Intelligence produced a quality-scored outcome. Pass only the
     /// normalized event type and effective confidence; raw payloads, IDs and
