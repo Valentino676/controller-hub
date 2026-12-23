@@ -36,8 +36,10 @@ async fn set_learning_enabled(
     tauri::async_runtime::spawn_blocking(move || {
         if enabled {
             host.set_enabled(true, store_path.clone())?;
-            let ingress = host.ingress()
-                .ok_or_else(|| "Learning host started without an ingress handle".to_string())?;
+            let Some(ingress) = host.ingress() else {
+                let _ = host.set_enabled(false, store_path);
+                return Err("Learning host started without an ingress handle".to_string());
+            };
             if let Err(error) = service.set_learning_ingress(Some(ingress)) {
                 let _ = host.set_enabled(false, store_path);
                 return Err(error);
