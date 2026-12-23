@@ -204,13 +204,13 @@ impl ProcessAudioFeatureMonitor {
                         if let Ok(mut terminal) = worker_error.lock() {
                             *terminal = Some(error.clone());
                         }
-                        crate::diagnostics::record(
+                        crate::diagnostics::record_async(
                             "process_audio",
                             &format!("publisher_stopped:{error}"),
                         );
                         break;
                     }
-                    thread::sleep(Duration::from_millis(25));
+                    thread::sleep(Duration::from_millis(50));
                 }
                 session.stop();
             })
