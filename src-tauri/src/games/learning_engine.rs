@@ -391,7 +391,8 @@ impl LearningEngine {
         if self.state() != LearningState::PausedByBudget {
             return Err(ProcessResult::Disabled);
         }
-        let snapshot = self.resource_monitor.snapshot(self.estimated_memory_bytes())
+        let memory_bytes = self.estimated_memory_bytes();
+        let snapshot = self.resource_monitor.snapshot(memory_bytes)
             .ok_or(ProcessResult::InvalidResourceSample)?;
         self.resume_with_snapshot(snapshot)
     }
@@ -460,7 +461,8 @@ impl LearningEngine {
         let limit = max_items.min(MAX_BATCH_SIZE);
         let mut processed = 0;
         while processed < limit {
-            let Some(snapshot) = self.resource_monitor.snapshot(self.estimated_memory_bytes()) else {
+            let memory_bytes = self.estimated_memory_bytes();
+            let Some(snapshot) = self.resource_monitor.snapshot(memory_bytes) else {
                 self.pause_and_clear();
                 return ProcessResult::InvalidResourceSample;
             };
@@ -470,7 +472,8 @@ impl LearningEngine {
                 ProcessResult::Processed(count) => processed += count,
                 other => return other,
             }
-            let Some(after_work) = self.resource_monitor.snapshot(self.estimated_memory_bytes()) else {
+            let memory_bytes = self.estimated_memory_bytes();
+            let Some(after_work) = self.resource_monitor.snapshot(memory_bytes) else {
                 self.pause_and_clear();
                 return ProcessResult::InvalidResourceSample;
             };
