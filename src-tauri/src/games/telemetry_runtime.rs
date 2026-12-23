@@ -466,6 +466,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn fivem_telemetry_starts_without_wasapi_when_profile_consent_is_disabled() {
+        let runtime = FiveMTelemetryRuntime::default();
+        runtime.start(42, false).expect("telemetry should start without audio consent");
+        let snapshot = runtime.snapshot().expect("telemetry snapshot should remain available");
+        assert!(snapshot.running);
+        assert!(!snapshot.estimate.valid);
+        assert!(!snapshot.self_learning_authorized);
+        runtime.stop().expect("telemetry should stop cleanly");
+    }
+
+    #[test]
+    fn revoking_audio_consent_keeps_the_telemetry_session_alive() {
+        let runtime = FiveMTelemetryRuntime::default();
+        runtime.start(42, false).expect("telemetry should start without audio consent");
+        runtime.set_audio_capture_consent(false).expect("revocation should be accepted");
+        let snapshot = runtime.snapshot().expect("telemetry should remain available after revocation");
+        assert!(snapshot.running);
+        assert!(!snapshot.self_audio_source_correlated);
+        runtime.stop().expect("telemetry should stop cleanly");
+    }
+
+    #[test]
     fn empty_state_never_authorizes_self_learning_or_haptics() {
         let snapshot = empty_snapshot(super::super::telemetry_fusion::FusionStatus::Unattributed);
         assert!(!snapshot.self_learning_authorized);
