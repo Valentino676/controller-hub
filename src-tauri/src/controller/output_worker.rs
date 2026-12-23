@@ -1,7 +1,10 @@
-use std::sync::{mpsc, Mutex};
+use std::sync::{atomic::{AtomicU64, Ordering}, mpsc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use super::service::{HapticOutputCompletion, HapticWorkerCommand};
+
+// Count dropped learning acknowledgements without doing file I/O on the HID worker.
+static DROPPED_HAPTIC_COMPLETIONS: AtomicU64 = AtomicU64::new(0);
 
 #[cfg(target_os = "windows")]
 use std::ffi::CString;
@@ -299,7 +302,7 @@ impl OutputRuntime {
             { self.rumble_stop_at = Some(completed_at + Duration::from_millis(u64::from(duration_ms.min(500)))); }
         }
         if !send_haptic_completion(&completion_sender, completion) {
-            crate::diagnostics::record("hid_output", "haptic_completion_dropped: completion channel full or closed");
+            DROPPED_HAPTIC_COMPLETIONS.fetch_add(1, Ordering::Relaxed);
         }
     }
 
