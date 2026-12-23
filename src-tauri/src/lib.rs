@@ -3,6 +3,7 @@
 mod controller;
 mod diagnostics;
 mod games;
+mod learning_engine;
 mod haptics;
 mod fivem_bridge;
 
