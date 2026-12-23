@@ -3,22 +3,27 @@
 ## Purpose
 
 The Learning Engine is a game-independent, opt-in consumer of accepted Event Core
-events and quality-scored haptic outcomes. It is separate from Haptic Intelligence,
+events and evaluated haptic outcomes. It is separate from Haptic Intelligence,
 controller input, HID output and all game adapters.
 
 ## Data flow
 
 1. A game adapter submits an event to the universal Event Core.
 2. The Event Core validates and accepts it.
-3. Haptic Intelligence evaluates the event and emits a compact outcome together
-   with an explicit quality score.
-4. An accepted-event consumer may submit that pair through
-   `LearningIngress::submit`.
-5. The Learning Engine aggregates only the event-type key, accepted confidence,
-   applied intensity and quality score.
-6. A proposal is exposed only after at least 20 positive, confidence-weighted
-   samples. Haptic Intelligence must independently validate and decide whether
-   to apply it.
+3. The haptics output worker reports technical delivery facts: whether output was
+   delivered, whether its deadline was missed, and dispatch latency.
+4. The user may optionally rate the effect as positive, neutral or negative.
+   Missing feedback is unknown, never negative.
+5. An accepted-event consumer submits the compact technical result and optional
+   rating through `LearningIngress::submit`.
+6. The Learning Engine aggregates only the event-type key, accepted confidence,
+   applied intensity, combined quality score and average dispatch latency.
+
+A proposal is exposed only after at least 20 positive, confidence-weighted
+samples where technical delivery succeeded, no deadline was missed, and the
+user explicitly rated the effect positively. Neutral, negative or missing user
+feedback never counts as a successful sample. Haptic Intelligence must
+independently validate and decide whether to apply it.
 
 Raw event payloads, event IDs, source IDs, session IDs and game-specific data are
 not copied into the learning queue or model.
@@ -46,8 +51,9 @@ not copied into the learning queue or model.
 - The RAM gate accounts for the engine's bounded owned allocations; it is not
   a measurement of the entire app's working set. Windows runtime profiling is
   still required before activation.
-- The v1 model import/export is capped at 64 KiB, well below the absolute 100 MiB storage ceiling. The model itself is
-  further bounded to 64 event-type aggregates.
+- The v2 model import/export is capped at 64 KiB, well below the absolute 100 MiB
+  storage ceiling. The model itself is further bounded to 64 event-type
+  aggregates.
 
 ## Current integration status and explicit gap
 
@@ -55,18 +61,19 @@ This commit adds the isolated learning core and its typed integration boundary.
 It does **not** yet start a worker or connect the module to the running
 Haptic Intelligence pipeline.
 
-The current Event Core exposes accepted events, but the existing haptics
-evaluator does not yet expose a trustworthy quality-feedback signal. A motor
-command alone is not evidence that an effect was successful. The host-side
-integration must therefore define and validate that signal before it submits
-observations.
+The Learning Engine accepts separate technical delivery metrics and optional
+explicit user feedback. The haptics output worker and UI are not yet wired to
+populate those fields. A motor command alone is not evidence that an effect was
+delivered or felt well. Host integration must provide verified delivery status,
+deadline status, measured dispatch latency, and an optional user rating before
+submitting observations.
 
 The Windows worker CPU sampler is included, but the application does not yet
 start or schedule the dedicated worker. Engine-owned memory is bounded by the
-fixed queue/model capacities and checked against the configured ceiling. The
-existing haptics evaluator still does not expose a trustworthy quality-feedback
-signal. Until the host worker and haptic outcome source are integrated and
-tested, the limits must not be described as active in the running application.
+fixed queue/model capacities and checked against the configured ceiling.
+Until the host worker, delivery metrics and user-feedback path are integrated
+and tested, the resource limits must not be described as active in the running
+application.
 
 ## Deliberately excluded
 
