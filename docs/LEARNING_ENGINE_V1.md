@@ -46,8 +46,11 @@ not copied into the learning queue or model.
   remain on the same OS thread.
 - The worker API checks CPU after each observation. Limits are 1% average CPU
   per logical core, 5% peak CPU per logical core, and 64 MiB of bounded
-  engine-owned allocations. Missing measurements, thread migration or an
-  over-limit sample fail closed and pause learning until explicit resume.
+  engine-owned allocations. Startup measurements use only the elapsed time
+  actually observed until each full window is available; the first CPU sample
+  establishes a baseline and processes no observations. Missing measurements,
+  thread migration or an over-limit sample fail closed and pause learning until
+  explicit resume.
 - The host must call `process_pending_measured` and `resume` on the same
   dedicated low-priority worker thread. The engine does not create that thread.
 - The RAM gate accounts for the engine's bounded owned allocations; it is not
