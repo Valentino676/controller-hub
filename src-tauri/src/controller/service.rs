@@ -8,7 +8,9 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use std::collections::VecDeque;
 use super::model::HidLatencyMetrics;
-use crate::haptics::{HapticEngine, HapticEvent, HapticEventKind, HapticOutput, HapticProfile};
+use crate::haptics::{HapticEngine, HapticEvent, HapticEventKind, HapticLearningContext, HapticOutput, HapticProfile};
+use crate::learning_engine::{HapticOutcome, HapticTechnicalMetrics, LearningIngress, SubmitResult};
+use crate::games::event_core::AcceptedGameEvent;
 use super::output_worker::{OutputCommand, OutputWorkerHandle};
 
 #[cfg(target_os = "windows")]
@@ -162,7 +164,8 @@ struct WorkerHandle {
 
 pub(super) enum HapticWorkerCommand {
     SetProfile(HapticProfile),
-    Event(HapticEvent),
+    SetLearningIngress(Option<LearningIngress>),
+    Event(HapticEvent, Option<HapticLearningContext>),
     OutputCompleted(HapticOutputCompletion),
     Shutdown,
 }
@@ -174,11 +177,36 @@ pub(super) struct HapticOutputCompletion {
     pub deadline_missed: bool,
     pub dispatch_latency_ms: f32,
     pub error: Option<String>,
+    pub learning_context: Option<HapticLearningContext>,
+    pub applied_intensity: f32,
 }
 
 const HAPTIC_OUTPUT_DEADLINE: Duration = Duration::from_millis(500);
+static LEARNING_OBSERVATION_DROPS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
 
-fn record_haptic_completion(completion: HapticOutputCompletion) {
+fn record_haptic_completion(
+    completion: HapticOutputCompletion,
+    learning_ingress: Option<&LearningIngress>,
+) {
+    if let (Some(ingress), Some(context)) = (learning_ingress, completion.learning_context.as_ref()) {
+        let result = ingress.submit(
+            &context.event_type,
+            context.effective_confidence,
+            HapticOutcome {
+                applied_intensity: completion.applied_intensity,
+                technical: HapticTechnicalMetrics {
+                    delivered: completion.delivered,
+                    deadline_missed: completion.deadline_missed,
+                    dispatch_latency_ms: completion.dispatch_latency_ms,
+                },
+                user_feedback: None,
+            },
+        );
+        if !matches!(result, SubmitResult::Queued | SubmitResult::Disabled | SubmitResult::Paused | SubmitResult::LowConfidence) {
+            LEARNING_OBSERVATION_DROPS.fetch_add(1, Ordering::Relaxed);
+        }
+    }
     // Successful rumble completions are the normal hot path. Do not perform
     // synchronous file I/O for every pulse on the Haptic Worker; retain
     // diagnostics only for exceptional delivery outcomes.
@@ -212,9 +240,11 @@ impl HapticWorkerHandle {
                 let mut engine = HapticEngine::new(HapticProfile::default());
                 let clock_origin = Instant::now();
                 let mut next_request_id = 1u64;
+                let mut learning_ingress: Option<LearningIngress> = None;
                 while let Ok(command) = receiver.recv() {
                     match command {
-                        HapticWorkerCommand::OutputCompleted(completion) => record_haptic_completion(completion),
+                        HapticWorkerCommand::OutputCompleted(completion) => record_haptic_completion(completion, learning_ingress.as_ref()),
+                        HapticWorkerCommand::SetLearningIngress(ingress) => learning_ingress = ingress,
                         HapticWorkerCommand::SetProfile(profile) => {
                             let disable = !profile.enabled;
                             engine.set_profile(profile);
@@ -229,23 +259,26 @@ impl HapticWorkerHandle {
                                     left: 0, right: 0, duration_ms: 1, request_id, queued_at,
                                     deadline: queued_at + HAPTIC_OUTPUT_DEADLINE,
                                     completion_sender: completion_sender.clone(),
+                                    learning_context: None,
+                                    applied_intensity: 0.0,
                                 }, "haptics_disable");
                             }
                         },
-                        HapticWorkerCommand::Event(event) => {
+                        HapticWorkerCommand::Event(event, learning_context) => {
                             // Drain only already-queued haptic messages. This lets the
                             // engine rank a burst of events together without adding a
                             // timer/sleep or touching the controller input thread.
                             let now_ms = clock_origin.elapsed().as_millis().min(u64::MAX as u128) as u64;
-                            let _ = engine.push(event, now_ms);
+                            let _ = engine.push_correlated(event, learning_context, now_ms);
                             let mut shutting_down = false;
                             loop {
                                 match receiver.try_recv() {
-                                    Ok(HapticWorkerCommand::Event(next)) => {
+                                    Ok(HapticWorkerCommand::Event(next, context)) => {
                                         let at_ms = clock_origin.elapsed().as_millis().min(u64::MAX as u128) as u64;
-                                        let _ = engine.push(next, at_ms);
+                                        let _ = engine.push_correlated(next, context, at_ms);
                                     }
-                                    Ok(HapticWorkerCommand::OutputCompleted(completion)) => record_haptic_completion(completion),
+                                    Ok(HapticWorkerCommand::OutputCompleted(completion)) => record_haptic_completion(completion, learning_ingress.as_ref()),
+                                    Ok(HapticWorkerCommand::SetLearningIngress(ingress)) => learning_ingress = ingress,
                                     Ok(HapticWorkerCommand::SetProfile(profile)) => {
                                         let disable = !profile.enabled;
                                         engine.set_profile(profile);
@@ -257,6 +290,8 @@ impl HapticWorkerHandle {
                                                 left: 0, right: 0, duration_ms: 1, request_id, queued_at,
                                                 deadline: queued_at + HAPTIC_OUTPUT_DEADLINE,
                                                 completion_sender: completion_sender.clone(),
+                                                learning_context: None,
+                                                applied_intensity: 0.0,
                                             }, "haptics_disable");
                                         }
                                     },
@@ -275,19 +310,21 @@ impl HapticWorkerHandle {
                             let now_ms = clock_origin.elapsed().as_millis().min(u64::MAX as u128) as u64;
                             // Never enqueue a fresh rumble command while shutting down.
                             if !shutting_down {
-                                if let Some(output) = engine.next_output(now_ms) {
-                                    if !is_silent(output) {
+                                if let Some(decision) = engine.next_decision(now_ms) {
+                                    if !is_silent(decision.output) {
                                         let request_id = next_request_id;
                                         next_request_id = next_request_id.wrapping_add(1).max(1);
                                         let queued_at = Instant::now();
                                         send_output_command(&output_sender, OutputCommand::HapticRumble {
-                                            left: output.left_motor,
-                                            right: output.right_motor,
-                                            duration_ms: output.duration_ms.min(500),
+                                            left: decision.output.left_motor,
+                                            right: decision.output.right_motor,
+                                            duration_ms: decision.output.duration_ms.min(500),
                                             request_id,
                                             queued_at,
                                             deadline: queued_at + HAPTIC_OUTPUT_DEADLINE,
                                             completion_sender: completion_sender.clone(),
+                                            learning_context: decision.learning_context,
+                                            applied_intensity: decision.applied_intensity,
                                         }, "haptics_event");
                                     }
                                 }
@@ -302,13 +339,26 @@ impl HapticWorkerHandle {
         Ok(Self { sender, join: Mutex::new(Some(join)) })
     }
 
+    fn set_learning_ingress(&self, ingress: Option<LearningIngress>) -> Result<(), String> {
+        self.sender.try_send(HapticWorkerCommand::SetLearningIngress(ingress))
+            .map_err(|error| format!("Learning-Verbindung konnte nicht aktualisiert werden: {error}"))
+    }
+
     fn set_profile(&self, profile: HapticProfile) -> Result<(), String> {
         self.sender.try_send(HapticWorkerCommand::SetProfile(profile))
             .map_err(|error| format!("Haptik-Worker ist ausgelastet oder nicht erreichbar: {error}"))
     }
 
     fn submit(&self, event: HapticEvent) -> Result<(), String> {
-        self.sender.try_send(HapticWorkerCommand::Event(event))
+        self.submit_correlated(event, None)
+    }
+
+    fn submit_correlated(
+        &self,
+        event: HapticEvent,
+        context: Option<HapticLearningContext>,
+    ) -> Result<(), String> {
+        self.sender.try_send(HapticWorkerCommand::Event(event, context))
             .map_err(|error| format!("Haptik-Ereignis verworfen (Warteschlange voll oder Worker beendet): {error}"))
     }
 }
@@ -485,9 +535,32 @@ impl ControllerService {
         Ok(())
     }
 
-    /// Non-blocking event entry point for future game integrations.
+    /// Connect or disconnect the optional learning ingress on the haptics worker.
+    pub fn set_learning_ingress(&self, ingress: Option<LearningIngress>) -> Result<(), String> {
+        self.haptics.set_learning_ingress(ingress)
+    }
+
+    /// Non-blocking legacy event entry point.
     pub fn submit_haptic_event(&self, kind: HapticEventKind, intensity: f32) -> Result<(), String> {
         self.haptics.submit(HapticEvent { kind, intensity, occurred_at_ms: 0 })
+    }
+
+    /// Forward an accepted universal Event Core event with an explicit haptic mapping.
+    /// Adapter IDs and raw payloads are intentionally not forwarded to learning.
+    pub fn submit_accepted_game_event(
+        &self,
+        accepted: AcceptedGameEvent,
+        kind: HapticEventKind,
+        intensity: f32,
+    ) -> Result<(), String> {
+        let context = HapticLearningContext {
+            event_type: accepted.event.event_type,
+            effective_confidence: accepted.effective_confidence,
+        };
+        self.haptics.submit_correlated(
+            HapticEvent { kind, intensity, occurred_at_ms: 0 },
+            Some(context),
+        )
     }
 
     /// Update the independent R2 accelerator and L2 brake resistance from normalized FiveM controls.
