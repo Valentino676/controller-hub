@@ -50,7 +50,6 @@ pub struct ProcessAudioFeatureSession {
     process_id: u32,
     session_id: String,
     source_id: String,
-    session_started_at: Instant,
     session_started_unix_ms: u64,
     capture: ProcessAudioCapture,
     sequence: u64,
@@ -72,7 +71,6 @@ impl ProcessAudioFeatureSession {
             process_id,
             session_id,
             source_id,
-            session_started_at,
             session_started_unix_ms,
             capture,
             sequence: 0,
@@ -118,36 +116,52 @@ impl ProcessAudioFeatureSession {
     }
 
     fn to_adapter_input(&self, captured: CapturedAudioFeatures) -> AdapterInput {
-        let features = captured.features;
-        let occurred_at_unix_ms = self.session_started_unix_ms
-            .saturating_add(captured.observed_at_ms);
-        AdapterInput {
-            event_id: Some(format!("audio-{}-{}", self.process_id, self.sequence)),
-            source_id: self.source_id.clone(),
-            sequence: Some(self.sequence),
-            occurred_at_unix_ms: Some(occurred_at_unix_ms),
-            event_type: "audio.scene.features".into(),
-            confidence: 1.0,
-            context: EventContext {
-                session_id: Some(self.session_id.clone()),
-                entity: Some(EventEntity {
-                    id: "audio-scene".into(),
-                    kind: "audio_scene".into(),
-                    scope: EntityScope::Scene,
-                }),
-            },
-            payload: json!({
-                "rms": features.rms,
-                "peak": features.peak,
-                "zeroCrossingRate": features.zero_crossing_rate,
-                "spectralCentroidHz": features.spectral_centroid_hz,
-                "dominantFrequencyHz": features.dominant_frequency_hz,
-                "lowBandEnergy": features.low_band_energy,
-                "midBandEnergy": features.mid_band_energy,
-                "highBandEnergy": features.high_band_energy,
-                "engineLikeConfidence": features.engine_like_confidence
+        make_adapter_input(
+            self.process_id,
+            &self.session_id,
+            &self.source_id,
+            self.session_started_unix_ms,
+            self.sequence,
+            captured,
+        )
+    }
+}
+
+fn make_adapter_input(
+    process_id: u32,
+    session_id: &str,
+    source_id: &str,
+    session_started_unix_ms: u64,
+    sequence: u64,
+    captured: CapturedAudioFeatures,
+) -> AdapterInput {
+    let features = captured.features;
+    AdapterInput {
+        event_id: Some(format!("audio-{process_id}-{sequence}")),
+        source_id: source_id.into(),
+        sequence: Some(sequence),
+        occurred_at_unix_ms: Some(session_started_unix_ms.saturating_add(captured.observed_at_ms)),
+        event_type: "audio.scene.features".into(),
+        confidence: 1.0,
+        context: EventContext {
+            session_id: Some(session_id.into()),
+            entity: Some(EventEntity {
+                id: "audio-scene".into(),
+                kind: "audio_scene".into(),
+                scope: EntityScope::Scene,
             }),
-        }
+        },
+        payload: json!({
+            "rms": features.rms,
+            "peak": features.peak,
+            "zeroCrossingRate": features.zero_crossing_rate,
+            "spectralCentroidHz": features.spectral_centroid_hz,
+            "dominantFrequencyHz": features.dominant_frequency_hz,
+            "lowBandEnergy": features.low_band_energy,
+            "midBandEnergy": features.mid_band_energy,
+            "highBandEnergy": features.high_band_energy,
+            "engineLikeConfidence": features.engine_like_confidence
+        }),
     }
 }
 
@@ -186,22 +200,7 @@ mod tests {
 
     #[test]
     fn audio_features_are_normalized_as_scene_observations_only() {
-        let session_started_at = Instant::now();
-        let session_started_unix_ms = 50_000;
-        let session = ProcessAudioFeatureSession {
-            process_id: 42,
-            session_id: "audio-42-50000".into(),
-            source_id: "process-42".into(),
-            session_started_at,
-            session_started_unix_ms,
-            capture: ProcessAudioCapture::start(0, session_started_at)
-                .err()
-                .and_then(|_| None)
-                .unwrap_or_else(|| panic!("test capture placeholder must not be used")),
-            sequence: 1,
-            last_published_observed_at_ms: None,
-        };
-        let input = session.to_adapter_input(captured(250));
+        let input = make_adapter_input(42, "audio-42-50000", "process-42", 50_000, 1, captured(250));
         assert_eq!(input.event_type, "audio.scene.features");
         assert_eq!(input.occurred_at_unix_ms, Some(50_250));
         assert_eq!(input.context.entity.as_ref().unwrap().scope, EntityScope::Scene);
