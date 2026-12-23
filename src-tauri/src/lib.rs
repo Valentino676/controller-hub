@@ -66,6 +66,27 @@ async fn process_fivem_hud_frame(
 }
 
 #[tauri::command]
+async fn get_fivem_hud_capture_consent(
+    app: tauri::AppHandle,
+) -> Result<games::hud_capture_consent::HudCaptureConsent, String> {
+    let dir = app.path().app_config_dir().map_err(|error| error.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || games::hud_capture_consent::load(&dir))
+        .await
+        .map_err(|error| format!("HUD-Freigabestatus konnte nicht geladen werden: {error}"))?
+}
+
+#[tauri::command]
+async fn set_fivem_hud_capture_consent(
+    app: tauri::AppHandle,
+    granted: bool,
+) -> Result<games::hud_capture_consent::HudCaptureConsent, String> {
+    let dir = app.path().app_config_dir().map_err(|error| error.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || games::hud_capture_consent::save(&dir, granted))
+        .await
+        .map_err(|error| format!("HUD-Freigabe konnte nicht gespeichert werden: {error}"))?
+}
+
+#[tauri::command]
 fn write_startup_diagnostic(component: String, message: String) {
     diagnostics::record(&component, &message);
 }
@@ -630,6 +651,8 @@ pub fn run() {
         start_fivem_telemetry,
         stop_fivem_telemetry,
         get_fivem_telemetry_snapshot,
+        get_fivem_hud_capture_consent,
+        set_fivem_hud_capture_consent,
         process_fivem_hud_frame,
         import_gta_vehicle_reference,
         load_gta_vehicle_reference,
@@ -659,6 +682,8 @@ pub fn run() {
         start_fivem_telemetry,
         stop_fivem_telemetry,
         get_fivem_telemetry_snapshot,
+        get_fivem_hud_capture_consent,
+        set_fivem_hud_capture_consent,
         process_fivem_hud_frame,
         import_gta_vehicle_reference,
         load_gta_vehicle_reference,
