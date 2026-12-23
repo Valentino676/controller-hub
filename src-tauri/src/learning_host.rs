@@ -228,7 +228,9 @@ fn run_worker(
     // Establish the thread CPU baseline before the first event can be processed.
     // A one-time 100 ms settling interval avoids dividing the first tiny work burst
     // by an almost-zero startup window. After this, the worker blocks on event wakes.
-    match engine.process_pending_measured(0) {
+    // Use a non-zero limit so the measured processor actually takes its first CPU sample.
+    // An empty queue still means no observations are processed during this baseline call.
+    match engine.process_pending_measured(1) {
         ProcessResult::Processed(0) => {}
         ProcessResult::ResourceLimitReached | ProcessResult::InvalidResourceSample | ProcessResult::Paused => {
             paused = true;
