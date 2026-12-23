@@ -605,16 +605,27 @@ pub fn run() {
     let builder = builder.setup(|app| {
         #[cfg(windows)]
         {
-            let profiles_path = app.path().app_config_dir()
-                .map_err(|error| Box::<dyn std::error::Error>::from(error))?
-                .join("profiles.json");
-            let profiles = std::fs::read_to_string(&profiles_path)
-                .ok()
-                .and_then(|raw| serde_json::from_str::<Vec<games::profile::GameProfile>>(&raw).ok())
-                .unwrap_or_else(games::profile::default_profiles);
-            let executable_names = profiles.into_iter()
-                .flat_map(|profile| profile.executable_names)
-                .collect::<Vec<_>>();
+            let executable_names = match app.path().app_config_dir() {
+                Ok(config_dir) => {
+                    let profiles_path = config_dir.join("profiles.json");
+                    let profiles = std::fs::read_to_string(&profiles_path)
+                        .ok()
+                        .and_then(|raw| serde_json::from_str::<Vec<games::profile::GameProfile>>(&raw).ok())
+                        .unwrap_or_else(games::profile::default_profiles);
+                    profiles.into_iter()
+                        .flat_map(|profile| profile.executable_names)
+                        .collect::<Vec<_>>()
+                }
+                Err(error) => {
+                    // Process tracking is optional; a config-path failure must
+                    // not prevent the controller app itself from starting.
+                    diagnostics::record(
+                        "process_lifecycle",
+                        &format!("config_dir_unavailable:{error}"),
+                    );
+                    Vec::new()
+                }
+            };
             let runtime = app.state::<std::sync::Arc<controller::game_event_runtime::GameEventRuntime>>()
                 .inner().clone();
             match games::process_lifecycle_adapter::ProcessLifecycleMonitor::start(
