@@ -43,6 +43,9 @@ not copied into the learning queue or model.
   over-limit sample fail closed and pause learning until explicit resume.
 - The host must call `process_pending_measured` and `resume` on the same
   dedicated low-priority worker thread. The engine does not create that thread.
+- The RAM gate accounts for the engine's bounded owned allocations; it is not
+  a measurement of the entire app's working set. Windows runtime profiling is
+  still required before activation.
 - The v1 model import/export is capped at 64 KiB, well below the absolute 100 MiB storage ceiling. The model itself is
   further bounded to 64 event-type aggregates.
 
