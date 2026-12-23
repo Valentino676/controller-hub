@@ -410,13 +410,11 @@ mod windows_source {
                             active_allowlist = current_allowlist;
                             let current_processes = filtered.collect::<Vec<_>>();
                             // Keep the source sequence monotonic across profile
-                            // edits. Suppress synthetic exits caused only by a
-                            // filter change; the coordinator reconciles removals
-                            // from the updated profile list separately.
+                            // edits. Refresh session context for both additions
+                            // and removals, but do not publish synthetic process
+                            // lifecycle events to Event Core for a filter change.
                             for change in tracker.update(current_processes) {
-                                if let ProcessLifecycleChange::Started(process) = change {
-                                    observer(ProcessLifecycleChange::Started(process));
-                                }
+                                observer(change);
                             }
                             continue;
                         }
