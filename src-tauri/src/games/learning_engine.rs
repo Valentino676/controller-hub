@@ -9,8 +9,8 @@ use super::event_core::AcceptedGameEvent;
 use serde::{Deserialize, Serialize};
 use std::mem::size_of;
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TryRecvError, TrySendError};
-use std::sync::Arc;
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, TryLockError};
 
 pub const MAX_PENDING_OBSERVATIONS: usize = 64;
 pub const MAX_MODEL_ENTRIES: usize = 64;
@@ -92,7 +92,7 @@ pub enum SubmitResult {
     LowConfidence,
     InvalidOutcome,
     QueueFull,
-    QueueUnavailable,
+    QueueBusy,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,6 +102,7 @@ pub enum ProcessResult {
     Paused,
     ResourceLimitReached,
     InvalidResourceSample,
+    QueueBusy,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -146,7 +147,7 @@ struct Observation {
 
 #[derive(Clone)]
 pub struct LearningIngress {
-    sender: SyncSender<Observation>,
+    queue: Arc<Mutex<VecDeque<Observation>>>,
     state: Arc<AtomicU8>,
 }
 
@@ -179,11 +180,23 @@ impl LearningIngress {
             applied_intensity: outcome.applied_intensity,
             quality_score: outcome.quality_score,
         };
-        match self.sender.try_send(observation) {
-            Ok(()) => SubmitResult::Queued,
-            Err(TrySendError::Full(_)) => SubmitResult::QueueFull,
-            Err(TrySendError::Disconnected(_)) => SubmitResult::QueueUnavailable,
+        let mut queue = match self.queue.try_lock() {
+            Ok(queue) => queue,
+            Err(TryLockError::WouldBlock) | Err(TryLockError::Poisoned(_)) => {
+                return SubmitResult::QueueBusy;
+            }
+        };
+        // Re-check under the queue lock so disabling cannot race with a late write.
+        match self.state.load(Ordering::Acquire) {
+            STATE_DISABLED => return SubmitResult::Disabled,
+            STATE_PAUSED_BY_BUDGET => return SubmitResult::Paused,
+            _ => {}
         }
+        if queue.len() >= MAX_PENDING_OBSERVATIONS {
+            return SubmitResult::QueueFull;
+        }
+        queue.push_back(observation);
+        SubmitResult::Queued
     }
 }
 
@@ -191,7 +204,8 @@ impl LearningIngress {
 /// The host must invoke process_pending from a low-priority worker and supply a
 /// fresh, measured ResourceSnapshot before any model update is allowed.
 pub struct LearningEngine {
-    receiver: Receiver<Observation>,
+    queue: Arc<Mutex<VecDeque<Observation>>>,
+    ingress: LearningIngress,
     state: Arc<AtomicU8>,
     store: LearningStore,
 }
@@ -204,26 +218,21 @@ impl Default for LearningEngine {
 
 impl LearningEngine {
     pub fn new() -> Self {
-        let (sender, receiver) = sync_channel(MAX_PENDING_OBSERVATIONS);
+        let queue = Arc::new(Mutex::new(VecDeque::with_capacity(MAX_PENDING_OBSERVATIONS)));
         let state = Arc::new(AtomicU8::new(STATE_DISABLED));
-        let ingress = LearningIngress { sender, state: Arc::clone(&state) };
-        Self { receiver, state, store: LearningStore::default() }
+        let ingress = LearningIngress { queue: Arc::clone(&queue), state: Arc::clone(&state) };
+        Self { queue, ingress, state, store: LearningStore::default() }
     }
 
-    /// Returns an ingress handle for accepted-event consumers.
+    /// Returns a cloneable ingress handle for accepted-event consumers.
     pub fn ingress(&self) -> LearningIngress {
-        // The sender is retained by the engine's private ingress handle below in
-        // the actual constructor path; use shared state and a bounded channel clone.
-        // This method is replaced by the explicit pair constructor below.
-        let _ = &self.receiver;
-        unreachable!("use LearningEngine::new_with_ingress")
+        self.ingress.clone()
     }
 
     pub fn new_with_ingress() -> (Self, LearningIngress) {
-        let (sender, receiver) = sync_channel(MAX_PENDING_OBSERVATIONS);
-        let state = Arc::new(AtomicU8::new(STATE_DISABLED));
-        let ingress = LearningIngress { sender, state: Arc::clone(&state) };
-        (Self { receiver, state, store: LearningStore::default() }, ingress)
+        let engine = Self::new();
+        let ingress = engine.ingress();
+        (engine, ingress)
     }
 
     pub fn state(&self) -> LearningState {
@@ -289,14 +298,16 @@ impl LearningEngine {
 
         let limit = max_items.min(MAX_BATCH_SIZE);
         let mut processed = 0;
-        while processed < limit {
-            match self.receiver.try_recv() {
-                Ok(observation) => {
-                    self.update_model(observation);
-                    processed += 1;
-                }
-                Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
+        let mut queue = match self.queue.try_lock() {
+            Ok(queue) => queue,
+            Err(TryLockError::WouldBlock) | Err(TryLockError::Poisoned(_)) => {
+                return ProcessResult::QueueBusy;
             }
+        };
+        while processed < limit {
+            let Some(observation) = queue.pop_front() else { break; };
+            self.update_model(observation);
+            processed += 1;
         }
         ProcessResult::Processed(processed)
     }
@@ -398,7 +409,9 @@ impl LearningEngine {
     }
 
     fn clear_pending(&mut self) {
-        while self.receiver.try_recv().is_ok() {}
+        if let Ok(mut queue) = self.queue.lock() {
+            queue.clear();
+        }
     }
 }
 
