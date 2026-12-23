@@ -69,8 +69,9 @@ impl LearningHost {
         self.inner.last_error.lock().ok().and_then(|error| error.clone())
     }
 
-    /// The host may retain this handle for a future, separately reviewed producer
-    /// integration. No game adapter or haptics worker is connected in this PR.
+    /// The controller service attaches this ingress when the user explicitly
+    /// enables learning. Accepted universal events reach it only after their
+    /// correlated haptic command receives an actual HID completion.
     pub fn ingress(&self) -> Option<LearningIngress> {
         self.inner.lifecycle.lock().ok()?.ingress.clone()
     }
