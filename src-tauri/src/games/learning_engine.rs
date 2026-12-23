@@ -767,6 +767,16 @@ mod tests {
         assert!(restored.import_store(&vec![0; MAX_STORE_BYTES + 1]).is_err());
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_cpu_sampler_reports_the_required_rolling_windows() {
+        let mut monitor = WorkerCpuMonitor::default();
+        let snapshot = monitor.snapshot(1024).unwrap();
+        assert_eq!(snapshot.average_window_ms, CPU_AVERAGE_WINDOW_MS);
+        assert_eq!(snapshot.peak_window_ms, CPU_PEAK_WINDOW_MS);
+        assert!(snapshot.within_limits());
+    }
+
     #[test]
     fn engine_owned_memory_stays_well_below_the_limit() {
         let (engine, _) = LearningEngine::new_with_ingress();
