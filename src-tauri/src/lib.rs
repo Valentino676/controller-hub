@@ -349,6 +349,13 @@ async fn start_fivem_telemetry(
         .await.map_err(|e| e.to_string())??
         .ok_or("FiveM-GTA-Prozess wurde nicht gefunden.")?;
     let runtime = runtime.inner().clone();
+    // The FiveM audio path is governed by the same explicit per-profile
+    // consent as the generic session coordinator. No audio capture is started
+    // when the GTA/FiveM profile has no affirmative opt-in.
+    let profiles = get_game_profiles(app.clone()).await?;
+    let audio_capture_allowed = profiles.iter()
+        .find(|profile| profile.id == "gta-v")
+        .is_some_and(|profile| profile.audio_capture_enabled);
     // Load the edition-separated GTA references and persisted role stores away
     // from the UI thread, then start the shared capture session.
     let _reference_reports = load_gta_vehicle_reference(app.clone()).await?;
@@ -362,7 +369,7 @@ async fn start_fivem_telemetry(
         Ok(Some(parsed))
     }).await.map_err(|e| e.to_string())??;
     if let Some(store) = store { runtime.set_learning_store(store)?; }
-    runtime.start(pid)?;
+    runtime.start(pid, audio_capture_allowed)?;
     runtime.snapshot()
 }
 
@@ -469,12 +476,15 @@ async fn get_game_profiles(
 async fn set_game_audio_capture_consent(
     app: tauri::AppHandle,
     sessions: State<'_, games::session_coordinator::GameSessionCoordinator>,
+    telemetry: State<'_, games::telemetry_runtime::FiveMTelemetryRuntime>,
     profile_id: String,
     enabled: bool,
 ) -> Result<(), String> {
     if profile_id.trim().is_empty() {
         return Err("Spielprofil-ID darf nicht leer sein.".into());
     }
+    let telemetry = telemetry.inner().clone();
+    let telemetry_profile_id = profile_id.clone();
     let dir = app.path().app_config_dir().map_err(|error| error.to_string())?;
     let profiles = tauri::async_runtime::spawn_blocking(move || -> Result<Vec<games::profile::GameProfile>, String> {
         std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
@@ -494,7 +504,11 @@ async fn set_game_audio_capture_consent(
         Ok(profiles)
     }).await.map_err(|error| format!("Audio-Freigabe konnte nicht gespeichert werden: {error}"))??;
 
-    sessions.update_profiles(profiles)
+    sessions.update_profiles(profiles)?;
+    if telemetry_profile_id == "gta-v" {
+        telemetry.set_audio_capture_consent(enabled)?;
+    }
+    Ok(())
 }
 
 #[tauri::command]
