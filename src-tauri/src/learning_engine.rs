@@ -196,17 +196,26 @@ struct Observation {
     positive_confirmation: bool,
 }
 
-#[derive(Clone)]
-
 /// Fixed-size CPU accounting for the dedicated learning worker. Windows thread
 /// CPU time is used instead of total machine load; no polling thread is created.
-#[derive(Default)]
 struct WorkerCpuMonitor {
     origin: Option<Instant>,
     current_second: u64,
     last_cpu_ticks: Option<u64>,
     thread_id: Option<u32>,
     buckets: [u64; 60],
+}
+
+impl Default for WorkerCpuMonitor {
+    fn default() -> Self {
+        Self {
+            origin: None,
+            current_second: 0,
+            last_cpu_ticks: None,
+            thread_id: None,
+            buckets: [0; 60],
+        }
+    }
 }
 
 impl WorkerCpuMonitor {
@@ -324,6 +333,7 @@ fn current_thread_cpu_usage() -> Option<(u32, u64)> {
     None
 }
 
+#[derive(Clone)]
 pub struct LearningIngress {
     queue: Arc<Mutex<VecDeque<Observation>>>,
     state: Arc<AtomicU8>,
