@@ -116,3 +116,19 @@ impl RuntimeConsent {
         self.0.store(granted, std::sync::atomic::Ordering::Release);
     }
 }
+
+
+#[cfg(test)]
+mod runtime_tests {
+    use super::*;
+
+    #[test]
+    fn runtime_gate_defaults_to_denied_and_tracks_revocation() {
+        let gate = RuntimeConsent::default();
+        assert!(!gate.is_granted());
+        gate.set_granted(true);
+        assert!(gate.is_granted());
+        gate.set_granted(false);
+        assert!(!gate.is_granted());
+    }
+}
