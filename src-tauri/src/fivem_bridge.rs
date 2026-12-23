@@ -29,11 +29,11 @@ struct IncomingEvent {
     source: String,
     event: String,
     #[serde(default)]
-    intensity: f32,
+    intensity: Option<f32>,
     #[serde(default)]
-    throttle: f32,
+    throttle: Option<f32>,
     #[serde(default)]
-    brake: f32,
+    brake: Option<f32>,
     #[serde(default)]
     speed_kmh: Option<f32>,
     #[serde(default)]
@@ -45,11 +45,11 @@ struct IncomingEvent {
     #[serde(default)]
     engine_rev_ratio: Option<f32>,
     #[serde(default)]
-    is_driver: bool,
+    is_driver: Option<bool>,
     #[serde(default)]
-    driving_vehicle: bool,
+    driving_vehicle: Option<bool>,
     #[serde(default)]
-    seated_vehicle: bool,
+    seated_vehicle: Option<bool>,
 }
 fn default_schema_version() -> u8 { 1 }
 fn default_source() -> String { "legacy-fivem".to_string() }
@@ -289,8 +289,13 @@ fn handle_connection(stream: TcpStream, service: &ControllerService, state: &Bri
 
     match event.event.as_str() {
         "vehicle.state" | "vehicle" => {
-            if !event.throttle.is_finite() || !event.brake.is_finite()
-                || !(0.0..=1.0).contains(&event.throttle) || !(0.0..=1.0).contains(&event.brake) {
+            let (Some(throttle), Some(brake)) = (event.throttle, event.brake) else {
+                respond(reader.get_mut(), "400 Bad Request", origin.as_deref());
+                return;
+            };
+            if event.intensity.is_some()
+                || !throttle.is_finite() || !brake.is_finite()
+                || !(0.0..=1.0).contains(&throttle) || !(0.0..=1.0).contains(&brake) {
                 respond(reader.get_mut(), "400 Bad Request", origin.as_deref());
                 return;
             }
@@ -306,8 +311,10 @@ fn handle_connection(stream: TcpStream, service: &ControllerService, state: &Bri
             }
             state.heartbeat();
             telemetry.ingest_bridge_vehicle_state(
-                event.source.clone(), event.throttle, event.brake,
-                event.speed_kmh, event.rpm, event.gear, event.vehicle_model_hash.and_then(normalize_vehicle_model_hash), event.engine_rev_ratio, event.is_driver && event.driving_vehicle, event.seated_vehicle,
+                event.source.clone(), throttle, brake,
+                event.speed_kmh, event.rpm, event.gear, event.vehicle_model_hash.and_then(normalize_vehicle_model_hash), event.engine_rev_ratio,
+                event.is_driver.unwrap_or(false) && event.driving_vehicle.unwrap_or(false),
+                event.seated_vehicle.unwrap_or(false),
             );
             // Vehicle output is only applied after the shared fusion gate confirms
             // a fresh local self sample. Never let raw adapter input bypass fusion.
@@ -342,11 +349,19 @@ fn handle_connection(stream: TcpStream, service: &ControllerService, state: &Bri
                 respond(reader.get_mut(), "403 Forbidden", origin.as_deref());
                 return;
             }
-            if !event.intensity.is_finite() || !(0.0..=1.0).contains(&event.intensity) {
+            let Some(intensity) = event.intensity else {
+                respond(reader.get_mut(), "400 Bad Request", origin.as_deref());
+                return;
+            };
+            if event.throttle.is_some() || event.brake.is_some()
+                || event.speed_kmh.is_some() || event.rpm.is_some() || event.gear.is_some()
+                || event.vehicle_model_hash.is_some() || event.engine_rev_ratio.is_some()
+                || event.is_driver.is_some() || event.driving_vehicle.is_some() || event.seated_vehicle.is_some()
+                || !intensity.is_finite() || !(0.0..=1.0).contains(&intensity) {
                 respond(reader.get_mut(), "400 Bad Request", origin.as_deref());
                 return;
             }
-            match service.submit_haptic_event(HapticEventKind::Damage, event.intensity) {
+            match service.submit_haptic_event(HapticEventKind::Damage, intensity) {
                 Ok(()) => {
                     crate::diagnostics::record("game_bridge", &format!("event_accepted source={} type=player.damage peer={}", event.source, peer.ip()));
                     respond(reader.get_mut(), "204 No Content", origin.as_deref());
