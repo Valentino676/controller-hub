@@ -334,6 +334,31 @@ mod tests {
     }
 
     #[test]
+    fn prioritized_burst_keeps_context_of_the_selected_event_only() {
+        let mut engine = enabled_engine();
+        let low_context = HapticLearningContext {
+            event_type: "world.impact".into(),
+            effective_confidence: 0.8,
+        };
+        let high_context = HapticLearningContext {
+            event_type: "player.damage".into(),
+            effective_confidence: 0.95,
+        };
+        assert_eq!(
+            engine.push_correlated(event(HapticEventKind::Impact, 0.7, 10), Some(low_context), 10),
+            EnqueueResult::Accepted,
+        );
+        assert_eq!(
+            engine.push_correlated(event(HapticEventKind::Damage, 0.9, 11), Some(high_context.clone()), 11),
+            EnqueueResult::Accepted,
+        );
+        let decision = engine.next_decision(11).unwrap();
+        assert_eq!(decision.learning_context, Some(high_context));
+        assert_eq!(decision.output.priority, event_priority(HapticEventKind::Damage));
+        assert_eq!(engine.pending_len(), 0);
+    }
+
+    #[test]
     fn legacy_push_and_next_output_remain_compatible() {
         let mut engine = enabled_engine();
         assert_eq!(engine.push(event(HapticEventKind::Impact, 0.8, 10), 10), EnqueueResult::Accepted);
