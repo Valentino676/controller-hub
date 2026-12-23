@@ -885,10 +885,11 @@ mod tests {
         let event = accepted_event();
         for _ in 0..MIN_SUCCESSFUL_SAMPLES {
             ingress.submit(&event, HapticOutcome {
-            applied_intensity: 0.7,
-            technical: HapticTechnicalMetrics { delivered: true, deadline_missed: false, dispatch_latency_ms: 4.0 },
-            user_feedback: Some(UserFeedback::Positive),
-        });
+                applied_intensity: 0.7,
+                technical: HapticTechnicalMetrics { delivered: true, deadline_missed: false, dispatch_latency_ms: 4.0 },
+                user_feedback: Some(UserFeedback::Positive),
+            });
+        }
         assert_eq!(engine.process_pending_with_snapshot(safe_snapshot(), MAX_BATCH_SIZE), ProcessResult::Processed(8));
         assert_eq!(engine.process_pending_with_snapshot(safe_snapshot(), MAX_BATCH_SIZE), ProcessResult::Processed(8));
         assert_eq!(engine.process_pending_with_snapshot(safe_snapshot(), MAX_BATCH_SIZE), ProcessResult::Processed(4));
@@ -937,10 +938,11 @@ mod tests {
         let event = accepted_event();
         for _ in 0..MIN_SUCCESSFUL_SAMPLES {
             ingress.submit(&event, HapticOutcome {
-            applied_intensity: 0.6,
-            technical: HapticTechnicalMetrics { delivered: true, deadline_missed: false, dispatch_latency_ms: 4.0 },
-            user_feedback: Some(UserFeedback::Positive),
-        });
+                applied_intensity: 0.6,
+                technical: HapticTechnicalMetrics { delivered: true, deadline_missed: false, dispatch_latency_ms: 4.0 },
+                user_feedback: Some(UserFeedback::Positive),
+            });
+        }
         while engine.process_pending_with_snapshot(safe_snapshot(), MAX_BATCH_SIZE) == ProcessResult::Processed(MAX_BATCH_SIZE) {}
         let bytes = engine.export_store().unwrap();
         let (mut restored, _) = LearningEngine::new_with_ingress();
