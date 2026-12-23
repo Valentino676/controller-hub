@@ -186,4 +186,67 @@ mod tests {
         assert!(!unmapped.haptic_submitted);
         assert!(unmapped.haptic_error.is_none());
     }
+
+    struct InvalidIntensityMapper;
+
+    impl GameEventHapticMapper for InvalidIntensityMapper {
+        fn map_haptic(&self, _accepted: &AcceptedGameEvent) -> Option<HapticEventMapping> {
+            Some(HapticEventMapping {
+                kind: HapticEventKind::Damage,
+                intensity: f32::NAN,
+            })
+        }
+    }
+
+    #[test]
+    fn invalid_adapter_intensity_is_rejected_without_haptic_submission() {
+        let service = ControllerService::new().expect("controller service should start");
+        service.set_haptic_profile(true, 70).expect("haptics should enable");
+        let runtime = GameEventRuntime::new(service);
+        runtime.register_adapter(
+            Arc::new(TestAdapter),
+            SourceTrust::AuthenticatedAdapter,
+            Arc::new(InvalidIntensityMapper),
+        ).expect("adapter should register");
+
+        let result = runtime.ingest("runtime.test", input("player.damage"), 10_000)
+            .expect("valid event should still be accepted by Event Core");
+
+        assert!(!result.haptic_submitted);
+        assert_eq!(
+            result.haptic_error.as_deref(),
+            Some("Adapter lieferte eine ungültige Haptik-Intensität."),
+        );
+    }
+
+    #[test]
+    fn duplicate_adapter_registration_is_rejected() {
+        let service = ControllerService::new().expect("controller service should start");
+        let runtime = GameEventRuntime::new(service);
+        runtime.register_adapter(
+            Arc::new(TestAdapter),
+            SourceTrust::AuthenticatedAdapter,
+            Arc::new(DamageMapper),
+        ).expect("first registration should succeed");
+
+        let duplicate = runtime.register_adapter(
+            Arc::new(TestAdapter),
+            SourceTrust::GameAdapter,
+            Arc::new(DamageMapper),
+        );
+
+        assert_eq!(duplicate, Err("adapter already registered"));
+    }
+
+    #[test]
+    fn unregistered_adapter_cannot_submit_events() {
+        let service = ControllerService::new().expect("controller service should start");
+        let runtime = GameEventRuntime::new(service);
+
+        assert_eq!(
+            runtime.ingest("runtime.missing", input("player.damage"), 10_000),
+            Err(EventRejectReason::InvalidIdentifier),
+        );
+    }
+
 }
