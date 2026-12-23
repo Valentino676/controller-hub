@@ -237,6 +237,7 @@ impl FiveMTelemetryRuntime {
                         break;
                     }
                 }
+                }
             } else {
                 session.audio_capture_ended = true;
             }
