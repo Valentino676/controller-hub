@@ -33,11 +33,15 @@ not copied into the learning queue or model.
   drops on contention/full capacity instead of waiting.
 - A processing call handles at most eight observations and creates no thread,
   timer, filesystem watcher or network task.
-- A resource snapshot must describe the dedicated learning worker and include
-  60-second average CPU, 2-second peak CPU and engine-owned memory.
-- Limits are 1% average CPU per logical core, 5% peak CPU per logical core,
-  and 64 MiB engine-owned memory. Missing, stale, malformed or over-limit
-  snapshots fail closed and pause learning until explicit resume.
+- On Windows, the engine measures its current worker thread with
+  `GetThreadTimes`. Fixed one-second buckets provide the 60-second average and
+  two-second peak; the worker must remain on the same OS thread.
+- The worker API checks CPU after each observation. Limits are 1% average CPU
+  per logical core, 5% peak CPU per logical core, and 64 MiB of bounded
+  engine-owned allocations. Missing measurements, thread migration or an
+  over-limit sample fail closed and pause learning until explicit resume.
+- The host must call `process_pending_measured` and `resume` on the same
+  dedicated low-priority worker thread. The engine does not create that thread.
 - Serialized model import/export is capped at 100 MiB. The model itself is
   further bounded to 64 event-type aggregates.
 
@@ -53,12 +57,12 @@ command alone is not evidence that an effect was successful. The host-side
 integration must therefore define and validate that signal before it submits
 observations.
 
-The host must also provide a real resource sampler for the dedicated learning
-worker. The core validates the supplied measurements and pauses on violations;
-it does not fabricate CPU or memory measurements. Until worker-level sampling
-and the haptic outcome source are integrated and tested, the resource limits
-are guarded by the API contract but must not be described as fully measured
-runtime enforcement.
+The Windows worker CPU sampler is included, but the application does not yet
+start or schedule the dedicated worker. Engine-owned memory is bounded by the
+fixed queue/model capacities and checked against the configured ceiling. The
+existing haptics evaluator still does not expose a trustworthy quality-feedback
+signal. Until the host worker and haptic outcome source are integrated and
+tested, the limits must not be described as active in the running application.
 
 ## Deliberately excluded
 
