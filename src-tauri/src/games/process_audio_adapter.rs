@@ -171,6 +171,57 @@ impl Drop for ProcessAudioFeatureSession {
     }
 }
 
+
+/// Background publisher for a caller-authorized process audio session.
+/// Capture and Event Core publication run away from the UI and HID workers.
+pub struct ProcessAudioFeatureMonitor {
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+impl ProcessAudioFeatureMonitor {
+    pub fn start(
+        process_id: u32,
+        runtime: Arc<GameEventRuntime>,
+    ) -> Result<Self, String> {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::thread;
+        use std::time::Duration;
+
+        let mut session = ProcessAudioFeatureSession::start(process_id)?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker_stop = Arc::clone(&stop);
+        let worker = thread::Builder::new()
+            .name("process-audio-events".into())
+            .spawn(move || {
+                while !worker_stop.load(Ordering::Acquire) {
+                    let now = SystemTime::now().duration_since(UNIX_EPOCH)
+                        .unwrap_or_default().as_millis().min(u64::MAX as u128) as u64;
+                    if session.publish_latest(&runtime, now).is_err() {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(25));
+                }
+                session.stop();
+            })
+            .map_err(|error| format!("Audio-Feature-Publisher konnte nicht gestartet werden: {error}"))?;
+        Ok(Self { stop, worker: Some(worker) })
+    }
+
+    pub fn stop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Release);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+impl Drop for ProcessAudioFeatureMonitor {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
 pub fn register_with_runtime(runtime: &GameEventRuntime) -> Result<(), &'static str> {
     let (adapter, mapper) = adapter_registration();
     runtime.register_adapter(adapter, SourceTrust::Unverified, mapper)
