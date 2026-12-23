@@ -790,6 +790,22 @@ mod tests {
     }
 
     #[test]
+    fn worker_failure_disables_ingress_and_clears_pending_observations() {
+        let (mut engine, ingress, _receiver) = LearningEngine::new_with_worker_wake();
+        engine.set_enabled(true);
+        let outcome = HapticOutcome {
+            applied_intensity: 0.5,
+            technical: HapticTechnicalMetrics { delivered: true, deadline_missed: false, dispatch_latency_ms: 4.0 },
+            user_feedback: Some(UserFeedback::Positive),
+        };
+        assert_eq!(ingress.submit("impact", 0.9, outcome), SubmitResult::Queued);
+        ingress.disable_after_worker_failure();
+        assert_eq!(engine.state(), LearningState::Disabled);
+        assert_eq!(ingress.submit("impact", 0.9, outcome), SubmitResult::Disabled);
+        assert_eq!(engine.process_pending_with_snapshot(safe_snapshot(), 8), ProcessResult::Disabled);
+    }
+
+    #[test]
     fn starts_disabled_and_does_not_capture_events() {
         let (mut engine, ingress) = LearningEngine::new_with_ingress();
         assert_eq!(engine.state(), LearningState::Disabled);
