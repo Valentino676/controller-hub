@@ -35,8 +35,14 @@ async fn set_learning_enabled(
         .join("learning_engine_v2.json");
     tauri::async_runtime::spawn_blocking(move || {
         if enabled {
-            host.set_enabled(true, store_path)?;
-            service.set_learning_ingress(host.ingress())
+            host.set_enabled(true, store_path.clone())?;
+            let ingress = host.ingress()
+                .ok_or_else(|| "Learning host started without an ingress handle".to_string())?;
+            if let Err(error) = service.set_learning_ingress(Some(ingress)) {
+                let _ = host.set_enabled(false, store_path);
+                return Err(error);
+            }
+            Ok(())
         } else {
             // Detach the producer before stopping the worker so no new
             // completion can race with the host's shutdown.
