@@ -318,6 +318,16 @@ mod windows_source {
             runtime: Arc<GameEventRuntime>,
             executable_names: impl IntoIterator<Item = String>,
         ) -> Result<Self, String> {
+            Self::start_with_observer(runtime, executable_names, Arc::new(|_| {}))
+        }
+
+        /// Starts process tracking and forwards lifecycle changes to a session
+        /// owner. The observer runs on this background worker, never on HID.
+        pub fn start_with_observer(
+            runtime: Arc<GameEventRuntime>,
+            executable_names: impl IntoIterator<Item = String>,
+            observer: Arc<dyn Fn(ProcessLifecycleChange) + Send + Sync>,
+        ) -> Result<Self, String> {
             let tracked: HashSet<String> = executable_names.into_iter()
                 .map(|name| name.to_ascii_lowercase())
                 .filter(|name| !name.is_empty())
@@ -351,7 +361,13 @@ mod windows_source {
                         }
                     };
                     let baseline = baseline.into_iter()
-                        .filter(|process| tracked.contains(&process.executable.to_ascii_lowercase()));
+                        .filter(|process| tracked.contains(&process.executable.to_ascii_lowercase()))
+                        .collect::<Vec<_>>();
+                    // Existing processes establish the initial session state but
+                    // do not create synthetic process.started Event Core events.
+                    for process in &baseline {
+                        observer(ProcessLifecycleChange::Started(process.clone()));
+                    }
                     let _ = tracker.update(baseline);
 
                     while !worker_stop.load(Ordering::Acquire) {
@@ -371,6 +387,9 @@ mod windows_source {
                             .filter(|process| tracked.contains(&process.executable.to_ascii_lowercase()));
                         let changes = tracker.update(filtered);
                         let now = unix_time_ms();
+                        for change in &changes {
+                            observer(change.clone());
+                        }
                         for input in tracker.into_adapter_inputs(changes, now) {
                             // This worker is independent of HID input/output. A
                             // failed or stale event is dropped rather than retried.
