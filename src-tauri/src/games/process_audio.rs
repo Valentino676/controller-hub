@@ -47,6 +47,23 @@ mod platform {
 
     static CAPTURES: OnceLock<Mutex<HashMap<u32, Weak<SharedCapture>>>> = OnceLock::new();
 
+    fn subscribe_existing(
+        captures: &mut HashMap<u32, Weak<SharedCapture>>,
+        process_id: u32,
+        sender: Subscriber,
+    ) -> Option<Arc<SharedCapture>> {
+        if let Some(shared) = captures.get(&process_id).and_then(Weak::upgrade) {
+            if shared.running.load(Ordering::Acquire) {
+                shared.subscribers.lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .push(sender);
+                return Some(shared);
+            }
+        }
+        captures.remove(&process_id);
+        None
+    }
+
     pub struct ProcessAudioCapture {
         shared: Option<Arc<SharedCapture>>,
         receiver: Option<Receiver<FeatureResult>>,
@@ -63,18 +80,9 @@ mod platform {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             let (sender, receiver) = mpsc::sync_channel(4);
 
-            if let Some(shared) = captures.get(&process_id).and_then(Weak::upgrade) {
-                if shared.running.load(Ordering::Acquire) {
-                    shared.subscribers.lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner())
-                        .push(sender);
-                    return Ok(Self { shared: Some(shared), receiver: Some(receiver) });
-                }
+            if let Some(shared) = subscribe_existing(&mut captures, process_id, sender.clone()) {
+                return Ok(Self { shared: Some(shared), receiver: Some(receiver) });
             }
-            // Remove stale weak entries and entries whose capture worker has
-            // already terminated. A later process reusing this PID can start
-            // a fresh stream instead of attaching to a dead one.
-            captures.remove(&process_id);
 
             let stop = Arc::new(AtomicBool::new(false));
             let running = Arc::new(AtomicBool::new(true));
@@ -274,6 +282,49 @@ mod platform {
         }
         let _ = client.stop_stream();
         Ok(())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn active_process_capture_is_reused_by_additional_consumers() {
+            let process_id = u32::MAX - 17;
+            let subscribers = Arc::new(Mutex::new(Vec::<Subscriber>::new()));
+            let shared = Arc::new(SharedCapture {
+                stop: Arc::new(AtomicBool::new(false)),
+                running: Arc::new(AtomicBool::new(true)),
+                subscribers: Arc::clone(&subscribers),
+                worker: Mutex::new(None),
+            });
+            let mut captures = HashMap::new();
+            captures.insert(process_id, Arc::downgrade(&shared));
+            let (sender, _receiver) = mpsc::sync_channel(4);
+
+            let reused = subscribe_existing(&mut captures, process_id, sender)
+                .expect("an active process capture should be reused");
+
+            assert!(Arc::ptr_eq(&shared, &reused));
+            assert_eq!(subscribers.lock().unwrap().len(), 1);
+        }
+
+        #[test]
+        fn stopped_process_capture_is_not_reused() {
+            let process_id = u32::MAX - 18;
+            let shared = Arc::new(SharedCapture {
+                stop: Arc::new(AtomicBool::new(false)),
+                running: Arc::new(AtomicBool::new(false)),
+                subscribers: Arc::new(Mutex::new(Vec::new())),
+                worker: Mutex::new(None),
+            });
+            let mut captures = HashMap::new();
+            captures.insert(process_id, Arc::downgrade(&shared));
+            let (sender, _receiver) = mpsc::sync_channel(4);
+
+            assert!(subscribe_existing(&mut captures, process_id, sender).is_none());
+            assert!(!captures.contains_key(&process_id));
+        }
     }
 
     pub use ProcessAudioCapture as Session;
