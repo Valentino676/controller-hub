@@ -318,8 +318,12 @@ mod windows_source {
         ) -> Self {
             let tracked: HashSet<String> = executable_names.into_iter()
                 .map(|name| name.to_ascii_lowercase())
+                .filter(|name| !name.is_empty())
                 .collect();
             let stop = Arc::new(AtomicBool::new(false));
+            if tracked.is_empty() {
+                return Self { stop, worker: None };
+            }
             let worker_stop = stop.clone();
             let worker = thread::Builder::new()
                 .name("process-lifecycle".into())
