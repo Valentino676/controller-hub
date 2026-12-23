@@ -166,6 +166,9 @@ struct WorkerCpuMonitor {
 
 impl WorkerCpuMonitor {
     fn snapshot(&mut self, engine_memory_bytes: usize) -> Option<ResourceSnapshot> {
+        if self.thread_id.is_none() && !set_current_thread_low_priority() {
+            return None;
+        }
         let (thread_id, cpu_ticks) = current_thread_cpu_usage()?;
         if self.thread_id.is_some_and(|known| known != thread_id) {
             return None;
@@ -213,6 +216,21 @@ impl WorkerCpuMonitor {
             engine_memory_bytes,
         })
     }
+}
+
+#[cfg(windows)]
+fn set_current_thread_low_priority() -> bool {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentThread() -> isize;
+        fn SetThreadPriority(thread: isize, priority: i32) -> i32;
+    }
+    unsafe { SetThreadPriority(GetCurrentThread(), -2) != 0 }
+}
+
+#[cfg(not(windows))]
+fn set_current_thread_low_priority() -> bool {
+    false
 }
 
 #[cfg(windows)]
@@ -518,8 +536,11 @@ impl LearningEngine {
     pub fn estimated_memory_bytes(&self) -> usize {
         MAX_PENDING_OBSERVATIONS * size_of::<Observation>()
             + MAX_MODEL_ENTRIES * size_of::<ModelEntry>()
+            + size_of::<Mutex<VecDeque<Observation>>>()
+            + size_of::<AtomicU8>()
             + size_of::<WorkerCpuMonitor>()
             + size_of::<Self>()
+            + 4 * 1024
     }
 
     fn update_model(&mut self, observation: Observation) {
