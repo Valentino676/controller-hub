@@ -225,6 +225,17 @@ impl Default for WorkerCpuMonitor {
 }
 
 impl WorkerCpuMonitor {
+    fn peak_window_ticks(&self, bucket: u64) -> u64 {
+        // Before the ring has accumulated 2.1 s, include only buckets that
+        // actually exist. Saturating subtraction here would count bucket zero
+        // repeatedly and falsely inflate startup CPU usage.
+        let available = bucket.saturating_add(1).min(CPU_PEAK_BUCKETS as u64) as usize;
+        (0..available).fold(0u64, |sum, offset| {
+            let index = (bucket - offset as u64) as usize % CPU_AVERAGE_BUCKETS;
+            sum.saturating_add(self.buckets[index])
+        })
+    }
+
     fn snapshot(&mut self, engine_memory_bytes: usize) -> Option<ResourceSnapshot> {
         if self.thread_id.is_none() && !set_current_thread_low_priority() {
             return None;
@@ -270,11 +281,7 @@ impl WorkerCpuMonitor {
         // Sum the current 100 ms bucket plus the 20 preceding buckets. This
         // includes every part of the trailing 2 s interval; the oldest bucket
         // may include up to 100 ms outside it, which is intentionally conservative.
-        let mut peak_ticks = 0u64;
-        for offset in 0..CPU_PEAK_BUCKETS {
-            let index = (bucket.saturating_sub(offset as u64) % CPU_AVERAGE_BUCKETS as u64) as usize;
-            peak_ticks = peak_ticks.saturating_add(self.buckets[index]);
-        }
+        let peak_ticks = self.peak_window_ticks(bucket);
 
         // During startup, divide by the time actually observed instead of
         // pretending that the not-yet-collected part of either window was idle.
@@ -973,11 +980,13 @@ mod tests {
         monitor.buckets[20] = 13;
         monitor.buckets[1] = 17;
         let bucket = 20u64;
-        let peak_ticks = (0..CPU_PEAK_BUCKETS).fold(0u64, |sum, offset| {
-            let index = (bucket.saturating_sub(offset as u64) % CPU_AVERAGE_BUCKETS as u64) as usize;
-            sum.saturating_add(monitor.buckets[index])
-        });
-        assert_eq!(peak_ticks, 41);
+        assert_eq!(monitor.peak_window_ticks(bucket), 41);
+
+        // Startup must not count bucket zero repeatedly before the window fills.
+        monitor.buckets.fill(0);
+        monitor.buckets[0] = 7;
+        monitor.buckets[5] = 3;
+        assert_eq!(monitor.peak_window_ticks(5), 10);
     }
 
     #[cfg(windows)]
