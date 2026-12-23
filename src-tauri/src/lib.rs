@@ -464,6 +464,39 @@ async fn get_game_profiles(
     .map_err(|error| format!("Spielprofile konnten nicht geladen werden: {error}"))?
 }
 
+
+#[tauri::command]
+async fn set_game_audio_capture_consent(
+    app: tauri::AppHandle,
+    sessions: State<'_, games::session_coordinator::GameSessionCoordinator>,
+    profile_id: String,
+    enabled: bool,
+) -> Result<(), String> {
+    if profile_id.trim().is_empty() {
+        return Err("Spielprofil-ID darf nicht leer sein.".into());
+    }
+    let dir = app.path().app_config_dir().map_err(|error| error.to_string())?;
+    let profiles = tauri::async_runtime::spawn_blocking(move || -> Result<Vec<games::profile::GameProfile>, String> {
+        std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+        let file = dir.join("profiles.json");
+        let mut profiles = if file.exists() {
+            let raw = std::fs::read_to_string(&file).map_err(|error| error.to_string())?;
+            serde_json::from_str::<Vec<games::profile::GameProfile>>(&raw)
+                .map_err(|error| format!("Gespeicherte Spielprofile sind beschädigt: {error}"))?
+        } else {
+            games::profile::default_profiles()
+        };
+        let profile = profiles.iter_mut().find(|profile| profile.id == profile_id)
+            .ok_or_else(|| format!("Spielprofil '{profile_id}' wurde nicht gefunden."))?;
+        profile.audio_capture_enabled = enabled;
+        let raw = serde_json::to_string_pretty(&profiles).map_err(|error| error.to_string())?;
+        std::fs::write(file, raw).map_err(|error| error.to_string())?;
+        Ok(profiles)
+    }).await.map_err(|error| format!("Audio-Freigabe konnte nicht gespeichert werden: {error}"))??;
+
+    sessions.update_profiles(profiles)
+}
+
 #[tauri::command]
 async fn get_fivem_process_id() -> Result<Option<u32>, String> {
     tauri::async_runtime::spawn_blocking(games::detection::find_fivem_process_id)
@@ -605,16 +638,17 @@ pub fn run() {
     let builder = builder.setup(|app| {
         #[cfg(windows)]
         {
-            let executable_names = match app.path().app_config_dir() {
+            let (profiles, executable_names) = match app.path().app_config_dir() {
                 Ok(config_dir) => {
                     let profiles_path = config_dir.join("profiles.json");
                     let profiles = std::fs::read_to_string(&profiles_path)
                         .ok()
                         .and_then(|raw| serde_json::from_str::<Vec<games::profile::GameProfile>>(&raw).ok())
                         .unwrap_or_else(games::profile::default_profiles);
-                    profiles.into_iter()
-                        .flat_map(|profile| profile.executable_names)
-                        .collect::<Vec<_>>()
+                    let executable_names = profiles.iter()
+                        .flat_map(|profile| profile.executable_names.iter().cloned())
+                        .collect::<Vec<_>>();
+                    (profiles, executable_names)
                 }
                 Err(error) => {
                     // Process tracking is optional; a config-path failure must
@@ -623,20 +657,41 @@ pub fn run() {
                         "process_lifecycle",
                         &format!("config_dir_unavailable:{error}"),
                     );
-                    Vec::new()
+                    (games::profile::default_profiles(), Vec::new())
                 }
             };
             let runtime = app.state::<std::sync::Arc<controller::game_event_runtime::GameEventRuntime>>()
                 .inner().clone();
-            match games::process_lifecycle_adapter::ProcessLifecycleMonitor::start(
-                runtime,
-                executable_names,
+
+            match games::session_coordinator::GameSessionCoordinator::new(
+                runtime.clone(),
+                profiles,
             ) {
-                Ok(monitor) => {
-                    app.manage(monitor);
+                Ok(coordinator) => {
+                    let observer = coordinator.observer();
+                    app.manage(coordinator);
+                    match games::process_lifecycle_adapter::ProcessLifecycleMonitor::start_with_observer(
+                        runtime.clone(),
+                        executable_names.clone(),
+                        observer,
+                    ) {
+                        Ok(monitor) => { app.manage(monitor); }
+                        Err(error) => {
+                            diagnostics::record("process_lifecycle", &format!("monitor_start_failed:{error}"));
+                        }
+                    }
                 }
                 Err(error) => {
-                    diagnostics::record("process_lifecycle", &format!("monitor_start_failed:{error}"));
+                    diagnostics::record("game_sessions", &format!("coordinator_start_failed:{error}"));
+                    match games::process_lifecycle_adapter::ProcessLifecycleMonitor::start(
+                        runtime,
+                        executable_names,
+                    ) {
+                        Ok(monitor) => { app.manage(monitor); }
+                        Err(error) => {
+                            diagnostics::record("process_lifecycle", &format!("monitor_start_failed:{error}"));
+                        }
+                    }
                 }
             }
         }
@@ -693,6 +748,7 @@ pub fn run() {
         remove_fivem_driver,
         get_fivem_xinput_status,
         get_game_profiles,
+        set_game_audio_capture_consent,
         get_running_game_profile,
         is_fivem_running,
         get_fivem_process_id,
@@ -723,6 +779,7 @@ pub fn run() {
         apply_trigger_preset,
         test_controller_rumble,
         get_game_profiles,
+        set_game_audio_capture_consent,
         get_running_game_profile,
         get_fivem_process_id,
         start_fivem_telemetry,
