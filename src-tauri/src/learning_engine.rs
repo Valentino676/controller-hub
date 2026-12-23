@@ -5,7 +5,6 @@
 //! Processing is caller-driven and must run on a low-priority worker, never on the
 //! controller input or HID path. No thread, timer, filesystem or network task is
 //! created here.
-use crate::games::event_core::AcceptedGameEvent;
 use serde::{Deserialize, Serialize};
 use std::mem::size_of;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -14,6 +13,7 @@ use std::sync::{Arc, Mutex, TryLockError};
 use std::time::Instant;
 
 pub const MAX_PENDING_OBSERVATIONS: usize = 64;
+const MAX_EVENT_TYPE_BYTES: usize = 96;
 pub const MAX_MODEL_ENTRIES: usize = 64;
 pub const MAX_BATCH_SIZE: usize = 8;
 pub const MAX_ENGINE_RAM_BYTES: usize = 64 * 1024 * 1024;
@@ -144,6 +144,7 @@ pub enum SubmitResult {
     Paused,
     LowConfidence,
     InvalidOutcome,
+    InvalidEvent,
     QueueFull,
     QueueBusy,
 }
@@ -375,15 +376,21 @@ impl LearningIngress {
     /// Submit only after the universal Event Core accepted the event and
     /// Haptic Intelligence has produced a quality-scored outcome. Raw payloads,
     /// IDs and source telemetry are intentionally not copied or persisted.
-    pub fn submit(&self, event: &AcceptedGameEvent, outcome: HapticOutcome) -> SubmitResult {
+    pub fn submit(&self, event_type: &str, effective_confidence: f32, outcome: HapticOutcome) -> SubmitResult {
         match self.state.load(Ordering::Acquire) {
             STATE_DISABLED => return SubmitResult::Disabled,
             STATE_PAUSED_BY_BUDGET => return SubmitResult::Paused,
             _ => {}
         }
-        if !event.effective_confidence.is_finite()
-            || event.effective_confidence < MIN_EVENT_CONFIDENCE
+        if event_type.is_empty()
+            || event_type.len() > MAX_EVENT_TYPE_BYTES
+            || !event_type.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-')
+            || !effective_confidence.is_finite()
+            || !(0.0..=1.0).contains(&effective_confidence)
         {
+            return SubmitResult::InvalidEvent;
+        }
+        if effective_confidence < MIN_EVENT_CONFIDENCE {
             return SubmitResult::LowConfidence;
         }
         if !outcome.applied_intensity.is_finite()
@@ -395,8 +402,8 @@ impl LearningIngress {
         }
 
         let observation = Observation {
-            event_key: stable_event_key(&event.event.event_type),
-            confidence: event.effective_confidence,
+            event_key: stable_event_key(event_type),
+            confidence: effective_confidence,
             applied_intensity: outcome.applied_intensity,
             quality_score: outcome.quality_score(),
             dispatch_latency_ms: outcome.technical.dispatch_latency_ms,
@@ -712,36 +719,7 @@ pub fn stable_event_key(event_type: &str) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::games::event_core::{
-        AcceptedGameEvent, EntityScope, EventContext, EventQuality, NormalizedGameEvent,
-        SourceTrust, EVENT_SCHEMA_VERSION,
-    };
-    use serde_json::json;
-
-    fn accepted_event() -> AcceptedGameEvent {
-        AcceptedGameEvent {
-            event: NormalizedGameEvent {
-                schema_version: EVENT_SCHEMA_VERSION,
-                event_id: Some("event-1".into()),
-                game_id: "generic.game".into(),
-                adapter_id: "generic.adapter".into(),
-                source_id: "source-1".into(),
-                sequence: Some(1),
-                occurred_at_unix_ms: Some(10_000),
-                event_type: "impact".into(),
-                quality: EventQuality { confidence: 0.9, trust: SourceTrust::AuthenticatedAdapter },
-                context: EventContext {
-                    session_id: Some("session-1".into()),
-                    entity: Some(crate::games::event_core::EventEntity {
-                        id: "entity-1".into(), kind: "actor".into(), scope: EntityScope::SelfEntity,
-                    }),
-                },
-                payload: json!({"raw": "must not be copied"}),
-            },
-            received_at_unix_ms: 10_000,
-            effective_confidence: 0.9,
-        }
-    }
+    fn accepted_event() -> (&'static str, f32) { ("impact", 0.9) }
 
     fn safe_snapshot() -> ResourceSnapshot {
         ResourceSnapshot {
@@ -758,7 +736,7 @@ mod tests {
     fn starts_disabled_and_does_not_capture_events() {
         let (mut engine, ingress) = LearningEngine::new_with_ingress();
         assert_eq!(engine.state(), LearningState::Disabled);
-        assert_eq!(ingress.submit(&accepted_event(), HapticOutcome {
+        assert_eq!(ingress.submit("impact", 0.9, HapticOutcome {
             applied_intensity: 0.5,
             technical: HapticTechnicalMetrics { delivered: true, deadline_missed: false, dispatch_latency_ms: 4.0 },
             user_feedback: Some(UserFeedback::Positive),
@@ -770,7 +748,7 @@ mod tests {
     fn explicit_enable_and_disable_preserve_model_but_clear_pending_queue() {
         let (mut engine, ingress) = LearningEngine::new_with_ingress();
         engine.set_enabled(true);
-        assert_eq!(ingress.submit(&accepted_event(), HapticOutcome {
+        assert_eq!(ingress.submit("impact", 0.9, HapticOutcome {
             applied_intensity: 0.5,
             technical: HapticTechnicalMetrics { delivered: true, deadline_missed: false, dispatch_latency_ms: 4.0 },
             user_feedback: Some(UserFeedback::Positive),
@@ -785,14 +763,12 @@ mod tests {
     fn low_confidence_and_invalid_feedback_are_rejected() {
         let (mut engine, ingress) = LearningEngine::new_with_ingress();
         engine.set_enabled(true);
-        let mut event = accepted_event();
-        event.effective_confidence = 0.2;
-        assert_eq!(ingress.submit(&event, HapticOutcome {
+        assert_eq!(ingress.submit("impact", 0.2, HapticOutcome {
             applied_intensity: 0.5,
             technical: HapticTechnicalMetrics { delivered: true, deadline_missed: false, dispatch_latency_ms: 4.0 },
             user_feedback: Some(UserFeedback::Positive),
         }), SubmitResult::LowConfidence);
-        assert_eq!(ingress.submit(&accepted_event(), HapticOutcome {
+        assert_eq!(ingress.submit("impact", 0.9, HapticOutcome {
             applied_intensity: f32::NAN,
             technical: HapticTechnicalMetrics { delivered: true, deadline_missed: false, dispatch_latency_ms: 4.0 },
             user_feedback: Some(UserFeedback::Positive),
@@ -803,7 +779,6 @@ mod tests {
     fn only_positive_user_feedback_and_successful_delivery_count_as_learning_success() {
         let (mut engine, ingress) = LearningEngine::new_with_ingress();
         engine.set_enabled(true);
-        let event = accepted_event();
 
         for outcome in [
             HapticOutcome {
@@ -822,7 +797,7 @@ mod tests {
                 user_feedback: Some(UserFeedback::Positive),
             },
         ] {
-            assert_eq!(ingress.submit(&event, outcome), SubmitResult::Queued);
+            assert_eq!(ingress.submit("impact", 0.9, outcome), SubmitResult::Queued);
         }
 
         assert_eq!(engine.process_pending_with_snapshot(safe_snapshot(), MAX_BATCH_SIZE), ProcessResult::Processed(3));
@@ -833,9 +808,8 @@ mod tests {
     fn technical_and_user_feedback_are_combined_and_latency_is_aggregated() {
         let (mut engine, ingress) = LearningEngine::new_with_ingress();
         engine.set_enabled(true);
-        let event = accepted_event();
         for _ in 0..MIN_SUCCESSFUL_SAMPLES {
-            assert_eq!(ingress.submit(&event, HapticOutcome {
+            assert_eq!(ingress.submit("impact", 0.9, HapticOutcome {
                 applied_intensity: 0.7,
                 technical: HapticTechnicalMetrics { delivered: true, deadline_missed: false, dispatch_latency_ms: 12.0 },
                 user_feedback: Some(UserFeedback::Positive),
@@ -855,13 +829,13 @@ mod tests {
         let (mut engine, ingress) = LearningEngine::new_with_ingress();
         engine.set_enabled(true);
         for _ in 0..MAX_PENDING_OBSERVATIONS {
-            assert_eq!(ingress.submit(&accepted_event(), HapticOutcome {
+            assert_eq!(ingress.submit("impact", 0.9, HapticOutcome {
             applied_intensity: 0.5,
             technical: HapticTechnicalMetrics { delivered: true, deadline_missed: false, dispatch_latency_ms: 4.0 },
             user_feedback: Some(UserFeedback::Positive),
         }), SubmitResult::Queued);
         }
-        assert_eq!(ingress.submit(&accepted_event(), HapticOutcome {
+        assert_eq!(ingress.submit("impact", 0.9, HapticOutcome {
             applied_intensity: 0.5,
             technical: HapticTechnicalMetrics { delivered: true, deadline_missed: false, dispatch_latency_ms: 4.0 },
             user_feedback: Some(UserFeedback::Positive),
@@ -878,7 +852,7 @@ mod tests {
         assert_eq!(engine.state(), LearningState::PausedByBudget);
         engine.set_enabled(true);
         assert_eq!(engine.state(), LearningState::PausedByBudget);
-        assert_eq!(ingress.submit(&accepted_event(), HapticOutcome {
+        assert_eq!(ingress.submit("impact", 0.9, HapticOutcome {
             applied_intensity: 0.5,
             technical: HapticTechnicalMetrics { delivered: true, deadline_missed: false, dispatch_latency_ms: 4.0 },
             user_feedback: Some(UserFeedback::Positive),
@@ -905,9 +879,8 @@ mod tests {
     fn explicit_disable_preserves_an_already_learned_model() {
         let (mut engine, ingress) = LearningEngine::new_with_ingress();
         engine.set_enabled(true);
-        let event = accepted_event();
         for _ in 0..MIN_SUCCESSFUL_SAMPLES {
-            ingress.submit(&event, HapticOutcome {
+            ingress.submit("impact", 0.9, HapticOutcome {
                 applied_intensity: 0.7,
                 technical: HapticTechnicalMetrics { delivered: true, deadline_missed: false, dispatch_latency_ms: 4.0 },
                 user_feedback: Some(UserFeedback::Positive),
@@ -936,9 +909,8 @@ mod tests {
     fn model_requires_twenty_positive_outcomes_before_proposing() {
         let (mut engine, ingress) = LearningEngine::new_with_ingress();
         engine.set_enabled(true);
-        let event = accepted_event();
         for _ in 0..MIN_SUCCESSFUL_SAMPLES {
-            assert_eq!(ingress.submit(&event, HapticOutcome {
+            assert_eq!(ingress.submit("impact", 0.9, HapticOutcome {
             applied_intensity: 0.7,
             technical: HapticTechnicalMetrics { delivered: true, deadline_missed: false, dispatch_latency_ms: 4.0 },
             user_feedback: Some(UserFeedback::Positive),
@@ -958,9 +930,8 @@ mod tests {
     fn export_import_is_bounded_and_validated() {
         let (mut engine, ingress) = LearningEngine::new_with_ingress();
         engine.set_enabled(true);
-        let event = accepted_event();
         for _ in 0..MIN_SUCCESSFUL_SAMPLES {
-            ingress.submit(&event, HapticOutcome {
+            ingress.submit("impact", 0.9, HapticOutcome {
                 applied_intensity: 0.6,
                 technical: HapticTechnicalMetrics { delivered: true, deadline_missed: false, dispatch_latency_ms: 4.0 },
                 user_feedback: Some(UserFeedback::Positive),
