@@ -177,6 +177,7 @@ impl Drop for ProcessAudioFeatureSession {
 pub struct ProcessAudioFeatureMonitor {
     stop: Arc<std::sync::atomic::AtomicBool>,
     worker: Option<std::thread::JoinHandle<()>>,
+    terminal_error: Arc<std::sync::Mutex<Option<String>>>,
 }
 
 impl ProcessAudioFeatureMonitor {
@@ -191,13 +192,22 @@ impl ProcessAudioFeatureMonitor {
         let mut session = ProcessAudioFeatureSession::start(process_id)?;
         let stop = Arc::new(AtomicBool::new(false));
         let worker_stop = Arc::clone(&stop);
+        let terminal_error = Arc::new(std::sync::Mutex::new(None::<String>));
+        let worker_error = Arc::clone(&terminal_error);
         let worker = thread::Builder::new()
             .name("process-audio-events".into())
             .spawn(move || {
                 while !worker_stop.load(Ordering::Acquire) {
                     let now = SystemTime::now().duration_since(UNIX_EPOCH)
                         .unwrap_or_default().as_millis().min(u64::MAX as u128) as u64;
-                    if session.publish_latest(&runtime, now).is_err() {
+                    if let Err(error) = session.publish_latest(&runtime, now) {
+                        if let Ok(mut terminal) = worker_error.lock() {
+                            *terminal = Some(error.clone());
+                        }
+                        crate::diagnostics::record(
+                            "process_audio",
+                            &format!("publisher_stopped:{error}"),
+                        );
                         break;
                     }
                     thread::sleep(Duration::from_millis(25));
@@ -205,7 +215,17 @@ impl ProcessAudioFeatureMonitor {
                 session.stop();
             })
             .map_err(|error| format!("Audio-Feature-Publisher konnte nicht gestartet werden: {error}"))?;
-        Ok(Self { stop, worker: Some(worker) })
+        Ok(Self { stop, worker: Some(worker), terminal_error })
+    }
+
+    /// Returns whether the publisher thread is still active.
+    pub fn is_running(&self) -> bool {
+        self.worker.as_ref().is_some_and(|worker| !worker.is_finished())
+    }
+
+    /// Returns the terminal capture/publication error, if the session stopped unexpectedly.
+    pub fn last_error(&self) -> Option<String> {
+        self.terminal_error.lock().ok().and_then(|error| error.clone())
     }
 
     pub fn stop(&mut self) {
