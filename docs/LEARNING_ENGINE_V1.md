@@ -17,7 +17,9 @@ controller input, HID output and all game adapters.
 5. An accepted-event consumer submits the compact technical result and optional
    rating through `LearningIngress::submit`.
 6. The Learning Engine aggregates only the event-type key, accepted confidence,
-   applied intensity, combined quality score and average dispatch latency.
+   applied intensity, combined quality score and average dispatch latency. The
+   combined score weights technical delivery at 60% and explicit user feedback
+   at 40%; without a rating, only the technical score is recorded.
 
 A proposal is exposed only after at least 20 positive, confidence-weighted
 samples where technical delivery succeeded, no deadline was missed, and the
