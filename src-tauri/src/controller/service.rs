@@ -502,6 +502,15 @@ impl ControllerService {
         *self.latency_metrics.lock().unwrap_or_else(|p| p.into_inner()) = LatencyAccumulator::default();
     }
 
+    /// Diagnostic counters are read on demand, never from the HID worker.
+    pub fn dropped_haptic_completions(&self) -> u64 {
+        super::output_worker::dropped_haptic_completions()
+    }
+
+    pub fn dropped_learning_observations(&self) -> u64 {
+        LEARNING_OBSERVATION_DROPS.load(Ordering::Relaxed)
+    }
+
     pub fn snapshot(&self) -> Result<ControllerSnapshot, String> {
         let state = self.state()?;
         Ok(snapshot_from_state(&state))
