@@ -358,7 +358,6 @@ impl LearningIngress {
             || !(0.0..=1.0).contains(&outcome.applied_intensity)
             || !outcome.technical.dispatch_latency_ms.is_finite()
             || !(0.0..=10_000.0).contains(&outcome.technical.dispatch_latency_ms)
-            || (outcome.technical.deadline_missed && !outcome.technical.delivered)
         {
             return SubmitResult::InvalidOutcome;
         }
