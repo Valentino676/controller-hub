@@ -261,12 +261,21 @@ impl WorkerCpuMonitor {
         let total_ticks = self.buckets.iter().copied().fold(0u64, u64::saturating_add);
         let previous_bucket = ((second + 59) % 60) as usize;
         let peak_ticks = self.buckets[current_bucket].saturating_add(self.buckets[previous_bucket]);
+
+        // During startup, divide by the time actually observed instead of
+        // pretending that the not-yet-collected part of either window was idle.
+        // Once a full window has elapsed, the denominator naturally caps at
+        // the configured 60s / 2s window lengths.
+        let elapsed_ticks = (now.duration_since(origin).as_nanos() / 100)
+            .min(u64::MAX as u128) as u64;
+        let average_denominator = elapsed_ticks.min(CPU_AVERAGE_WINDOW_TICKS).max(1);
+        let peak_denominator = elapsed_ticks.min(CPU_PEAK_WINDOW_TICKS).max(1);
         Some(ResourceSnapshot {
             sample_age_ms: 0,
             average_window_ms: CPU_AVERAGE_WINDOW_MS,
             peak_window_ms: CPU_PEAK_WINDOW_MS,
-            cpu_average_percent: (total_ticks as f64 / CPU_AVERAGE_WINDOW_TICKS as f64 * 100.0) as f32,
-            cpu_peak_percent: (peak_ticks as f64 / CPU_PEAK_WINDOW_TICKS as f64 * 100.0) as f32,
+            cpu_average_percent: (total_ticks as f64 / average_denominator as f64 * 100.0) as f32,
+            cpu_peak_percent: (peak_ticks as f64 / peak_denominator as f64 * 100.0) as f32,
             engine_memory_bytes,
         })
     }
@@ -523,10 +532,20 @@ impl LearningEngine {
         let mut processed = 0;
         while processed < limit {
             let memory_bytes = self.estimated_memory_bytes();
+            let had_cpu_baseline = self.resource_monitor.last_cpu_ticks.is_some();
             let Some(snapshot) = self.resource_monitor.snapshot(memory_bytes) else {
                 self.pause_and_clear();
                 return ProcessResult::InvalidResourceSample;
             };
+            if !snapshot.within_limits() {
+                self.pause_and_clear();
+                return ProcessResult::ResourceLimitReached;
+            }
+            // The first successful sample only establishes the CPU-time
+            // baseline. Never process observations using a zero-length window.
+            if !had_cpu_baseline {
+                return ProcessResult::Processed(0);
+            }
             let result = self.process_pending_with_snapshot(snapshot, 1);
             match result {
                 ProcessResult::Processed(0) => break,
