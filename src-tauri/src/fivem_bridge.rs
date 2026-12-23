@@ -390,19 +390,27 @@ fn respond(stream: &mut TcpStream, status: &str, origin: Option<&str>) {
 #[cfg(test)]
 mod connection_limit_tests {
     use super::{ConnectionSlot, MAX_ACTIVE_CONNECTIONS};
-    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
 
     #[test]
     fn active_request_workers_are_strictly_bounded() {
         let active = Arc::new(AtomicUsize::new(0));
-        let slots: Vec<_> = (0..MAX_ACTIVE_CONNECTIONS)
+        let mut slots: Vec<_> = (0..MAX_ACTIVE_CONNECTIONS)
             .map(|_| ConnectionSlot::try_acquire(&active).expect("slot should be available"))
             .collect();
 
+        assert_eq!(active.load(Ordering::Acquire), MAX_ACTIVE_CONNECTIONS);
         assert!(ConnectionSlot::try_acquire(&active).is_none());
-        drop(slots.into_iter().next());
-        assert!(ConnectionSlot::try_acquire(&active).is_some());
+
+        drop(slots.pop());
+        assert_eq!(active.load(Ordering::Acquire), MAX_ACTIVE_CONNECTIONS - 1);
+
+        let replacement = ConnectionSlot::try_acquire(&active).expect("released slot should be reusable");
+        assert_eq!(active.load(Ordering::Acquire), MAX_ACTIVE_CONNECTIONS);
+        drop(replacement);
+        drop(slots);
+        assert_eq!(active.load(Ordering::Acquire), 0);
     }
 }
 
