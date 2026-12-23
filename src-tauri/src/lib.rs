@@ -25,10 +25,16 @@ struct RuntimeStatus {
 #[tauri::command]
 async fn process_fivem_hud_frame(
     runtime: State<'_, games::telemetry_runtime::FiveMTelemetryRuntime>,
+    consent: State<'_, games::hud_capture_consent::RuntimeConsent>,
     width: u32,
     height: u32,
     pixels: Vec<u8>,
 ) -> Result<Option<games::hud_ocr::HudReading>, String> {
+    // Fail closed before accepting any HUD pixels. The atomic in-memory gate avoids
+    // filesystem access on the frame path and is updated only after a consent write succeeds.
+    if !consent.is_granted() {
+        return Err("HUD-Auswertung ist nicht freigegeben. Bitte erteile die Freigabe in den FiveM-Einstellungen.".into());
+    }
     // Validate the byte count before reserving an OCR slot or moving data to a worker.
     let expected_len = (width as usize)
         .checked_mul(height as usize)
@@ -78,12 +84,15 @@ async fn get_fivem_hud_capture_consent(
 #[tauri::command]
 async fn set_fivem_hud_capture_consent(
     app: tauri::AppHandle,
+    runtime_consent: State<'_, games::hud_capture_consent::RuntimeConsent>,
     granted: bool,
 ) -> Result<games::hud_capture_consent::HudCaptureConsent, String> {
     let dir = app.path().app_config_dir().map_err(|error| error.to_string())?;
-    tauri::async_runtime::spawn_blocking(move || games::hud_capture_consent::save(&dir, granted))
+    let saved = tauri::async_runtime::spawn_blocking(move || games::hud_capture_consent::save(&dir, granted))
         .await
-        .map_err(|error| format!("HUD-Freigabe konnte nicht gespeichert werden: {error}"))?
+        .map_err(|error| format!("HUD-Freigabe konnte nicht gespeichert werden: {error}"))??;
+    runtime_consent.set_granted(saved.granted);
+    Ok(saved)
 }
 
 #[tauri::command]
@@ -593,6 +602,16 @@ pub fn run() {
     let builder = tauri::Builder::default()
         .manage(controller_service)
         .manage(telemetry_runtime.clone())
+        .setup(|app| {
+            // Load the saved app-level opt-in once at startup. Any read or schema
+            // error is fail-closed; the user can explicitly grant it again in the UI.
+            let granted = app.path().app_config_dir().ok()
+                .and_then(|dir| games::hud_capture_consent::load(&dir).ok())
+                .map(|consent| consent.granted)
+                .unwrap_or(false);
+            app.manage(games::hud_capture_consent::RuntimeConsent::new(granted));
+            Ok(())
+        })
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init());
 
