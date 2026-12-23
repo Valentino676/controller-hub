@@ -142,11 +142,9 @@ pub struct AdapterInput {
 }
 
 pub trait GameAdapter: Send + Sync {
+    /// Returns stable adapter metadata. Event normalization is deliberately
+    /// owned by the shared registry so adapters cannot override core fields.
     fn descriptor(&self) -> AdapterDescriptor;
-
-    fn normalize(&self, input: AdapterInput) -> Result<NormalizedGameEvent, EventRejectReason> {
-        normalize_adapter_event(self.descriptor(), input)
-    }
 }
 
 pub fn normalize_adapter_event(
@@ -219,14 +217,8 @@ impl AdapterRegistry {
     ) -> Result<NormalizedGameEvent, EventRejectReason> {
         let registered = self.adapters.get(adapter_id)
             .ok_or(EventRejectReason::InvalidIdentifier)?;
-        let event = registered.implementation.normalize(input)?;
-        if event.adapter_id != registered.descriptor.adapter_id
-            || event.game_id != registered.descriptor.game_id
-            || event.schema_version != EVENT_SCHEMA_VERSION
-        {
-            return Err(EventRejectReason::InvalidIdentifier);
-        }
-        let mut event = event;
+        let mut event = normalize_adapter_event(registered.descriptor.clone(), input)?;
+        // Trust is assigned only by the desktop registration boundary.
         event.quality.trust = registered.trust;
         Ok(event)
     }
@@ -533,6 +525,14 @@ mod tests {
         let mut oversized = event("large", 3, 10_000);
         oversized.payload = json!({"blob": "x".repeat(MAX_PAYLOAD_BYTES)});
         assert_eq!(processor.ingest(oversized, 10_000), Err(EventRejectReason::PayloadTooLarge));
+    }
+
+    #[test]
+    fn payload_at_exact_byte_limit_is_accepted() {
+        let mut item = event("boundary", 1, 10_000);
+        item.payload = json!({"blob": "x".repeat(MAX_PAYLOAD_BYTES - 11)});
+        assert_eq!(serde_json::to_vec(&item.payload).unwrap().len(), MAX_PAYLOAD_BYTES);
+        assert!(EventProcessor::default().ingest(item, 10_000).is_ok());
     }
 
     #[test]
