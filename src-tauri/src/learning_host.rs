@@ -102,6 +102,7 @@ impl LearningHost {
         let last_error = Arc::clone(&self.inner.last_error);
         let panic_state = Arc::clone(&state);
         let panic_error = Arc::clone(&last_error);
+        let panic_ingress = ingress.clone();
         let worker_path = store_path.clone();
 
         self.inner.state.store(HOST_ENABLED, Ordering::Release);
@@ -112,6 +113,7 @@ impl LearningHost {
                     run_worker(engine, receiver, worker_stop, worker_path, state, last_error);
                 }));
                 if result.is_err() {
+                    panic_ingress.disable_after_worker_failure();
                     if let Ok(mut error) = panic_error.lock() {
                         *error = Some("Learning worker terminated after an internal panic".into());
                     }
