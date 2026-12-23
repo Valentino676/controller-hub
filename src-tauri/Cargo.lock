@@ -355,6 +355,7 @@ dependencies = [
  "tauri-plugin-process",
  "tauri-plugin-updater",
  "wasapi",
+ "windows",
 ]
 
 [[package]]

@@ -54,6 +54,7 @@ type GameProfile = {
   preferredStrategy: string; deadzoneLeft: number; deadzoneRight: number;
   invertX: boolean; invertY: boolean;
 };
+type HudCaptureConsent = { schemaVersion: number; granted: boolean };
 type FiveMTelemetrySnapshot = {
   running: boolean;
   processId: number | null;
@@ -177,6 +178,11 @@ export default function App() {
   const [fivemMessage, setFivemMessage] = useState("");
   const [telemetry, setTelemetry] = useState<FiveMTelemetrySnapshot | null>(null);
   const [telemetryMessage, setTelemetryMessage] = useState("");
+  const [localDriveAssist, setLocalDriveAssist] = useState(false);
+  const [localDriveAssistBusy, setLocalDriveAssistBusy] = useState(false);
+  const [hudCaptureConsent, setHudCaptureConsent] = useState<HudCaptureConsent | null>(null);
+  const [hudConsentBusy, setHudConsentBusy] = useState(false);
+  const [hudConsentMessage, setHudConsentMessage] = useState("");
   const [referenceEdition, setReferenceEdition] = useState<"legacy" | "enhanced">("legacy");
   const [vehiclesMetaFile, setVehiclesMetaFile] = useState<File | null>(null);
   const [handlingMetaFile, setHandlingMetaFile] = useState<File | null>(null);
@@ -209,6 +215,15 @@ export default function App() {
       })
       .catch((error) => { if (mounted) setHapticMessage("Einstellungen konnten nicht geladen werden: " + String(error)); })
       .finally(() => { if (mounted) setHapticLoading(false); });
+    return () => { mounted = false; };
+  }, []);
+
+  useEffect(() => {
+    if (!FIVEM_ENABLED) return;
+    let mounted = true;
+    void invoke<HudCaptureConsent>("get_fivem_hud_capture_consent")
+      .then((consent) => { if (mounted) setHudCaptureConsent(consent); })
+      .catch((error) => { if (mounted) setHudConsentMessage("HUD-Freigabe konnte nicht geladen werden: " + String(error)); });
     return () => { mounted = false; };
   }, []);
 
@@ -460,6 +475,7 @@ export default function App() {
                 if (mounted) {
                   setFivemRunning(false);
                   setTelemetry(null);
+                  setLocalDriveAssist(false);
                   setFivemMessage("FiveM wurde beendet. XInput und lokale Telemetrie wurden gestoppt.");
                   if (telemetryStopWarning) {
                     setTelemetryMessage("Warnung beim Trigger-Reset: " + telemetryStopWarning);
@@ -542,9 +558,11 @@ export default function App() {
   const stopFiveM = async () => {
     try {
       if (FIVEM_ENABLED) {
+        await invoke("set_fivem_local_drive_assist", { enabled: false }).catch(() => undefined);
         await invoke("stop_fivem_xinput");
         await invoke("stop_fivem_telemetry").catch(() => undefined);
       }
+      setLocalDriveAssist(false);
       setTelemetry(null);
       autoStartedSessionRef.current = false;
       autoManagedSessionRef.current = false;
@@ -625,6 +643,8 @@ export default function App() {
       // Close the XInput pipe and wait for the elevated helper to release
       // HIDMaestro and its executable before NSIS replaces bundled files.
       if (FIVEM_ENABLED) {
+        await invoke("set_fivem_local_drive_assist", { enabled: false }).catch(() => undefined);
+        setLocalDriveAssist(false);
         await invoke("stop_fivem_xinput");
       }
       await availableUpdate.downloadAndInstall((event) => {
@@ -654,6 +674,38 @@ export default function App() {
   };
 
   const connected = devices.length > 0 || Boolean(status?.controllerConnected);
+  const setHudConsent = async (granted: boolean) => {
+    if (hudConsentBusy) return;
+    setHudConsentBusy(true);
+    setHudConsentMessage("");
+    try {
+      const saved = await invoke<HudCaptureConsent>("set_fivem_hud_capture_consent", { granted });
+      setHudCaptureConsent(saved);
+      setHudConsentMessage(granted
+        ? "Freigabe gespeichert. Sie gilt auch für zukünftige FiveM-Sitzungen."
+        : "Freigabe widerrufen. Neue HUD-Aufnahmen dürfen nicht gestartet werden.");
+    } catch (error) {
+      setHudConsentMessage("HUD-Freigabe konnte nicht gespeichert werden: " + String(error));
+    } finally {
+      setHudConsentBusy(false);
+    }
+  };
+
+  const toggleLocalDriveAssist = async () => {
+    const next = !localDriveAssist;
+    setLocalDriveAssistBusy(true);
+    try {
+      await invoke("set_fivem_local_drive_assist", { enabled: next });
+      setLocalDriveAssist(next);
+      setTelemetryMessage(next
+        ? "Lokale Fahrassistenz aktiv. R2 steuert Gaswiderstand, L2 Bremswiderstand. Keine Server-Ressource erforderlich."
+        : "Lokale Fahrassistenz beendet; beide Trigger wurden zurückgesetzt.");
+    } catch (error) {
+      setTelemetryMessage("Lokale Fahrassistenz konnte nicht geändert werden: " + String(error));
+    } finally {
+      setLocalDriveAssistBusy(false);
+    }
+  };
   const title = nav.find((item) => item.id === active)?.label ?? "Übersicht";
   const device = devices[0];
 
@@ -706,6 +758,8 @@ export default function App() {
                 const accepted = window.confirm("Der FiveM-XInput-Modus ist noch aktiv. Vor dem Schließen wird versucht, ihn sauber zu stoppen. Fortfahren?");
                 if (!accepted) return;
                 try {
+                  await invoke("set_fivem_local_drive_assist", { enabled: false });
+                  setLocalDriveAssist(false);
                   await invoke("stop_fivem_xinput");
                   setFivemRunning(false);
                 } catch (error) {
@@ -1049,6 +1103,29 @@ export default function App() {
                 <span className={"tester-output-tag " + (telemetry?.running ? "channel-state" : "")}>{telemetry?.running ? "CAPTURE LIVE" : "WARTET"}</span>
               </div>
               <p className="tester-footnote">Lokale Prozess-Audioanalyse ohne Server-Script. Die Werte sind technische Schätzungen und noch keine echten RPM-, Gang- oder Geschwindigkeitsdaten.</p>
+              <div className="profile-editor fivem-reference-tools">
+                <div className="tester-card-heading">
+                  <div><div className="console-eyebrow">LOKALE HUD-ERKENNUNG</div><h3>Einmalige Freigabe</h3></div>
+                  <span className={"tester-output-tag " + (hudCaptureConsent?.granted ? "channel-state" : "")}>{hudCaptureConsent?.granted ? "FREIGEGEBEN" : "NICHT FREIGEGEBEN"}</span>
+                </div>
+                <p className="tester-footnote">Speichert deine Zustimmung innerhalb von Controller Hub. Sie bleibt für spätere FiveM-Sitzungen erhalten und muss nicht bei jedem Start erneut bestätigt werden. Das ist noch nicht die technische Windows-Aufnahmefreigabe: Diese wird erst mit dem Capture-Backend geprüft. Die spätere Aufnahme bleibt auf das FiveM-Fenster begrenzt, zeigt die Windows-Aufnahmeanzeige und speichert keine Bilder auf Festplatte.</p>
+                <button className="test-action" disabled={hudConsentBusy || hudCaptureConsent === null || hudCaptureConsent.granted} onClick={() => void setHudConsent(true)}>
+                  {hudConsentBusy ? "Wird gespeichert …" : "HUD-Aufnahme einmalig erlauben"}
+                </button>
+                {hudCaptureConsent?.granted && <button className="test-action" disabled={hudConsentBusy} onClick={() => void setHudConsent(false)}>Freigabe widerrufen</button>}
+                {hudConsentMessage && <p className="output-feedback">{hudConsentMessage}</p>}
+              </div>
+              <div className="profile-editor fivem-reference-tools">
+                <div className="tester-card-heading">
+                  <div><div className="console-eyebrow">SERVERFREIER MODUS</div><h3>Lokale Fahrassistenz</h3></div>
+                  <span className={"tester-output-tag " + (localDriveAssist ? "channel-state" : "")}>{localDriveAssist ? "AKTIV" : "INAKTIV"}</span>
+                </div>
+                <p className="tester-footnote">Keine Server-Ressource und kein Admin-Zugriff nötig. Nach deiner ausdrücklichen Aktivierung werden die physischen DualSense-Achsen R2 (Gas) und L2 (Bremse) in progressive Trigger-Widerstände umgesetzt. Das erkennt weder Fahrersitz noch Fahrzeugzustand automatisch und ist deshalb eine manuelle Assistenz, keine native Spieltelemetrie.</p>
+                <button className="test-action" disabled={localDriveAssistBusy || !connected || !fivemRunning || !hapticEnabled} onClick={() => void toggleLocalDriveAssist()}>
+                  {localDriveAssistBusy ? "Wird umgeschaltet …" : localDriveAssist ? "Fahrassistenz stoppen" : "Ich fahre – Fahrassistenz aktivieren"}
+                </button>
+                {!hapticEnabled && <p className="tester-footnote">Aktiviere zuerst Haptic Intelligence. Die Fahrassistenz nutzt deren Hauptschalter und Intensität.</p>}
+              </div>
               <div className="latency-metric-grid">
                 <article className="latency-metric-card"><span>FAHRZEUG-ZUORDNUNG</span><strong>{telemetry?.attribution?.role ? telemetry.attribution.role.replace(/_/g, " ") : "—"}</strong><em>{telemetry?.attribution?.mayDriveSelfHaptics ? "Eigene Fahrzeugdaten freigegeben" : "Keine Freigabe für eigene Fahrzeug-Haptik"}</em></article>
                 <article className="latency-metric-card"><span>TELEMETRIE-FUSION</span><strong>{telemetry?.fusedTelemetry?.status ? telemetry.fusedTelemetry.status.replace(/_/g, " ") : "—"}</strong><em>{telemetry?.fusedTelemetry?.mayDriveSelfHaptics ? "Für eigene Fahrzeug-Haptik freigegeben" : "Nur Fallback / keine eigene Haptik"}</em></article>

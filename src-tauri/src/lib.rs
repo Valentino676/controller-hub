@@ -23,6 +23,79 @@ struct RuntimeStatus {
 }
 
 #[tauri::command]
+async fn process_fivem_hud_frame(
+    runtime: State<'_, games::telemetry_runtime::FiveMTelemetryRuntime>,
+    consent: State<'_, games::hud_capture_consent::RuntimeConsent>,
+    width: u32,
+    height: u32,
+    pixels: Vec<u8>,
+) -> Result<Option<games::hud_ocr::HudReading>, String> {
+    // Fail closed before accepting any HUD pixels. The atomic in-memory gate avoids
+    // filesystem access on the frame path and is updated only after a consent write succeeds.
+    if !consent.is_granted() {
+        return Err("HUD-Auswertung ist nicht freigegeben. Bitte erteile die Freigabe in den FiveM-Einstellungen.".into());
+    }
+    // Validate the byte count before reserving an OCR slot or moving data to a worker.
+    let expected_len = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|pixel_count| pixel_count.checked_mul(4))
+        .ok_or("HUD-Bildgröße überschreitet den erlaubten Bereich.")?;
+    if width == 0 || height == 0 || expected_len != pixels.len() || expected_len > 8 * 1024 * 1024 {
+        return Err("HUD-Bilddaten sind ungültig oder überschreiten 8 MiB.".into());
+    }
+    let runtime = runtime.inner().clone();
+    let Some(session_id) = runtime.begin_hud_ocr_frame() else {
+        return Ok(None);
+    };
+    let worker_runtime = runtime.clone();
+    let worker_result = tauri::async_runtime::spawn_blocking(move || -> Result<Option<games::hud_ocr::HudReading>, String> {
+        let result = (|| {
+            let recognized_text = games::hud_ocr::recognize_bgra(width, height, &pixels)?;
+            let Some(reading) = games::hud_ocr::parse_hud_text(&recognized_text) else {
+                return Ok(None);
+            };
+            if !worker_runtime.ingest_hud_vehicle_state(
+                session_id, reading.confidence, reading.speed_kmh, reading.rpm, reading.gear,
+            ) {
+                return Err("HUD-Ergebnis konnte keiner aktiven FiveM-Sitzung zugeordnet werden.".into());
+            }
+            Ok(Some(reading))
+        })();
+        worker_runtime.finish_hud_ocr_frame(session_id);
+        result
+    }).await;
+    if worker_result.is_err() {
+        runtime.finish_hud_ocr_frame(session_id);
+    }
+    worker_result
+        .map_err(|error| format!("HUD-OCR-Arbeiter konnte nicht ausgeführt werden: {error}"))?
+}
+
+#[tauri::command]
+async fn get_fivem_hud_capture_consent(
+    app: tauri::AppHandle,
+) -> Result<games::hud_capture_consent::HudCaptureConsent, String> {
+    let dir = app.path().app_config_dir().map_err(|error| error.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || games::hud_capture_consent::load(&dir))
+        .await
+        .map_err(|error| format!("HUD-Freigabestatus konnte nicht geladen werden: {error}"))?
+}
+
+#[tauri::command]
+async fn set_fivem_hud_capture_consent(
+    app: tauri::AppHandle,
+    runtime_consent: State<'_, games::hud_capture_consent::RuntimeConsent>,
+    granted: bool,
+) -> Result<games::hud_capture_consent::HudCaptureConsent, String> {
+    let dir = app.path().app_config_dir().map_err(|error| error.to_string())?;
+    let saved = tauri::async_runtime::spawn_blocking(move || games::hud_capture_consent::save(&dir, granted))
+        .await
+        .map_err(|error| format!("HUD-Freigabe konnte nicht gespeichert werden: {error}"))??;
+    runtime_consent.set_granted(saved.granted);
+    Ok(saved)
+}
+
+#[tauri::command]
 fn write_startup_diagnostic(component: String, message: String) {
     diagnostics::record(&component, &message);
 }
@@ -160,6 +233,21 @@ async fn install_fivem_driver(app: tauri::AppHandle) -> Result<String, String> {
 #[tauri::command]
 fn stop_fivem_xinput(output: State<'_, VirtualOutputState>) -> Result<(), String> {
     output.stop()
+}
+
+#[tauri::command]
+fn set_fivem_local_drive_assist(
+    service: State<'_, controller::ControllerService>,
+    enabled: bool,
+) -> Result<(), String> {
+    service.set_local_drive_assist(enabled)
+}
+
+#[tauri::command]
+fn get_fivem_local_drive_assist(
+    service: State<'_, controller::ControllerService>,
+) -> bool {
+    service.local_drive_assist_enabled()
 }
 
 #[cfg(feature = "fivem-xinput")]
@@ -304,17 +392,19 @@ async fn stop_fivem_telemetry(
     let service = service.inner().clone();
     let runtime = runtime.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        // Stop sending adaptive trigger values before dropping the telemetry
-        // session. Even if the output queue is unavailable, still stop the
-        // session and report both failures; the bridge watchdog remains a
-        // second independent reset path.
+        // Stop local assisted mode and native telemetry before dropping the
+        // session. Both paths fail closed and neutralize the trigger outputs.
+        let assist_result = service.set_local_drive_assist(false);
         let reset_result = service.set_vehicle_trigger_input(0.0, 0.0);
         let stop_result = runtime.stop();
-        match (reset_result, stop_result) {
-            (Ok(()), Ok(())) => Ok(()),
-            (Err(reset), Ok(())) => Err(format!("FiveM-Telemetrie gestoppt, aber Trigger-Reset fehlgeschlagen: {reset}")),
-            (Ok(()), Err(stop)) => Err(format!("Trigger zurückgesetzt, aber FiveM-Telemetrie konnte nicht beendet werden: {stop}")),
-            (Err(reset), Err(stop)) => Err(format!("Trigger-Reset fehlgeschlagen: {reset}; Telemetrie-Stopp fehlgeschlagen: {stop}")),
+        match (assist_result, reset_result, stop_result) {
+            (Ok(()), Ok(()), Ok(())) => Ok(()),
+            (assist, reset, stop) => {
+                let errors = [assist.err(), reset.err(), stop.err()].into_iter().flatten().collect::<Vec<_>>();
+                if errors.is_empty() { Ok(()) } else {
+                    Err(format!("FiveM beendet; Sicherheits-Reset mit Fehler(n): {}", errors.join("; ")))
+                }
+            }
         }
     })
     .await
@@ -512,6 +602,16 @@ pub fn run() {
     let builder = tauri::Builder::default()
         .manage(controller_service)
         .manage(telemetry_runtime.clone())
+        .setup(|app| {
+            // Load the saved app-level opt-in once at startup. Any read or schema
+            // error is fail-closed; the user can explicitly grant it again in the UI.
+            let granted = app.path().app_config_dir().ok()
+                .and_then(|dir| games::hud_capture_consent::load(&dir).ok())
+                .map(|consent| consent.granted)
+                .unwrap_or(false);
+            app.manage(games::hud_capture_consent::RuntimeConsent::new(granted));
+            Ok(())
+        })
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init());
 
@@ -556,6 +656,8 @@ pub fn run() {
         get_controller_input,
         apply_trigger_preset,
         test_controller_rumble,
+        set_fivem_local_drive_assist,
+        get_fivem_local_drive_assist,
         start_fivem_xinput,
         install_fivem_driver,
         stop_fivem_xinput,
@@ -568,6 +670,9 @@ pub fn run() {
         start_fivem_telemetry,
         stop_fivem_telemetry,
         get_fivem_telemetry_snapshot,
+        get_fivem_hud_capture_consent,
+        set_fivem_hud_capture_consent,
+        process_fivem_hud_frame,
         import_gta_vehicle_reference,
         load_gta_vehicle_reference,
         label_fivem_vehicle,
@@ -588,12 +693,17 @@ pub fn run() {
         get_controller_input,
         apply_trigger_preset,
         test_controller_rumble,
+        set_fivem_local_drive_assist,
+        get_fivem_local_drive_assist,
         get_game_profiles,
         get_running_game_profile,
         get_fivem_process_id,
         start_fivem_telemetry,
         stop_fivem_telemetry,
         get_fivem_telemetry_snapshot,
+        get_fivem_hud_capture_consent,
+        set_fivem_hud_capture_consent,
+        process_fivem_hud_frame,
         import_gta_vehicle_reference,
         load_gta_vehicle_reference,
         label_fivem_vehicle,

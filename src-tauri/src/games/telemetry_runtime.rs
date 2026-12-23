@@ -14,9 +14,13 @@ use super::{
 };
 use serde::Serialize;
 use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
+static NEXT_FIVEM_SESSION_ID: AtomicU64 = AtomicU64::new(1);
+
 struct ActiveSession {
+    session_id: u64,
     process_id: u32,
     started_at: Instant,
     capture: ProcessAudioCapture,
@@ -24,6 +28,11 @@ struct ActiveSession {
     scene: VehicleSceneRegistry,
     latest_features: Option<AudioFeatures>,
     native_samples: std::collections::VecDeque<TelemetrySample>,
+    // One fresh OCR observation per snapshot; never accumulate duplicate HUD frames.
+    hud_sample: Option<TelemetrySample>,
+    // Throttle OCR ingress and allow only one frame to be processed at a time.
+    last_hud_ocr_at_ms: Option<u64>,
+    hud_ocr_in_flight: bool,
     latest_vehicle_model_hash: Option<i32>,
     latest_engine_rev_ratio: Option<f32>,
     engine_rev_samples: std::collections::VecDeque<(u64, f32)>,
@@ -55,6 +64,26 @@ pub struct FiveMTelemetrySnapshot {
 pub struct FiveMTelemetryRuntime {
     session: Arc<Mutex<Option<ActiveSession>>>,
     learning: Arc<Mutex<VehicleLearningStores>>,
+}
+
+fn make_hud_sample(
+    observed_at_ms: u64,
+    confidence: f32,
+    speed_kmh: Option<f32>,
+    rpm: Option<f32>,
+    gear: Option<i8>,
+) -> Option<TelemetrySample> {
+    if !confidence.is_finite() || !(0.0..=1.0).contains(&confidence)
+        || (speed_kmh.is_none() && rpm.is_none() && gear.is_none())
+        || speed_kmh.is_some_and(|v| !v.is_finite() || !(0.0..=600.0).contains(&v))
+        || rpm.is_some_and(|v| !v.is_finite() || !(0.0..=30_000.0).contains(&v))
+        || gear.is_some_and(|v| !(-1..=16).contains(&v))
+    { return None; }
+    Some(TelemetrySample {
+        source: TelemetrySource::HudOcr, scope: EntityScope::SelfVehicle,
+        observed_at_ms, confidence, speed_kmh, rpm, throttle: None, brake: None,
+        gear, engine_activity: None,
+    })
 }
 
 fn now_ms(started_at: Instant) -> u64 {
@@ -89,6 +118,7 @@ impl FiveMTelemetryRuntime {
         let started_at = Instant::now();
         let capture = ProcessAudioCapture::start(process_id, started_at)?;
         *slot = Some(ActiveSession {
+            session_id: NEXT_FIVEM_SESSION_ID.fetch_add(1, Ordering::Relaxed),
             process_id,
             started_at,
             capture,
@@ -96,6 +126,9 @@ impl FiveMTelemetryRuntime {
             scene: VehicleSceneRegistry::default(),
             latest_features: None,
             native_samples: std::collections::VecDeque::with_capacity(16),
+            hud_sample: None,
+            last_hud_ocr_at_ms: None,
+            hud_ocr_in_flight: false,
             latest_vehicle_model_hash: None,
             latest_engine_rev_ratio: None,
             engine_rev_samples: std::collections::VecDeque::with_capacity(16),
@@ -185,15 +218,28 @@ impl FiveMTelemetryRuntime {
             VehicleAttribution::stale(timestamp, timestamp.saturating_sub(estimate.sample_age_ms))
         };
 
+        let fresh_hud = session.hud_sample.filter(|sample|
+            timestamp.saturating_sub(sample.observed_at_ms) <= 750);
         let attribution = if let Some(native) = session.native_samples.back().filter(|sample|
             timestamp.saturating_sub(sample.observed_at_ms) <= 750) {
             attribute_vehicle(VehicleAttributionEvidence {
                 local_vehicle_context_confidence: Some(native.confidence),
-                hud_self_vehicle_confidence: None,
+                hud_self_vehicle_confidence: fresh_hud.map(|sample| sample.confidence),
                 audio_self_continuity_confidence: None,
                 ambient_pass_by_confidence: None,
                 competing_vehicle_sources: 0,
                 observed_at_ms: native.observed_at_ms,
+            }, timestamp)
+        } else if let Some(hud) = fresh_hud {
+            attribute_vehicle(VehicleAttributionEvidence {
+                local_vehicle_context_confidence: None,
+                hud_self_vehicle_confidence: Some(hud.confidence),
+                audio_self_continuity_confidence: if self_audio_source_correlated {
+                    Some(estimate.confidence.min(0.65))
+                } else { None },
+                ambient_pass_by_confidence: None,
+                competing_vehicle_sources: 0,
+                observed_at_ms: hud.observed_at_ms,
             }, timestamp)
         } else { audio_attribution };
 
@@ -217,6 +263,7 @@ impl FiveMTelemetryRuntime {
                 engine_activity: Some(estimate.engine_activity),
             });
         }
+        if let Some(hud) = fresh_hud { samples.push(hud); }
         let fused_telemetry = fuse_vehicle_telemetry(&samples, timestamp);
 
         // Matching is informational only until an explicit, fresh self source
@@ -315,6 +362,7 @@ impl FiveMTelemetryRuntime {
             // Revoke the previous driver's self authority immediately on any
             // seat change or exit; no stale sample may keep trigger output alive.
             session.native_samples.clear();
+            session.hud_sample = None;
             session.latest_vehicle_model_hash = None;
             session.latest_engine_rev_ratio = None;
             session.engine_rev_samples.clear();
@@ -371,6 +419,47 @@ impl FiveMTelemetryRuntime {
         }, observed_at_ms);
     }
 
+    /// Reserve a bounded OCR frame slot before doing image work.
+    /// This limits the pipeline to 5 FPS and refuses frames without an active FiveM session.
+    pub fn begin_hud_ocr_frame(&self) -> Option<u64> {
+        let Ok(mut slot) = self.session.lock() else { return None; };
+        let Some(session) = slot.as_mut() else { return None; };
+        let timestamp = now_ms(session.started_at);
+        if session.hud_ocr_in_flight
+            || session.last_hud_ocr_at_ms.is_some_and(|last| timestamp.saturating_sub(last) < 200)
+        {
+            return None;
+        }
+        session.last_hud_ocr_at_ms = Some(timestamp);
+        session.hud_ocr_in_flight = true;
+        Some(session.session_id)
+    }
+
+    /// Release the single OCR worker slot only for the session that reserved it.
+    pub fn finish_hud_ocr_frame(&self, session_id: u64) {
+        if let Ok(mut slot) = self.session.lock() {
+            if let Some(session) = slot.as_mut().filter(|session| session.session_id == session_id) {
+                session.hud_ocr_in_flight = false;
+            }
+        }
+    }
+
+    /// Accept one OCR observation from a locally verified FiveM HUD crop.
+    /// OCR never supplies pedals, model identity, or haptic authorization.
+    /// The single latest sample is bounded and expires after 750 ms in fusion.
+    pub fn ingest_hud_vehicle_state(
+        &self, session_id: u64, confidence: f32, speed_kmh: Option<f32>, rpm: Option<f32>, gear: Option<i8>,
+    ) -> bool {
+        let Ok(mut slot) = self.session.lock() else { return false; };
+        let Some(session) = slot.as_mut().filter(|session| session.session_id == session_id) else { return false; };
+        let observed_at_ms = now_ms(session.started_at);
+        let Some(sample) = make_hud_sample(observed_at_ms, confidence, speed_kmh, rpm, gear) else {
+            return false;
+        };
+        session.hud_sample = Some(sample);
+        true
+    }
+
     pub fn label_current_vehicle(&self, label: &str) -> Result<VehicleLearningStores, String> {
         let features = {
             let slot = self.session.lock().map_err(|_| "FiveM-Telemetrie-Sperre beschädigt.".to_owned())?;
@@ -418,6 +507,32 @@ impl FiveMTelemetryRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hud_observations_are_read_only_vehicle_context_without_pedals() {
+        let sample = make_hud_sample(100, 0.91, Some(72.0), Some(2_800.0), Some(3)).unwrap();
+        assert_eq!(sample.source, TelemetrySource::HudOcr);
+        assert_eq!(sample.scope, EntityScope::SelfVehicle);
+        assert_eq!(sample.speed_kmh, Some(72.0));
+        assert_eq!(sample.rpm, Some(2_800.0));
+        assert_eq!(sample.gear, Some(3));
+        assert_eq!(sample.throttle, None);
+        assert_eq!(sample.brake, None);
+    }
+
+    #[test]
+    fn hud_ocr_frame_rate_limit_requires_active_session() {
+        let runtime = FiveMTelemetryRuntime::default();
+        assert_eq!(runtime.begin_hud_ocr_frame(), None);
+    }
+
+    #[test]
+    fn invalid_or_empty_hud_observations_are_rejected() {
+        assert!(make_hud_sample(100, f32::NAN, Some(72.0), None, None).is_none());
+        assert!(make_hud_sample(100, 0.9, Some(900.0), None, None).is_none());
+        assert!(make_hud_sample(100, 0.9, None, None, None).is_none());
+        assert!(make_hud_sample(100, 0.9, None, None, Some(99)).is_none());
+    }
 
     #[test]
     fn empty_state_never_authorizes_self_learning_or_haptics() {
