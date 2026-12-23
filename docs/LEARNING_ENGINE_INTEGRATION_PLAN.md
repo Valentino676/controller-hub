@@ -72,3 +72,14 @@ Technical delivery metrics and explicit user feedback remain separate inputs. No
 - No synchronous learning calls from haptic or HID output code.
 - No network dependency, GPU work, or automatic activation.
 - No release or merge without explicit approval.
+
+
+## Generic game-session lifecycle and explicit audio consent
+
+- The Windows process lifecycle monitor forwards process start/exit changes to a separate \`GameSessionCoordinator\`; process discovery and session management remain game-independent.
+- Existing processes found in the initial baseline establish active session state without emitting synthetic Event Core process-start events.
+- Game profiles carry an \`audioCaptureEnabled\` opt-in flag. Missing flags in older profile files deserialize as \`false\`; default profiles also keep audio capture disabled.
+- Audio capture starts only for an exact executable-name match whose profile explicitly enables audio capture. The user-facing/native consent command is \`set_game_audio_capture_consent(profileId, enabled)\`; disabling consent stops and joins the active capture session.
+- The coordinator uses its own bounded message queue and worker. WASAPI startup never runs on the process polling thread, HID worker, or UI thread. Process exits remove the associated audio monitor.
+- Process detection alone does not authorize haptics or claim gameplay semantics. Audio remains Unverified scene context and has no haptic mapper. Games with telemetry adapters do not need audio capture.
+- Saving unrelated profile settings preserves the dedicated audio consent choice; the consent command is the only path that changes it.
