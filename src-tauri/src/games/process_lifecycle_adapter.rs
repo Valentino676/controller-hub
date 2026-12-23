@@ -384,6 +384,7 @@ mod windows_source {
                         observer(ProcessLifecycleChange::Started(process.clone()));
                     }
                     let _ = tracker.update(baseline);
+                    let mut active_allowlist = baseline_allowlist;
 
                     while !worker_stop.load(Ordering::Acquire) {
                         let mut waited = Duration::ZERO;
@@ -402,6 +403,18 @@ mod windows_source {
                             .unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
                         let filtered = snapshot.into_iter()
                             .filter(|process| current_allowlist.contains(&process.executable.to_ascii_lowercase()));
+                        if current_allowlist != active_allowlist {
+                            // A profile edit changes what we track; it does not
+                            // mean the old processes actually exited. Rebaseline
+                            // silently for Event Core and refresh session context.
+                            active_allowlist = current_allowlist;
+                            let current_processes = filtered.collect::<Vec<_>>();
+                            tracker = ProcessLifecycleTracker::default();
+                            for change in tracker.update(current_processes) {
+                                observer(change);
+                            }
+                            continue;
+                        }
                         let changes = tracker.update(filtered);
                         let now = unix_time_ms();
                         for change in &changes {
