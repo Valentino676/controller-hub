@@ -851,12 +851,22 @@ impl HidRuntime {
         self.active_device = None;
         self.active_product_id = None;
         self.input = None;
-        let _ = self.local_assist_sender.try_send(ControllerInput::neutral());
+        disarm_local_drive_assist(&self.local_assist_enabled, &self.local_assist_sender);
         *self.latest_report.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
         self.latency_metrics.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).reset_connection();
     }
 }
 
+
+/// A physical controller disconnect must disarm the local assist mode, not merely
+/// send neutral axes. Otherwise a reconnect could silently re-arm resistance.
+fn disarm_local_drive_assist(
+    enabled: &AtomicBool,
+    sender: &mpsc::SyncSender<ControllerInput>,
+) {
+    enabled.store(false, Ordering::Release);
+    let _ = sender.try_send(ControllerInput::neutral());
+}
 
 /// Event-driven local fallback for FiveM servers that do not provide the optional
 /// native resource. It only mirrors the physical R2/L2 axes into trigger resistance
@@ -1013,6 +1023,19 @@ mod tests {
         let brake = ((u16::from(input.left_trigger) * scale) / 100) as u8;
         assert_eq!(throttle, 178);
         assert_eq!(brake, 89);
+    }
+
+    #[test]
+    fn controller_disconnect_disarms_local_assist_and_queues_neutral_input() {
+        let enabled = std::sync::atomic::AtomicBool::new(true);
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+
+        super::disarm_local_drive_assist(&enabled, &sender);
+
+        assert!(!enabled.load(std::sync::atomic::Ordering::Acquire));
+        let neutral = receiver.try_recv().expect("disconnect should queue a neutral input");
+        assert_eq!(neutral.right_trigger, 0);
+        assert_eq!(neutral.left_trigger, 0);
     }
 
     #[test]
