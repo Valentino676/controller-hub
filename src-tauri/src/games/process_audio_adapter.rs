@@ -91,7 +91,7 @@ impl ProcessAudioFeatureSession {
                 Ok(Ok(captured)) => latest = Some(captured),
                 Ok(Err(error)) => return Err(error),
                 Err(std::sync::mpsc::TryRecvError::Empty) => break,
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => return Ok(false),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => return Err("Audio-Capture-Worker wurde unerwartet beendet.".into()),
             }
         }
         let Some(captured) = latest else { return Ok(false); };
