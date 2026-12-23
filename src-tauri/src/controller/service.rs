@@ -224,7 +224,7 @@ fn record_haptic_completion(
     // synchronous file I/O for every pulse on the Haptic Worker; retain
     // diagnostics only for exceptional delivery outcomes.
     if !completion.delivered || completion.deadline_missed {
-        crate::diagnostics::record(
+        crate::diagnostics::record_async(
             "haptics_output",
             &format!(
                 "completion id={} delivered={} deadline_missed={} dispatch_latency_ms={:.3} error={}",
@@ -414,7 +414,7 @@ fn send_output_command(
     if sender.send(command).is_err()
         && !OUTPUT_CHANNEL_FAILURE_REPORTED.swap(true, Ordering::Relaxed)
     {
-        crate::diagnostics::record(
+        crate::diagnostics::record_async(
             "hid_output",
             &format!("output_worker_channel_disconnected source={source}"),
         );
@@ -431,6 +431,9 @@ enum WorkerCommand {
 
 impl ControllerService {
     pub fn new() -> Result<Self, String> {
+        // Initialize file-backed diagnostics before HID workers start. Their
+        // subsequent log calls use only a bounded, non-blocking queue.
+        crate::diagnostics::initialize_async();
         let output = Arc::new(OutputWorkerHandle::new()?);
         let output_sender = output.sender.clone();
         let worker_output_sender = output_sender.clone();
@@ -660,7 +663,7 @@ fn worker_loop(
     state_cache: Arc<Mutex<ControllerState>>,
     latency_metrics: Arc<Mutex<LatencyAccumulator>>,
 ) {
-    crate::diagnostics::record("hid", "worker_started");
+    crate::diagnostics::record_async("hid", "worker_started");
     let mut runtime = HidRuntime::new(latest_report, Arc::clone(&latency_metrics), output_sender);
 
     loop {
@@ -767,7 +770,7 @@ impl HidRuntime {
     #[cfg(target_os = "windows")]
     fn scan_devices(&mut self) {
         let scan_started = Instant::now();
-        crate::diagnostics::record("hid", "device_scan_started");
+        crate::diagnostics::record_async("hid", "device_scan_started");
         self.next_scan = Instant::now() + Duration::from_secs(1);
 
         if self.api.is_none() {
@@ -775,7 +778,7 @@ impl HidRuntime {
                 Ok(api) => self.api = Some(api),
                 Err(error) => {
                     self.last_error = Some(format!("HIDAPI konnte nicht initialisiert werden: {error}"));
-                    crate::diagnostics::record("hid", &format!("hidapi_init_failed: {error}"));
+                    crate::diagnostics::record_async("hid", &format!("hidapi_init_failed: {error}"));
                     return;
                 }
             }
@@ -836,7 +839,7 @@ impl HidRuntime {
         let (found, selected) = match scan_result {
             Ok(result) => result,
             Err(error) => {
-                crate::diagnostics::record("hid", &format!("device_scan_failed: {error}"));
+                crate::diagnostics::record_async("hid", &format!("device_scan_failed: {error}"));
                 // Do not keep reporting a stale device as connected after enumeration fails.
                 self.devices.clear();
                 self.clear_active_device();
@@ -847,7 +850,7 @@ impl HidRuntime {
 
         self.devices = found;
         self.last_error = None;
-        crate::diagnostics::record(
+        crate::diagnostics::record_async(
             "hid",
             &format!("device_scan_completed elapsed_ms={} devices={}", scan_started.elapsed().as_millis(), self.devices.len()),
         );
@@ -867,7 +870,7 @@ impl HidRuntime {
 
         self.clear_active_device();
 
-        crate::diagnostics::record("hid", "open_device_started");
+        crate::diagnostics::record_async("hid", "open_device_started");
         let open_result = self
             .api
             .as_ref()
@@ -880,7 +883,7 @@ impl HidRuntime {
                 self.active_product_id = Some(product_id);
                 self.active_device = Some(device);
                 self.input = None;
-                crate::diagnostics::record("hid", "open_device_succeeded");
+                crate::diagnostics::record_async("hid", "open_device_succeeded");
 
                 // The output worker opens its own handle; this input worker never writes.
                 send_output_command(&self.output_sender, OutputCommand::Connect {
@@ -889,7 +892,7 @@ impl HidRuntime {
                 }, "controller_connected");
             }
             Err(error) => {
-                crate::diagnostics::record("hid", &format!("open_device_failed: {error}"));
+                crate::diagnostics::record_async("hid", &format!("open_device_failed: {error}"));
                 // A listed HID interface is not a usable controller until open_path succeeds.
                 self.devices.clear();
                 self.clear_active_device();
