@@ -69,7 +69,7 @@ pub struct ResourceSnapshot {
 }
 
 impl ResourceSnapshot {
-    pub fn within_limits(self) -> bool {
+    pub fn is_valid(self) -> bool {
         self.sample_age_ms <= 1_000
             && self.average_window_ms == CPU_AVERAGE_WINDOW_MS
             && self.peak_window_ms == CPU_PEAK_WINDOW_MS
@@ -77,6 +77,10 @@ impl ResourceSnapshot {
             && self.cpu_peak_percent.is_finite()
             && self.cpu_average_percent >= 0.0
             && self.cpu_peak_percent >= 0.0
+    }
+
+    pub fn within_limits(self) -> bool {
+        self.is_valid()
             && self.cpu_average_percent <= CPU_AVERAGE_LIMIT_PERCENT
             && self.cpu_peak_percent <= CPU_PEAK_LIMIT_PERCENT
             && self.engine_memory_bytes <= MAX_ENGINE_RAM_BYTES
@@ -181,9 +185,8 @@ impl LearningIngress {
         };
         let mut queue = match self.queue.try_lock() {
             Ok(queue) => queue,
-            Err(TryLockError::WouldBlock) | Err(TryLockError::Poisoned(_)) => {
-                return SubmitResult::QueueBusy;
-            }
+            Err(TryLockError::WouldBlock) => return SubmitResult::QueueBusy,
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
         };
         // Re-check under the queue lock so disabling cannot race with a late write.
         match self.state.load(Ordering::Acquire) {
@@ -242,7 +245,9 @@ impl LearningEngine {
     /// the learned store. Enabling never happens automatically.
     pub fn set_enabled(&mut self, enabled: bool) {
         if enabled {
-            self.state.store(STATE_ENABLED, Ordering::Release);
+            if self.state() != LearningState::PausedByBudget {
+                self.state.store(STATE_ENABLED, Ordering::Release);
+            }
         } else {
             self.state.store(STATE_DISABLED, Ordering::Release);
             self.clear_pending();
@@ -255,10 +260,7 @@ impl LearningEngine {
         if self.state() != LearningState::PausedByBudget {
             return Err(ProcessResult::Disabled);
         }
-        if snapshot.sample_age_ms > 1_000
-            || snapshot.average_window_ms != CPU_AVERAGE_WINDOW_MS
-            || snapshot.peak_window_ms != CPU_PEAK_WINDOW_MS
-        {
+        if !snapshot.is_valid() {
             return Err(ProcessResult::InvalidResourceSample);
         }
         if !snapshot.within_limits() {
@@ -280,13 +282,7 @@ impl LearningEngine {
             LearningState::PausedByBudget => return ProcessResult::Paused,
             LearningState::Enabled => {}
         }
-        if snapshot.sample_age_ms > 1_000
-            || snapshot.average_window_ms != CPU_AVERAGE_WINDOW_MS
-            || snapshot.peak_window_ms != CPU_PEAK_WINDOW_MS
-            || !snapshot.cpu_average_percent.is_finite()
-            || !snapshot.cpu_peak_percent.is_finite()
-            || snapshot.engine_memory_bytes > MAX_ENGINE_RAM_BYTES
-        {
+        if !snapshot.is_valid() {
             self.pause_and_clear();
             return ProcessResult::InvalidResourceSample;
         }
@@ -406,8 +402,9 @@ impl LearningEngine {
     }
 
     fn clear_pending(&mut self) {
-        if let Ok(mut queue) = self.queue.lock() {
-            queue.clear();
+        match self.queue.lock() {
+            Ok(mut queue) => queue.clear(),
+            Err(poisoned) => poisoned.into_inner().clear(),
         }
     }
 }
