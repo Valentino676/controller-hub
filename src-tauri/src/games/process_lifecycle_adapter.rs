@@ -198,3 +198,152 @@ mod tests {
         assert!(mapper.map_haptic(&event).is_none());
     }
 }
+
+
+#[cfg(windows)]
+mod windows_source {
+    use super::*;
+    use crate::controller::game_event_runtime::GameEventRuntime;
+    use crate::games::event_core::SourceTrust;
+    use std::collections::HashSet;
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::thread::{self, JoinHandle};
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
+    const MAX_PATH: usize = 260;
+    const POLL_INTERVAL: Duration = Duration::from_secs(2);
+
+    #[repr(C)]
+    struct ProcessEntry32W {
+        size: u32,
+        usage: u32,
+        process_id: u32,
+        default_heap_id: usize,
+        module_id: u32,
+        threads: u32,
+        parent_process_id: u32,
+        base_priority: i32,
+        flags: u32,
+        executable: [u16; MAX_PATH],
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateToolhelp32Snapshot(flags: u32, process_id: u32) -> *mut c_void;
+        fn Process32FirstW(snapshot: *mut c_void, entry: *mut ProcessEntry32W) -> i32;
+        fn Process32NextW(snapshot: *mut c_void, entry: *mut ProcessEntry32W) -> i32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+    }
+
+    fn enumerate_processes() -> Result<Vec<ProcessIdentity>, String> {
+        let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+        if snapshot as isize == -1 {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+
+        let mut entry = ProcessEntry32W {
+            size: std::mem::size_of::<ProcessEntry32W>() as u32,
+            usage: 0,
+            process_id: 0,
+            default_heap_id: 0,
+            module_id: 0,
+            threads: 0,
+            parent_process_id: 0,
+            base_priority: 0,
+            flags: 0,
+            executable: [0; MAX_PATH],
+        };
+
+        let mut processes = Vec::new();
+        let mut ok = unsafe { Process32FirstW(snapshot, &mut entry) } != 0;
+        while ok {
+            let end = entry.executable.iter().position(|unit| *unit == 0).unwrap_or(MAX_PATH);
+            let executable = String::from_utf16_lossy(&entry.executable[..end]);
+            if !executable.is_empty() {
+                processes.push(ProcessIdentity { pid: entry.process_id, executable });
+            }
+            ok = unsafe { Process32NextW(snapshot, &mut entry) } != 0;
+        }
+        let last_error = std::io::Error::last_os_error();
+        unsafe { CloseHandle(snapshot); }
+        if processes.is_empty() && last_error.raw_os_error().unwrap_or(0) != 18 {
+            return Err(last_error.to_string());
+        }
+        Ok(processes)
+    }
+
+    fn unix_time_ms() -> u64 {
+        SystemTime::now().duration_since(UNIX_EPOCH)
+            .unwrap_or_default().as_millis().min(u64::MAX as u128) as u64
+    }
+
+    pub struct ProcessLifecycleMonitor {
+        stop: Arc<AtomicBool>,
+        worker: Option<JoinHandle<()>>,
+    }
+
+    impl ProcessLifecycleMonitor {
+        pub fn start(
+            runtime: Arc<GameEventRuntime>,
+            executable_names: impl IntoIterator<Item = String>,
+        ) -> Self {
+            let tracked: HashSet<String> = executable_names.into_iter()
+                .map(|name| name.to_ascii_lowercase())
+                .collect();
+            let stop = Arc::new(AtomicBool::new(false));
+            let worker_stop = stop.clone();
+            let worker = thread::Builder::new()
+                .name("process-lifecycle".into())
+                .spawn(move || {
+                    let mut tracker = ProcessLifecycleTracker::default();
+                    // Establish a baseline so app startup does not emit a burst
+                    // of synthetic "started" events for already-running apps.
+                    if let Ok(snapshot) = enumerate_processes() {
+                        let baseline = snapshot.into_iter()
+                            .filter(|process| tracked.contains(&process.executable.to_ascii_lowercase()));
+                        let _ = tracker.update(baseline);
+                    }
+
+                    while !worker_stop.load(Ordering::Acquire) {
+                        let mut waited = Duration::ZERO;
+                        while waited < POLL_INTERVAL && !worker_stop.load(Ordering::Acquire) {
+                            let slice = Duration::from_millis(100);
+                            thread::sleep(slice);
+                            waited += slice;
+                        }
+                        if worker_stop.load(Ordering::Acquire) {
+                            break;
+                        }
+                        let Ok(snapshot) = enumerate_processes() else {
+                            continue;
+                        };
+                        let filtered = snapshot.into_iter()
+                            .filter(|process| tracked.contains(&process.executable.to_ascii_lowercase()));
+                        let changes = tracker.update(filtered);
+                        let now = unix_time_ms();
+                        for input in tracker.into_adapter_inputs(changes, now) {
+                            // This worker is independent of HID input/output. A
+                            // failed or stale event is dropped rather than retried.
+                            let _ = runtime.ingest(PROCESS_LIFECYCLE_ADAPTER_ID, input, now);
+                        }
+                    }
+                })
+                .expect("process lifecycle worker could not start");
+            Self { stop, worker: Some(worker) }
+        }
+    }
+
+    impl Drop for ProcessLifecycleMonitor {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Release);
+            if let Some(worker) = self.worker.take() {
+                let _ = worker.join();
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+pub use windows_source::ProcessLifecycleMonitor;
