@@ -32,6 +32,7 @@ mod platform {
         running: Arc<AtomicBool>,
         subscribers: Arc<Mutex<Vec<Subscriber>>>,
         worker: Mutex<Option<JoinHandle<()>>>,
+        started_at: Instant,
     }
 
     impl Drop for SharedCapture {
@@ -46,6 +47,16 @@ mod platform {
     }
 
     static CAPTURES: OnceLock<Mutex<HashMap<u32, Weak<SharedCapture>>>> = OnceLock::new();
+
+    fn signed_offset_ms(session_started_at: Instant, capture_started_at: Instant) -> i64 {
+        let (duration, positive) = if session_started_at <= capture_started_at {
+            (capture_started_at.duration_since(session_started_at), true)
+        } else {
+            (session_started_at.duration_since(capture_started_at), false)
+        };
+        let millis = duration.as_millis().min(i64::MAX as u128) as i64;
+        if positive { millis } else { -millis }
+    }
 
     fn subscribe_existing(
         captures: &mut HashMap<u32, Weak<SharedCapture>>,
@@ -67,6 +78,7 @@ mod platform {
     pub struct ProcessAudioCapture {
         shared: Option<Arc<SharedCapture>>,
         receiver: Option<Receiver<FeatureResult>>,
+        session_offset_ms: i64,
     }
 
     impl ProcessAudioCapture {
@@ -81,7 +93,12 @@ mod platform {
             let (sender, receiver) = mpsc::sync_channel(4);
 
             if let Some(shared) = subscribe_existing(&mut captures, process_id, sender.clone()) {
-                return Ok(Self { shared: Some(shared), receiver: Some(receiver) });
+                let session_offset_ms = signed_offset_ms(session_started_at, shared.started_at);
+                return Ok(Self {
+                    shared: Some(shared),
+                    receiver: Some(receiver),
+                    session_offset_ms,
+                });
             }
 
             let stop = Arc::new(AtomicBool::new(false));
@@ -117,9 +134,14 @@ mod platform {
                         running,
                         subscribers,
                         worker: Mutex::new(Some(worker)),
+                        started_at: session_started_at,
                     });
                     captures.insert(process_id, Arc::downgrade(&shared));
-                    Ok(Self { shared: Some(shared), receiver: Some(receiver) })
+                    Ok(Self {
+                        shared: Some(shared),
+                        receiver: Some(receiver),
+                        session_offset_ms: 0,
+                    })
                 }
                 Ok(Err(error)) => {
                     stop.store(true, Ordering::Release);
@@ -140,8 +162,13 @@ mod platform {
         }
 
         pub fn try_recv(&self) -> Result<FeatureResult, mpsc::TryRecvError> {
-            self.receiver.as_ref()
-                .map_or(Err(mpsc::TryRecvError::Disconnected), Receiver::try_recv)
+            let result = self.receiver.as_ref()
+                .map_or(Err(mpsc::TryRecvError::Disconnected), Receiver::try_recv)?;
+            Ok(result.map(|mut captured| {
+                let adjusted = captured.observed_at_ms as i128 + self.session_offset_ms as i128;
+                captured.observed_at_ms = adjusted.clamp(0, u64::MAX as i128) as u64;
+                captured
+            }))
         }
 
         /// Releases this consumer. The physical WASAPI stream remains active
@@ -289,6 +316,15 @@ mod platform {
         use super::*;
 
         #[test]
+        fn subscriber_timestamps_are_relative_to_each_session_start() {
+            let capture_started_at = Instant::now();
+            let earlier_session = capture_started_at - Duration::from_millis(40);
+            let later_session = capture_started_at + Duration::from_millis(25);
+            assert_eq!(signed_offset_ms(earlier_session, capture_started_at), 40);
+            assert_eq!(signed_offset_ms(later_session, capture_started_at), -25);
+        }
+
+        #[test]
         fn active_process_capture_is_reused_by_additional_consumers() {
             let process_id = u32::MAX - 17;
             let subscribers = Arc::new(Mutex::new(Vec::<Subscriber>::new()));
@@ -297,6 +333,7 @@ mod platform {
                 running: Arc::new(AtomicBool::new(true)),
                 subscribers: Arc::clone(&subscribers),
                 worker: Mutex::new(None),
+                started_at: Instant::now(),
             });
             let mut captures = HashMap::new();
             captures.insert(process_id, Arc::downgrade(&shared));
