@@ -374,8 +374,9 @@ pub struct LearningIngress {
 
 impl LearningIngress {
     /// Submit only after the universal Event Core accepted the event and
-    /// Haptic Intelligence has produced a quality-scored outcome. Raw payloads,
-    /// IDs and source telemetry are intentionally not copied or persisted.
+    /// Haptic Intelligence produced a quality-scored outcome. Pass only the
+    /// normalized event type and effective confidence; raw payloads, IDs and
+    /// source telemetry are intentionally not accepted or persisted.
     pub fn submit(&self, event_type: &str, effective_confidence: f32, outcome: HapticOutcome) -> SubmitResult {
         match self.state.load(Ordering::Acquire) {
             STATE_DISABLED => return SubmitResult::Disabled,
@@ -719,8 +720,6 @@ pub fn stable_event_key(event_type: &str) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn accepted_event() -> (&'static str, f32) { ("impact", 0.9) }
-
     fn safe_snapshot() -> ResourceSnapshot {
         ResourceSnapshot {
             sample_age_ms: 0,
@@ -756,6 +755,22 @@ mod tests {
         engine.set_enabled(false);
         assert_eq!(engine.state(), LearningState::Disabled);
         engine.set_enabled(true);
+        assert_eq!(engine.process_pending_with_snapshot(safe_snapshot(), 8), ProcessResult::Processed(0));
+    }
+
+    #[test]
+    fn invalid_event_metadata_is_rejected_without_queueing() {
+        let (mut engine, ingress) = LearningEngine::new_with_ingress();
+        engine.set_enabled(true);
+        let outcome = HapticOutcome {
+            applied_intensity: 0.5,
+            technical: HapticTechnicalMetrics { delivered: true, deadline_missed: false, dispatch_latency_ms: 4.0 },
+            user_feedback: Some(UserFeedback::Positive),
+        };
+        assert_eq!(ingress.submit("", 0.9, outcome), SubmitResult::InvalidEvent);
+        assert_eq!(ingress.submit("bad event", 0.9, outcome), SubmitResult::InvalidEvent);
+        assert_eq!(ingress.submit("impact", f32::NAN, outcome), SubmitResult::InvalidEvent);
+        assert_eq!(ingress.submit("impact", 1.1, outcome), SubmitResult::InvalidEvent);
         assert_eq!(engine.process_pending_with_snapshot(safe_snapshot(), 8), ProcessResult::Processed(0));
     }
 
