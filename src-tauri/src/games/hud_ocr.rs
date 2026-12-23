@@ -14,6 +14,7 @@ pub struct HudReading {
 pub fn parse_hud_text(text: &str) -> Option<HudReading> {
     let tokens: Vec<String> = text
         .to_uppercase()
+        .replace("U/MIN", "UMIN")
         .replace(',', ".")
         .split_whitespace()
         .map(|part| part.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '.' && c != '-').to_owned())
