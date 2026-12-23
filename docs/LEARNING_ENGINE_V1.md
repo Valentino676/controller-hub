@@ -3,7 +3,9 @@
 ## Purpose
 
 The Learning Engine is a game-independent, opt-in consumer of accepted Event Core
-events and evaluated haptic outcomes. It is separate from Haptic Intelligence,
+events and evaluated haptic outcomes. Its API accepts only the normalized event-type
+key and effective confidence, so the module has no compile-time dependency on the
+Event Core or any game adapter. It is separate from Haptic Intelligence,
 controller input, HID output and all game adapters.
 
 ## Data flow
@@ -16,7 +18,8 @@ controller input, HID output and all game adapters.
    Missing feedback is unknown, never negative.
 5. An accepted-event consumer submits the compact technical result and optional
    rating through `LearningIngress::submit`.
-6. The Learning Engine aggregates only the event-type key, accepted confidence,
+6. The Event Core consumer passes only the accepted event-type key and effective
+   confidence to the Learning Engine; the engine aggregates only that key, confidence,
    applied intensity, combined quality score and average dispatch latency. The
    combined score weights technical delivery at 60% and explicit user feedback
    at 40%; without a rating, only the technical score is recorded.
