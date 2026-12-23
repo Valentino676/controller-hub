@@ -16,4 +16,3 @@ pub mod telemetry_fusion;
 pub mod adaptive_haptics;
 
 pub mod event_core;
-pub mod fivem_adapter;
