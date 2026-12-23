@@ -1,6 +1,6 @@
 # Learning Engine Host Integration Plan
 
-Status: design preparation only. No Haptic Engine, HID output, controller input, or FiveM bridge behavior is changed by this plan.
+Status: lifecycle step implemented on a stacked development branch. Haptic Engine, HID output, controller input, and FiveM bridge behavior remain unchanged.
 
 ## Current architecture findings
 
@@ -44,8 +44,8 @@ Technical delivery metrics and explicit user feedback remain separate inputs. No
 
 ## Implementation sequence
 
-1. Complete PR #47 CI and review the game-independent ingress changes.
-2. Add a host-owned lifecycle/controller for explicit enable/disable and bounded local store persistence, without connecting to haptics yet.
+1. Complete PR #47 CI and review the game-independent ingress changes. **Complete:** PR #47 CI passed; the follow-on branch is stacked on its exact head.
+2. Add a host-owned lifecycle/controller for explicit enable/disable and bounded local store persistence, without connecting to haptics yet. **Implemented in this follow-on:** explicit Settings switch, no startup activation, a dedicated low-priority worker that blocks on coalesced event notifications, explicit stop/join, bounded 64 KiB local model persistence, and persistence on disable or budget pause.
 3. Add an asynchronous HID output completion acknowledgement with tests for successful writes, failed writes, missed deadlines, disconnects, and dropped acknowledgements.
 4. Connect accepted Event Core metadata and completed haptic outcomes to the separate learning worker using bounded, non-blocking ingress.
 5. Add explicit user-feedback UI and storage only after the technical outcome path is verified.

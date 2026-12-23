@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::mem::size_of;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex, TryLockError};
+use std::sync::{mpsc::{sync_channel, Receiver, SyncSender}, Arc, Mutex, TryLockError};
 use std::time::Instant;
 
 pub const MAX_PENDING_OBSERVATIONS: usize = 64;
@@ -370,9 +370,16 @@ fn current_thread_cpu_usage() -> Option<(u32, u64)> {
 pub struct LearningIngress {
     queue: Arc<Mutex<VecDeque<Observation>>>,
     state: Arc<AtomicU8>,
+    wake: SyncSender<()>,
 }
 
 impl LearningIngress {
+    /// Wake the dedicated host worker after an explicit stop request.
+    /// This is non-blocking and does not enqueue a learning observation.
+    pub fn wake_worker(&self) {
+        let _ = self.wake.try_send(());
+    }
+
     /// Submit only after the universal Event Core accepted the event and
     /// Haptic Intelligence produced a quality-scored outcome. Pass only the
     /// normalized event type and effective confidence; raw payloads, IDs and
@@ -425,6 +432,9 @@ impl LearningIngress {
             return SubmitResult::QueueFull;
         }
         queue.push_back(observation);
+        drop(queue);
+        // A capacity-one wake channel coalesces bursts. The producer never waits.
+        let _ = self.wake.try_send(());
         SubmitResult::Queued
     }
 }
@@ -448,10 +458,30 @@ impl Default for LearningEngine {
 
 impl LearningEngine {
     pub fn new() -> Self {
+        let (engine, _ingress, receiver) = Self::new_with_worker_wake();
+        drop(receiver);
+        engine
+    }
+
+    /// Create an engine and a coalescing wake receiver for an explicitly started
+    /// host worker. The receiver blocks without polling while no events arrive.
+    pub fn new_with_worker_wake() -> (Self, LearningIngress, Receiver<()>) {
         let queue = Arc::new(Mutex::new(VecDeque::with_capacity(MAX_PENDING_OBSERVATIONS)));
         let state = Arc::new(AtomicU8::new(STATE_DISABLED));
-        let ingress = LearningIngress { queue: Arc::clone(&queue), state: Arc::clone(&state) };
-        Self { queue, ingress, state, store: LearningStore::default(), resource_monitor: WorkerCpuMonitor::default() }
+        let (wake, receiver) = sync_channel(1);
+        let ingress = LearningIngress {
+            queue: Arc::clone(&queue),
+            state: Arc::clone(&state),
+            wake,
+        };
+        let engine = Self {
+            queue,
+            ingress: ingress.clone(),
+            state,
+            store: LearningStore::default(),
+            resource_monitor: WorkerCpuMonitor::default(),
+        };
+        (engine, ingress, receiver)
     }
 
     /// Returns a cloneable ingress handle for accepted-event consumers.
@@ -729,6 +759,24 @@ mod tests {
             cpu_peak_percent: 1.0,
             engine_memory_bytes: 1024,
         }
+    }
+
+    #[test]
+    fn ingress_wakes_worker_without_blocking_or_unbounded_notifications() {
+        let (mut engine, ingress, receiver) = LearningEngine::new_with_worker_wake();
+        engine.set_enabled(true);
+        let outcome = HapticOutcome {
+            applied_intensity: 0.5,
+            technical: HapticTechnicalMetrics { delivered: true, deadline_missed: false, dispatch_latency_ms: 4.0 },
+            user_feedback: Some(UserFeedback::Positive),
+        };
+        assert_eq!(ingress.submit("impact", 0.9, outcome), SubmitResult::Queued);
+        assert!(receiver.try_recv().is_ok());
+        // A burst coalesces into one pending wake token instead of growing a second queue.
+        assert_eq!(ingress.submit("impact", 0.9, outcome), SubmitResult::Queued);
+        assert_eq!(ingress.submit("impact", 0.9, outcome), SubmitResult::Queued);
+        assert!(receiver.try_recv().is_ok());
+        assert!(receiver.try_recv().is_err());
     }
 
     #[test]

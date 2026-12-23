@@ -54,6 +54,8 @@ type GameProfile = {
   preferredStrategy: string; deadzoneLeft: number; deadzoneRight: number;
   invertX: boolean; invertY: boolean;
 };
+type LearningHostStatus = { state: "disabled" | "enabled" | "paused" | "error"; error: string | null };
+
 type FiveMTelemetrySnapshot = {
   running: boolean;
   processId: number | null;
@@ -183,6 +185,9 @@ export default function App() {
   const [referenceBusy, setReferenceBusy] = useState(false);
   const [vehicleLabel, setVehicleLabel] = useState("");
   const [learningBusy, setLearningBusy] = useState(false);
+  const [engineLearningBusy, setEngineLearningBusy] = useState(false);
+  const [learningStatus, setLearningStatus] = useState<LearningHostStatus | null>(null);
+  const [learningMessage, setLearningMessage] = useState("");
   const [profileError, setProfileError] = useState("");
   const [availableUpdate, setAvailableUpdate] = useState<Awaited<ReturnType<typeof check>>>(null);
   const [updateState, setUpdateState] = useState<"idle" | "disabled" | "checking" | "current" | "available" | "installing" | "restarting" | "error">("idle");
@@ -198,6 +203,33 @@ export default function App() {
     try { return JSON.parse(localStorage.getItem("controllerHubLatencySessions") ?? "[]"); } catch { return []; }
   });
   const latencyRef = useRef({ lastAt: 0, intervals: [] as number[], lastInput: "", changes: 0 });
+
+  useEffect(() => {
+    if (active !== "settings") return;
+    let mounted = true;
+    let busy = false;
+    const refreshLearningStatus = async () => {
+      if (busy) return;
+      busy = true;
+      try {
+        const status = await invoke<LearningHostStatus>("get_learning_status");
+        if (mounted) setLearningStatus(status);
+      } catch (error) {
+        if (mounted) setLearningMessage("Learning-Status nicht verfügbar: " + String(error));
+      } finally { busy = false; }
+    };
+    void refreshLearningStatus();
+    const timer = window.setInterval(() => { void refreshLearningStatus(); }, 2000);
+    return () => { mounted = false; window.clearInterval(timer); };
+  }, [active]);
+
+  useEffect(() => {
+    let mounted = true;
+    void invoke<LearningHostStatus>("get_learning_status")
+      .then((status) => { if (mounted) setLearningStatus(status); })
+      .catch((error) => { if (mounted) setLearningMessage("Learning-Status nicht verfügbar: " + String(error)); });
+    return () => { mounted = false; };
+  }, []);
 
   useEffect(() => {
     let mounted = true;
@@ -282,6 +314,24 @@ export default function App() {
       setTelemetryMessage("Fahrzeuglernen abgelehnt: " + String(error));
     } finally {
       setLearningBusy(false);
+    }
+  };
+
+  const toggleLearningEngine = async () => {
+    if (engineLearningBusy || !learningStatus) return;
+    const enable = learningStatus.state !== "enabled";
+    setEngineLearningBusy(true);
+    setLearningMessage("");
+    try {
+      await invoke("set_learning_enabled", { enabled: enable });
+      const next = await invoke<LearningHostStatus>("get_learning_status");
+      setLearningStatus(next);
+      setLearningMessage(enable ? "Learning Engine aktiviert. Sie wartet ereignisbasiert auf Lernereignisse." : "Learning Engine deaktiviert. Das gespeicherte Modell bleibt erhalten.");
+    } catch (error) {
+      setLearningMessage("Learning Engine konnte nicht umgeschaltet werden: " + String(error));
+      try { setLearningStatus(await invoke<LearningHostStatus>("get_learning_status")); } catch { /* retain last known state */ }
+    } finally {
+      setEngineLearningBusy(false);
     }
   };
 
@@ -1194,6 +1244,8 @@ export default function App() {
             <div className="settings-list">
               <div className="settings-row"><div><strong>Controller-Verbindung</strong><span>Native DualSense-Erkennung über USB</span></div><b>{connected ? "Verbunden" : "Nicht verbunden"}</b></div>
               <div className="settings-row"><div><strong>Controller-Backend</strong><span>Windows HID Input Engine</span></div><b>{status?.controllerBackend ?? "HID"}</b></div>
+              <div className="settings-row"><div><strong>Universelle Learning Engine</strong><span>Optionales lokales Lernen. Startet nur nach deiner Aktivierung, wartet ereignisbasiert und stoppt vollständig beim Deaktivieren. Noch nicht mit Haptics oder Spielen verbunden.</span></div><button type="button" className="console-primary-button" disabled={engineLearningBusy || !learningStatus} onClick={() => void toggleLearningEngine()}>{engineLearningBusy ? "Bitte warten …" : learningStatus?.state === "enabled" ? "Deaktivieren" : learningStatus?.state === "paused" ? "Explizit fortsetzen" : "Aktivieren"}</button></div>
+              {learningStatus && <div className="settings-row"><div><strong>Learning-Status</strong><span>{learningStatus.error || (learningStatus.state === "paused" ? "Wegen Ressourcenlimit pausiert. Keine automatische Reaktivierung." : learningMessage || (learningStatus.state === "enabled" ? "Worker aktiv; wartet zwischen Ereignissen ohne Polling." : "Kein Learning-Worker aktiv."))}</span></div><b>{learningStatus.state === "enabled" ? "Aktiv" : learningStatus.state === "paused" ? "Pausiert" : learningStatus.state === "error" ? "Fehler" : "Deaktiviert"}</b></div>}
               <div className="settings-row"><div><strong>Automatische Updates</strong><span>Signierte Development-Updates</span></div><b>Aktiviert</b></div>
               {FIVEM_ENABLED && <div className="settings-row"><div><strong>FiveM-Automatik</strong><span>FiveM wird automatisch erkannt. Der XInput-Modus startet im Hintergrund und wird beim Beenden von FiveM wieder gestoppt. Windows kann beim Start eine UAC-Bestätigung anzeigen.</span></div><b>Aktiviert</b></div>}
               <div className="settings-row"><div><strong>Version</strong><span>Installierter Entwicklungsstand</span></div><b>{status?.appVersion ?? "0.1.2"}</b></div>

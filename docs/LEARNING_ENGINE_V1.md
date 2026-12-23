@@ -77,12 +77,21 @@ delivered or felt well. Host integration must provide verified delivery status,
 deadline status, measured dispatch latency, and an optional user rating before
 submitting observations.
 
-The Windows worker CPU sampler is included, but the application does not yet
-start or schedule the dedicated worker. Engine-owned memory is bounded by the
-fixed queue/model capacities and checked against the configured ceiling.
-Until the host worker, delivery metrics and user-feedback path are integrated
-and tested, the resource limits must not be described as active in the running
-application.
+The host now exposes an explicit enable/disable setting and starts a dedicated
+low-priority worker only after the user enables learning. The worker blocks on a
+capacity-one coalesced wake channel between batches; it does not poll on a timer.
+At startup it establishes the worker CPU baseline and waits once for 100 ms before
+processing its first event, avoiding a misleading near-zero initial measurement.
+Disabling stops and joins the worker, clears pending observations, and atomically
+persists the bounded model locally. The model is loaded only on a later explicit
+enable; application startup never starts learning. A budget pause persists the
+model and requires a separate explicit resume action.
+
+This is lifecycle plumbing only. No accepted Event Core event producer, Haptic
+Engine outcome, HID delivery acknowledgement, or user-feedback UI is connected.
+The resource gates are now exercised by the dedicated worker when enabled, but
+Windows runtime profiling and controller-latency impact measurements are still
+required before any production claim.
 
 ## Deliberately excluded
 
@@ -90,5 +99,5 @@ application.
 - Controller input or HID output changes.
 - Automatic changes to Haptic Intelligence parameters.
 - Cloud services, GPU work, external ML frameworks or new dependencies.
-- UI settings and persistence automation; the host can explicitly persist the
-  bounded store and wire the enable switch in a later integration step.
+- Event Core, Haptic Intelligence, HID delivery, or FiveM producer integration.
+- Automatic activation or startup loading of the learning model.

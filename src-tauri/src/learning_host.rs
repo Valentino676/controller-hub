@@ -1,0 +1,325 @@
+//! Explicit host lifecycle for the universal Learning Engine.
+//!
+//! The worker exists only while the user has enabled learning. It sleeps on a
+//! bounded wake channel between event batches and never polls on a timer.
+use crate::learning_engine::{
+    LearningEngine, LearningIngress, ProcessResult, MAX_BATCH_SIZE, MAX_STORE_BYTES,
+};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::mpsc::Receiver;
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+
+const HOST_DISABLED: u8 = 0;
+const HOST_ENABLED: u8 = 1;
+const HOST_PAUSED: u8 = 2;
+const HOST_ERROR: u8 = 3;
+
+#[derive(Clone)]
+pub struct LearningHost {
+    inner: Arc<LearningHostInner>,
+}
+
+struct LearningHostInner {
+    state: Arc<AtomicU8>,
+    last_error: Arc<Mutex<Option<String>>>,
+    lifecycle: Mutex<WorkerLifecycle>,
+}
+
+#[derive(Default)]
+struct WorkerLifecycle {
+    worker: Option<JoinHandle<()>>,
+    ingress: Option<LearningIngress>,
+    stop: Option<Arc<AtomicBool>>,
+}
+
+impl Default for LearningHost {
+    fn default() -> Self {
+        Self {
+            inner: Arc::new(LearningHostInner {
+                state: Arc::new(AtomicU8::new(HOST_DISABLED)),
+                last_error: Arc::new(Mutex::new(None)),
+                lifecycle: Mutex::new(WorkerLifecycle::default()),
+            }),
+        }
+    }
+}
+
+impl LearningHost {
+    /// Start or stop learning only in response to an explicit user action.
+    pub fn set_enabled(&self, enabled: bool, store_path: PathBuf) -> Result<(), String> {
+        if enabled {
+            self.start(store_path)
+        } else {
+            self.stop()
+        }
+    }
+
+    pub fn state_label(&self) -> &'static str {
+        match self.inner.state.load(Ordering::Acquire) {
+            HOST_ENABLED => "enabled",
+            HOST_PAUSED => "paused",
+            HOST_ERROR => "error",
+            _ => "disabled",
+        }
+    }
+
+    pub fn last_error(&self) -> Option<String> {
+        self.inner.last_error.lock().ok().and_then(|error| error.clone())
+    }
+
+    /// The host may retain this handle for a future, separately reviewed producer
+    /// integration. No game adapter or haptics worker is connected in this PR.
+    pub fn ingress(&self) -> Option<LearningIngress> {
+        self.inner.lifecycle.lock().ok()?.ingress.clone()
+    }
+
+    fn start(&self, store_path: PathBuf) -> Result<(), String> {
+        let mut lifecycle = self.inner.lifecycle.lock()
+            .map_err(|_| "Learning lifecycle lock is unavailable".to_string())?;
+
+        if lifecycle.worker.as_ref().is_some_and(|worker| !worker.is_finished()) {
+            return Ok(());
+        }
+        if let Some(finished) = lifecycle.worker.take() {
+            let _ = finished.join();
+        }
+        lifecycle.ingress = None;
+        lifecycle.stop = None;
+
+        if let Ok(mut error) = self.inner.last_error.lock() {
+            *error = None;
+        }
+
+        let (mut engine, ingress, receiver) = LearningEngine::new_with_worker_wake();
+        load_store(&mut engine, &store_path)?;
+        engine.set_enabled(true);
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker_stop = Arc::clone(&stop);
+        let state = Arc::clone(&self.inner.state);
+        let last_error = Arc::clone(&self.inner.last_error);
+        let worker_path = store_path.clone();
+
+        let worker = thread::Builder::new()
+            .name("controller-hub-learning".into())
+            .spawn(move || {
+                run_worker(engine, receiver, worker_stop, worker_path, state, last_error);
+            })
+            .map_err(|error| format!("Learning worker could not be started: {error}"))?;
+
+        lifecycle.worker = Some(worker);
+        lifecycle.ingress = Some(ingress);
+        lifecycle.stop = Some(stop);
+        self.inner.state.store(HOST_ENABLED, Ordering::Release);
+        Ok(())
+    }
+
+    fn stop(&self) -> Result<(), String> {
+        let worker = {
+            let mut lifecycle = self.inner.lifecycle.lock()
+                .map_err(|_| "Learning lifecycle lock is unavailable".to_string())?;
+            if let Some(stop) = lifecycle.stop.as_ref() {
+                stop.store(true, Ordering::Release);
+            }
+            if let Some(ingress) = lifecycle.ingress.as_ref() {
+                ingress.wake_worker();
+            }
+            lifecycle.ingress = None;
+            lifecycle.stop = None;
+            lifecycle.worker.take()
+        };
+
+        if let Some(worker) = worker {
+            worker.join().map_err(|_| {
+                self.inner.state.store(HOST_ERROR, Ordering::Release);
+                "Learning worker terminated unexpectedly".to_string()
+            })?;
+        }
+        if self.inner.state.load(Ordering::Acquire) != HOST_ERROR {
+            self.inner.state.store(HOST_DISABLED, Ordering::Release);
+        }
+        Ok(())
+    }
+}
+
+impl Drop for LearningHostInner {
+    fn drop(&mut self) {
+        let lifecycle = match self.lifecycle.get_mut() {
+            Ok(lifecycle) => lifecycle,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if let Some(stop) = lifecycle.stop.as_ref() {
+            stop.store(true, Ordering::Release);
+        }
+        if let Some(ingress) = lifecycle.ingress.as_ref() {
+            ingress.wake_worker();
+        }
+        if let Some(worker) = lifecycle.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+fn run_worker(
+    mut engine: LearningEngine,
+    receiver: Receiver<()>,
+    stop: Arc<AtomicBool>,
+    store_path: PathBuf,
+    state: Arc<AtomicU8>,
+    last_error: Arc<Mutex<Option<String>>>,
+) {
+    let mut paused = false;
+
+    // Establish the thread CPU baseline before the first event can be processed.
+    // A one-time 100 ms settling interval avoids dividing the first tiny work burst
+    // by an almost-zero startup window. After this, the worker blocks on event wakes.
+    match engine.process_pending_measured(0) {
+        ProcessResult::Processed(0) => {}
+        ProcessResult::ResourceLimitReached | ProcessResult::InvalidResourceSample | ProcessResult::Paused => {
+            paused = true;
+        }
+        _ => {}
+    }
+    if !paused {
+        thread::sleep(std::time::Duration::from_millis(100));
+    }
+
+    'worker: while !paused && receiver.recv().is_ok() {
+        if stop.load(Ordering::Acquire) {
+            break;
+        }
+
+        // The first measured call establishes the CPU baseline and intentionally
+        // processes zero observations. A second call may process the signalled work.
+        let mut first_attempt = true;
+        loop {
+            match engine.process_pending_measured(MAX_BATCH_SIZE) {
+                ProcessResult::Processed(count) if count == MAX_BATCH_SIZE => continue,
+                ProcessResult::Processed(0) if first_attempt => {
+                    first_attempt = false;
+                    continue;
+                }
+                ProcessResult::Processed(_) | ProcessResult::QueueBusy => break,
+                ProcessResult::ResourceLimitReached
+                | ProcessResult::InvalidResourceSample
+                | ProcessResult::Paused => {
+                    paused = true;
+                    break 'worker;
+                }
+                ProcessResult::Disabled => break 'worker,
+            }
+        }
+    }
+
+    if stop.load(Ordering::Acquire) {
+        engine.set_enabled(false);
+    }
+
+    match persist_store(&engine, &store_path) {
+        Ok(()) => {
+            state.store(if paused { HOST_PAUSED } else { HOST_DISABLED }, Ordering::Release);
+        }
+        Err(error) => {
+            if let Ok(mut last) = last_error.lock() {
+                *last = Some(error);
+            }
+            state.store(HOST_ERROR, Ordering::Release);
+        }
+    }
+}
+
+fn load_store(engine: &mut LearningEngine, path: &Path) -> Result<(), String> {
+    if !path.exists() {
+        return Ok(());
+    }
+    let metadata = std::fs::metadata(path).map_err(|error| {
+        format!("Learning model metadata could not be read: {error}")
+    })?;
+    if metadata.len() > MAX_STORE_BYTES as u64 {
+        return Err("Stored learning model exceeds the 64 KiB limit; file left untouched".into());
+    }
+    let bytes = std::fs::read(path).map_err(|error| {
+        format!("Stored learning model could not be read: {error}")
+    })?;
+    engine.import_store(&bytes).map_err(|error| {
+        format!("Stored learning model is invalid and was left untouched: {error}")
+    })
+}
+
+fn persist_store(engine: &LearningEngine, path: &Path) -> Result<(), String> {
+    let bytes = engine.export_store().map_err(str::to_string)?;
+    if bytes.len() > MAX_STORE_BYTES {
+        return Err("Learning model exceeds the 64 KiB persistence limit".into());
+    }
+    let parent = path.parent().ok_or("Learning model path has no parent directory")?;
+    std::fs::create_dir_all(parent).map_err(|error| {
+        format!("Learning model directory could not be created: {error}")
+    })?;
+    let temporary = path.with_extension("json.tmp");
+    std::fs::write(&temporary, bytes).map_err(|error| {
+        format!("Learning model temporary file could not be written: {error}")
+    })?;
+    replace_atomically(&temporary, path).map_err(|error| {
+        format!("Learning model could not be committed atomically: {error}")
+    })
+}
+
+#[cfg(windows)]
+fn replace_atomically(source: &Path, destination: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
+    const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn MoveFileExW(existing_file_name: *const u16, new_file_name: *const u16, flags: u32) -> i32;
+    }
+    let source_wide: Vec<u16> = source.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let destination_wide: Vec<u16> = destination.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let result = unsafe {
+        MoveFileExW(
+            source_wide.as_ptr(),
+            destination_wide.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    };
+    if result == 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }
+}
+
+#[cfg(not(windows))]
+fn replace_atomically(source: &Path, destination: &Path) -> std::io::Result<()> {
+    std::fs::rename(source, destination)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn host_starts_disabled_without_worker_or_ingress() {
+        let host = LearningHost::default();
+        assert_eq!(host.state_label(), "disabled");
+        assert!(host.ingress().is_none());
+    }
+
+    #[test]
+    fn local_model_store_round_trips_within_the_size_limit() {
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let directory = std::env::temp_dir().join(format!(
+            "controller-hub-learning-{}-{nonce}",
+            std::process::id()
+        ));
+        let path = directory.join("learning_engine_v2.json");
+
+        let engine = LearningEngine::new();
+        persist_store(&engine, &path).unwrap();
+        let mut restored = LearningEngine::new();
+        load_store(&mut restored, &path).unwrap();
+
+        assert_eq!(restored.export_store().unwrap(), engine.export_store().unwrap());
+        assert!(std::fs::metadata(&path).unwrap().len() <= MAX_STORE_BYTES as u64);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+}

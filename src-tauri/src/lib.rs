@@ -4,6 +4,7 @@ mod controller;
 mod diagnostics;
 mod games;
 mod learning_engine;
+mod learning_host;
 mod haptics;
 mod fivem_bridge;
 
@@ -12,6 +13,38 @@ use serde::Serialize;
 use tauri::{Manager, State};
 #[cfg(feature = "fivem-xinput")]
 use tauri::Emitter;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LearningHostStatus {
+    state: &'static str,
+    error: Option<String>,
+}
+
+#[tauri::command]
+async fn set_learning_enabled(
+    app: tauri::AppHandle,
+    host: State<'_, learning_host::LearningHost>,
+    enabled: bool,
+) -> Result<(), String> {
+    let host = host.inner().clone();
+    let store_path = app.path().app_config_dir()
+        .map_err(|error| error.to_string())?
+        .join("learning_engine_v2.json");
+    tauri::async_runtime::spawn_blocking(move || host.set_enabled(enabled, store_path))
+        .await
+        .map_err(|error| format!("Learning lifecycle task failed: {error}"))?
+}
+
+#[tauri::command]
+fn get_learning_status(
+    host: State<'_, learning_host::LearningHost>,
+) -> LearningHostStatus {
+    LearningHostStatus {
+        state: host.state_label(),
+        error: host.last_error(),
+    }
+}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -513,6 +546,7 @@ pub fn run() {
     let builder = tauri::Builder::default()
         .manage(controller_service)
         .manage(telemetry_runtime.clone())
+        .manage(learning_host::LearningHost::default())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init());
 
@@ -546,6 +580,8 @@ pub fn run() {
     #[cfg(feature = "fivem-xinput")]
     let builder = builder.invoke_handler(tauri::generate_handler![
         write_startup_diagnostic,
+        set_learning_enabled,
+        get_learning_status,
         get_haptic_settings,
         save_haptic_settings,
         get_runtime_status,
@@ -578,6 +614,8 @@ pub fn run() {
     #[cfg(not(feature = "fivem-xinput"))]
     let builder = builder.invoke_handler(tauri::generate_handler![
         write_startup_diagnostic,
+        set_learning_enabled,
+        get_learning_status,
         get_haptic_settings,
         save_haptic_settings,
         get_runtime_status,
