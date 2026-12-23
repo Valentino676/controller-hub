@@ -100,13 +100,23 @@ impl LearningHost {
         let worker_stop = Arc::clone(&stop);
         let state = Arc::clone(&self.inner.state);
         let last_error = Arc::clone(&self.inner.last_error);
+        let panic_state = Arc::clone(&state);
+        let panic_error = Arc::clone(&last_error);
         let worker_path = store_path.clone();
 
         self.inner.state.store(HOST_ENABLED, Ordering::Release);
         let worker = match thread::Builder::new()
             .name("controller-hub-learning".into())
             .spawn(move || {
-                run_worker(engine, receiver, worker_stop, worker_path, state, last_error);
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    run_worker(engine, receiver, worker_stop, worker_path, state, last_error);
+                }));
+                if result.is_err() {
+                    if let Ok(mut error) = panic_error.lock() {
+                        *error = Some("Learning worker terminated after an internal panic".into());
+                    }
+                    panic_state.store(HOST_ERROR, Ordering::Release);
+                }
             }) {
             Ok(worker) => worker,
             Err(error) => {
@@ -310,6 +320,30 @@ mod tests {
         let host = LearningHost::default();
         assert_eq!(host.state_label(), "disabled");
         assert!(host.ingress().is_none());
+    }
+
+
+    #[cfg(windows)]
+    #[test]
+    fn explicit_enable_and_disable_starts_and_joins_the_worker() {
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let directory = std::env::temp_dir().join(format!(
+            "controller-hub-learning-worker-{}-{nonce}",
+            std::process::id()
+        ));
+        let path = directory.join("learning_engine_v2.json");
+        let host = LearningHost::default();
+
+        host.set_enabled(true, path.clone()).unwrap();
+        assert_eq!(host.state_label(), "enabled");
+        assert!(host.ingress().is_some());
+
+        host.set_enabled(false, path.clone()).unwrap();
+        assert_eq!(host.state_label(), "disabled");
+        assert!(host.ingress().is_none());
+        assert!(path.exists());
+
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]
