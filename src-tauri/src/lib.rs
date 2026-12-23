@@ -543,7 +543,11 @@ async fn save_game_profile(
             games::profile::default_profiles()
         };
         if let Some(existing) = profiles.iter_mut().find(|item| item.id == profile.id) {
+            // Audio consent is managed by its dedicated explicit opt-in command.
+            // Saving unrelated profile settings must not silently revoke it.
+            let audio_capture_enabled = existing.audio_capture_enabled;
             *existing = profile;
+            existing.audio_capture_enabled = audio_capture_enabled;
         } else {
             profiles.push(profile);
         }
