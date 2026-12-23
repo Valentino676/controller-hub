@@ -16,3 +16,4 @@ pub mod telemetry_fusion;
 pub mod adaptive_haptics;
 
 pub mod event_core;
+\npub mod process_lifecycle_adapter;\n
