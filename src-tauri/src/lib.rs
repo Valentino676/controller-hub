@@ -548,7 +548,7 @@ async fn save_game_profile(
     profile.validate().map_err(str::to_string)?;
     let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
 
-    tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+    let profiles = tauri::async_runtime::spawn_blocking(move || -> Result<Vec<games::profile::GameProfile>, String> {
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let file = dir.join("profiles.json");
         let mut profiles = if file.exists() {
@@ -574,10 +574,26 @@ async fn save_game_profile(
             profiles.push(profile);
         }
         let raw = serde_json::to_string_pretty(&profiles).map_err(|e| e.to_string())?;
-        std::fs::write(file, raw).map_err(|e| e.to_string())
+        std::fs::write(file, raw).map_err(|e| e.to_string())?;
+        Ok(profiles)
     })
     .await
-    .map_err(|error| format!("Spielprofil konnte nicht gespeichert werden: {error}"))?
+    .map_err(|error| format!("Spielprofil konnte nicht gespeichert werden: {error}"))??;
+
+    // Keep both the session coordinator and process discovery aligned with the
+    // profile file. Otherwise edited executable names would remain stale until
+    // the next application restart.
+    if let Some(coordinator) = app.try_state::<games::session_coordinator::GameSessionCoordinator>() {
+        coordinator.update_profiles(profiles.clone())?;
+    }
+    #[cfg(target_os = "windows")]
+    if let Some(monitor) = app.try_state::<games::process_lifecycle_adapter::ProcessLifecycleMonitor>() {
+        monitor.update_executable_names(
+            profiles.iter().flat_map(|profile| profile.executable_names.iter().cloned()),
+        );
+    }
+
+    Ok(())
 }
 
 
