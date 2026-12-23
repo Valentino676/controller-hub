@@ -11,6 +11,9 @@ pub struct GameProfile {
     pub deadzone_right: f32,
     pub invert_x: bool,
     pub invert_y: bool,
+    /// Audio analysis is opt-in per game profile and disabled for existing profiles by default.
+    #[serde(default)]
+    pub audio_capture_enabled: bool,
 }
 
 impl GameProfile {
@@ -55,6 +58,7 @@ mod tests {
             deadzone_right: 0.08,
             invert_x: false,
             invert_y: false,
+            audio_capture_enabled: false,
         }
     }
 
@@ -102,6 +106,7 @@ pub fn default_profiles() -> Vec<GameProfile> {
             preferred_strategy: "native_first".into(),
             deadzone_left: 0.08, deadzone_right: 0.08,
             invert_x: false, invert_y: false,
+            audio_capture_enabled: false,
         },
         GameProfile {
             id: "steam".into(),
