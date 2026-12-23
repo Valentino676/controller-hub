@@ -583,6 +583,8 @@ pub fn run() {
             process_mapper,
         )
         .expect("process lifecycle adapter registration failed");
+    games::process_audio_adapter::register_with_runtime(&game_event_runtime)
+        .expect("process audio adapter registration failed");
 
     // Shared local telemetry runtime: bridge events and UI snapshots must use
     // the same session state. Both handles share the same bounded mutex state.
