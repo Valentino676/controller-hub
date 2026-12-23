@@ -26,8 +26,9 @@ struct ActiveSession {
     native_samples: std::collections::VecDeque<TelemetrySample>,
     // One fresh OCR observation per snapshot; never accumulate duplicate HUD frames.
     hud_sample: Option<TelemetrySample>,
-    // Throttle OCR ingress to at most five frames per second per FiveM session.
+    // Throttle OCR ingress and allow only one frame to be processed at a time.
     last_hud_ocr_at_ms: Option<u64>,
+    hud_ocr_in_flight: bool,
     latest_vehicle_model_hash: Option<i32>,
     latest_engine_rev_ratio: Option<f32>,
     engine_rev_samples: std::collections::VecDeque<(u64, f32)>,
@@ -122,6 +123,7 @@ impl FiveMTelemetryRuntime {
             native_samples: std::collections::VecDeque::with_capacity(16),
             hud_sample: None,
             last_hud_ocr_at_ms: None,
+            hud_ocr_in_flight: false,
             latest_vehicle_model_hash: None,
             latest_engine_rev_ratio: None,
             engine_rev_samples: std::collections::VecDeque::with_capacity(16),
@@ -418,11 +420,23 @@ impl FiveMTelemetryRuntime {
         let Ok(mut slot) = self.session.lock() else { return false; };
         let Some(session) = slot.as_mut() else { return false; };
         let timestamp = now_ms(session.started_at);
-        if session.last_hud_ocr_at_ms.is_some_and(|last| timestamp.saturating_sub(last) < 200) {
+        if session.hud_ocr_in_flight
+            || session.last_hud_ocr_at_ms.is_some_and(|last| timestamp.saturating_sub(last) < 200)
+        {
             return false;
         }
         session.last_hud_ocr_at_ms = Some(timestamp);
+        session.hud_ocr_in_flight = true;
         true
+    }
+
+    /// Release the single OCR worker slot after success or failure.
+    pub fn finish_hud_ocr_frame(&self) {
+        if let Ok(mut slot) = self.session.lock() {
+            if let Some(session) = slot.as_mut() {
+                session.hud_ocr_in_flight = false;
+            }
+        }
     }
 
     /// Accept one OCR observation from a locally verified FiveM HUD crop.
