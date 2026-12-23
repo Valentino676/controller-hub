@@ -433,6 +433,7 @@ impl LearningEngine {
         }
 
         let limit = max_items.min(MAX_BATCH_SIZE);
+        let mut batch = [None; MAX_BATCH_SIZE];
         let mut processed = 0;
         let mut queue = match self.queue.try_lock() {
             Ok(queue) => queue,
@@ -442,8 +443,12 @@ impl LearningEngine {
         };
         while processed < limit {
             let Some(observation) = queue.pop_front() else { break; };
-            self.update_model(observation);
+            batch[processed] = Some(observation);
             processed += 1;
+        }
+        drop(queue);
+        for observation in batch[..processed].iter().flatten().copied() {
+            self.update_model(observation);
         }
         ProcessResult::Processed(processed)
     }
