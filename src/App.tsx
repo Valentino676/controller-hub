@@ -1108,7 +1108,7 @@ export default function App() {
                   <div><div className="console-eyebrow">LOKALE HUD-ERKENNUNG</div><h3>Einmalige Freigabe</h3></div>
                   <span className={"tester-output-tag " + (hudCaptureConsent?.granted ? "channel-state" : "")}>{hudCaptureConsent?.granted ? "FREIGEGEBEN" : "NICHT FREIGEGEBEN"}</span>
                 </div>
-                <p className="tester-footnote">Erlaubt Controller Hub, später ausschließlich das FiveM-Fenster für die HUD-Auswertung aufzunehmen. Die Entscheidung wird lokal gespeichert und muss beim nächsten FiveM-Start nicht erneut bestätigt werden. Die Windows-Aufnahmeanzeige bleibt sichtbar; es wird kein Bild auf Festplatte gespeichert. Die eigentliche Fensteraufnahme ist noch nicht integriert.</p>
+                <p className="tester-footnote">Speichert deine Zustimmung innerhalb von Controller Hub. Sie bleibt für spätere FiveM-Sitzungen erhalten und muss nicht bei jedem Start erneut bestätigt werden. Das ist noch nicht die technische Windows-Aufnahmefreigabe: Diese wird erst mit dem Capture-Backend geprüft. Die spätere Aufnahme bleibt auf das FiveM-Fenster begrenzt, zeigt die Windows-Aufnahmeanzeige und speichert keine Bilder auf Festplatte.</p>
                 <button className="test-action" disabled={hudConsentBusy || hudCaptureConsent === null || hudCaptureConsent.granted} onClick={() => void setHudConsent(true)}>
                   {hudConsentBusy ? "Wird gespeichert …" : "HUD-Aufnahme einmalig erlauben"}
                 </button>
