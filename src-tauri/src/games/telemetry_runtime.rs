@@ -26,6 +26,8 @@ struct ActiveSession {
     native_samples: std::collections::VecDeque<TelemetrySample>,
     // One fresh OCR observation per snapshot; never accumulate duplicate HUD frames.
     hud_sample: Option<TelemetrySample>,
+    // Throttle OCR ingress to at most five frames per second per FiveM session.
+    last_hud_ocr_at_ms: Option<u64>,
     latest_vehicle_model_hash: Option<i32>,
     latest_engine_rev_ratio: Option<f32>,
     engine_rev_samples: std::collections::VecDeque<(u64, f32)>,
@@ -119,6 +121,7 @@ impl FiveMTelemetryRuntime {
             latest_features: None,
             native_samples: std::collections::VecDeque::with_capacity(16),
             hud_sample: None,
+            last_hud_ocr_at_ms: None,
             latest_vehicle_model_hash: None,
             latest_engine_rev_ratio: None,
             engine_rev_samples: std::collections::VecDeque::with_capacity(16),
@@ -409,6 +412,19 @@ impl FiveMTelemetryRuntime {
         }, observed_at_ms);
     }
 
+    /// Reserve a bounded OCR frame slot before doing image work.
+    /// This limits the pipeline to 5 FPS and refuses frames without an active FiveM session.
+    pub fn begin_hud_ocr_frame(&self) -> bool {
+        let Ok(mut slot) = self.session.lock() else { return false; };
+        let Some(session) = slot.as_mut() else { return false; };
+        let timestamp = now_ms(session.started_at);
+        if session.last_hud_ocr_at_ms.is_some_and(|last| timestamp.saturating_sub(last) < 200) {
+            return false;
+        }
+        session.last_hud_ocr_at_ms = Some(timestamp);
+        true
+    }
+
     /// Accept one OCR observation from a locally verified FiveM HUD crop.
     /// OCR never supplies pedals, model identity, or haptic authorization.
     /// The single latest sample is bounded and expires after 750 ms in fusion.
@@ -483,6 +499,12 @@ mod tests {
         assert_eq!(sample.gear, Some(3));
         assert_eq!(sample.throttle, None);
         assert_eq!(sample.brake, None);
+    }
+
+    #[test]
+    fn hud_ocr_frame_rate_limit_requires_active_session() {
+        let runtime = FiveMTelemetryRuntime::default();
+        assert!(!runtime.begin_hud_ocr_frame());
     }
 
     #[test]
