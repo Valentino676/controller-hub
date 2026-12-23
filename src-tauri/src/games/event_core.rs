@@ -621,7 +621,7 @@ mod tests {
     #[test]
     fn registration_assigns_trust_instead_of_accepting_adapter_claims() {
         let mut registry = AdapterRegistry::default();
-        registry.register(Arc::new(ExampleAdapter), SourceTrust::Unverified).unwrap();
+        registry.register(Arc::new(ExampleAdapter), SourceTrust::AuthenticatedAdapter).unwrap();
         let normalized = registry.normalize("example.adapter", AdapterInput {
             event_id: Some("trust-test".into()),
             source_id: "process-1".into(),
@@ -632,7 +632,7 @@ mod tests {
             context: EventContext::default(),
             payload: json!({"active": true}),
         }).unwrap();
-        assert_eq!(normalized.quality.trust, SourceTrust::Unverified);
+        assert_eq!(normalized.quality.trust, SourceTrust::AuthenticatedAdapter);
     }
 
     #[test]
