@@ -100,7 +100,7 @@ impl GameEventRuntime {
         }
 
         match self.controller.submit_accepted_game_event(
-            accepted.clone(),
+            &accepted,
             mapping.kind,
             mapping.intensity,
         ) {
