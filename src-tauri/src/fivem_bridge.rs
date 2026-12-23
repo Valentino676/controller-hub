@@ -5,6 +5,7 @@ use crate::haptics::HapticEventKind;
 use crate::games::telemetry_runtime::FiveMTelemetryRuntime;
 use std::io::{BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -17,6 +18,7 @@ const MAX_REQUEST_LINE_BYTES: usize = 256;
 const MAX_REQUESTS_PER_SECOND: u32 = 30;
 const VEHICLE_WATCHDOG: Duration = Duration::from_millis(750);
 const WATCHDOG_TICK: Duration = Duration::from_millis(100);
+const MAX_ACTIVE_CONNECTIONS: usize = 8;
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -60,6 +62,22 @@ fn normalize_vehicle_model_hash(value: i64) -> Option<i32> {
 }
 
 #[derive(Default)]
+struct ConnectionSlot(Arc<AtomicUsize>);
+
+impl ConnectionSlot {
+    fn try_acquire(active: &Arc<AtomicUsize>) -> Option<Self> {
+        active.fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+            (count < MAX_ACTIVE_CONNECTIONS).then_some(count + 1)
+        }).ok().map(|_| Self(Arc::clone(active)))
+    }
+}
+
+impl Drop for ConnectionSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Release);
+    }
+}
+
 struct RateWindow { started_at: Option<Instant>, requests: u32 }
 
 struct BridgeState {
@@ -136,9 +154,33 @@ pub fn start(service: ControllerService, telemetry: Arc<FiveMTelemetryRuntime>) 
             }
         };
         crate::diagnostics::record("game_bridge", &format!("listening address={ADDRESS}"));
+        let active_connections = Arc::new(AtomicUsize::new(0));
         for incoming in listener.incoming() {
             match incoming {
-                Ok(stream) => handle_connection(stream, &service, &state, &telemetry),
+                Ok(stream) => {
+                    let Some(slot) = ConnectionSlot::try_acquire(&active_connections) else {
+                        crate::diagnostics::record("game_bridge", "connection_limit_reached");
+                        drop(stream);
+                        continue;
+                    };
+                    let connection_service = service.clone();
+                    let connection_state = Arc::clone(&state);
+                    let connection_telemetry = Arc::clone(&telemetry);
+                    let spawn = thread::Builder::new()
+                        .name("controller-hub-game-event-request".into())
+                        .spawn(move || {
+                            let _slot = slot;
+                            handle_connection(
+                                stream,
+                                &connection_service,
+                                &connection_state,
+                                &connection_telemetry,
+                            );
+                        });
+                    if let Err(error) = spawn {
+                        crate::diagnostics::record("game_bridge", &format!("connection_worker_spawn_failed error={error}"));
+                    }
+                }
                 Err(error) => crate::diagnostics::record("game_bridge", &format!("accept_failed error={error}")),
             }
         }
@@ -344,6 +386,25 @@ fn respond(stream: &mut TcpStream, status: &str, origin: Option<&str>) {
     let _ = stream.write_all(response.as_bytes());
 }
 
+
+#[cfg(test)]
+mod connection_limit_tests {
+    use super::{ConnectionSlot, MAX_ACTIVE_CONNECTIONS};
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::Arc;
+
+    #[test]
+    fn active_request_workers_are_strictly_bounded() {
+        let active = Arc::new(AtomicUsize::new(0));
+        let slots: Vec<_> = (0..MAX_ACTIVE_CONNECTIONS)
+            .map(|_| ConnectionSlot::try_acquire(&active).expect("slot should be available"))
+            .collect();
+
+        assert!(ConnectionSlot::try_acquire(&active).is_none());
+        drop(slots.into_iter().next());
+        assert!(ConnectionSlot::try_acquire(&active).is_some());
+    }
+}
 
 #[cfg(test)]
 mod origin_tests {
