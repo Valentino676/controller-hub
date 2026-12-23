@@ -23,6 +23,7 @@ pub struct ControllerService {
     haptics: Arc<HapticWorkerHandle>,
     haptics_enabled: Arc<AtomicBool>,
     haptics_intensity: Arc<AtomicU8>,
+    learning_enabled: Arc<AtomicBool>,
     worker: Arc<WorkerHandle>,
     output: Arc<OutputWorkerHandle>,
     latest_report: Arc<(Mutex<Option<([u8; 64], std::time::Instant)>>, Condvar)>,
@@ -420,6 +421,7 @@ impl ControllerService {
         let haptics = Arc::new(HapticWorkerHandle::new(output_sender)?);
         let haptics_enabled = Arc::new(AtomicBool::new(false));
         let haptics_intensity = Arc::new(AtomicU8::new(70));
+        let learning_enabled = Arc::new(AtomicBool::new(false));
 
         Ok(Self {
             latest_report,
@@ -428,6 +430,7 @@ impl ControllerService {
             haptics,
             haptics_enabled,
             haptics_intensity,
+            learning_enabled,
             worker: Arc::new(WorkerHandle {
                 sender,
                 join: Mutex::new(Some(join)),
@@ -546,7 +549,16 @@ impl ControllerService {
 
     /// Connect or disconnect the optional learning ingress on the haptics worker.
     pub fn set_learning_ingress(&self, ingress: Option<LearningIngress>) -> Result<(), String> {
-        self.haptics.set_learning_ingress(ingress)
+        if ingress.is_some() {
+            self.haptics.set_learning_ingress(ingress)?;
+            self.learning_enabled.store(true, Ordering::Release);
+            Ok(())
+        } else {
+            // Stop attaching learning metadata immediately; a queued stale
+            // ingress also becomes harmless when the host disables its state.
+            self.learning_enabled.store(false, Ordering::Release);
+            self.haptics.set_learning_ingress(None)
+        }
     }
 
     /// Non-blocking legacy event entry point.
@@ -562,13 +574,13 @@ impl ControllerService {
         kind: HapticEventKind,
         intensity: f32,
     ) -> Result<(), String> {
-        let context = HapticLearningContext {
+        let context = self.learning_enabled.load(Ordering::Acquire).then(|| HapticLearningContext {
             event_type: accepted.event.event_type,
             effective_confidence: accepted.effective_confidence,
-        };
+        });
         self.haptics.submit_correlated(
             HapticEvent { kind, intensity, occurred_at_ms: 0 },
-            Some(context),
+            context,
         )
     }
 
