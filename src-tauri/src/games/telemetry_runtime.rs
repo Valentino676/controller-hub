@@ -134,7 +134,10 @@ impl FiveMTelemetryRuntime {
                     Err(error) => {
                         session.audio_capture_ended = true;
                         session.last_error = Some(format!("Optionale FiveM-Audioanalyse konnte nicht gestartet werden: {error}"));
-                        return Err(error);
+                        crate::diagnostics::record(
+                            "fivem_telemetry",
+                            &format!("audio_capture_start_failed:{}", error),
+                        );
                     }
                 }
             }
