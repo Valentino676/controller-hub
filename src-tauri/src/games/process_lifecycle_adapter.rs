@@ -311,6 +311,19 @@ mod windows_source {
     pub struct ProcessLifecycleMonitor {
         stop: Arc<AtomicBool>,
         worker: Option<JoinHandle<()>>,
+        tracked: Arc<std::sync::RwLock<HashSet<String>>>,
+    }
+
+    impl ProcessLifecycleMonitor {
+        /// Replace the executable allowlist without restarting the polling worker.
+        /// The next complete snapshot reconciles newly added and removed names.
+        pub fn update_executable_names(&self, executable_names: impl IntoIterator<Item = String>) {
+            let tracked = executable_names.into_iter()
+                .map(|name| name.to_ascii_lowercase())
+                .filter(|name| !name.is_empty())
+                .collect::<HashSet<_>>();
+            *self.tracked.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = tracked;
+        }
     }
 
     impl ProcessLifecycleMonitor {
@@ -328,15 +341,15 @@ mod windows_source {
             executable_names: impl IntoIterator<Item = String>,
             observer: Arc<dyn Fn(ProcessLifecycleChange) + Send + Sync>,
         ) -> Result<Self, String> {
-            let tracked: HashSet<String> = executable_names.into_iter()
-                .map(|name| name.to_ascii_lowercase())
-                .filter(|name| !name.is_empty())
-                .collect();
+            let tracked = Arc::new(std::sync::RwLock::new(
+                executable_names.into_iter()
+                    .map(|name| name.to_ascii_lowercase())
+                    .filter(|name| !name.is_empty())
+                    .collect::<HashSet<_>>(),
+            ));
             let stop = Arc::new(AtomicBool::new(false));
-            if tracked.is_empty() {
-                return Ok(Self { stop, worker: None });
-            }
             let worker_stop = stop.clone();
+            let worker_tracked = Arc::clone(&tracked);
             let worker = thread::Builder::new()
                 .name("process-lifecycle".into())
                 .spawn(move || {
@@ -360,8 +373,10 @@ mod windows_source {
                             }
                         }
                     };
+                    let baseline_allowlist = worker_tracked.read()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
                     let baseline = baseline.into_iter()
-                        .filter(|process| tracked.contains(&process.executable.to_ascii_lowercase()))
+                        .filter(|process| baseline_allowlist.contains(&process.executable.to_ascii_lowercase()))
                         .collect::<Vec<_>>();
                     // Existing processes establish the initial session state but
                     // do not create synthetic process.started Event Core events.
@@ -383,8 +398,10 @@ mod windows_source {
                         let Ok(snapshot) = enumerate_processes() else {
                             continue;
                         };
+                        let current_allowlist = worker_tracked.read()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
                         let filtered = snapshot.into_iter()
-                            .filter(|process| tracked.contains(&process.executable.to_ascii_lowercase()));
+                            .filter(|process| current_allowlist.contains(&process.executable.to_ascii_lowercase()));
                         let changes = tracker.update(filtered);
                         let now = unix_time_ms();
                         for change in &changes {
@@ -398,7 +415,7 @@ mod windows_source {
                     }
                 })
                 .map_err(|error| format!("process lifecycle worker could not start: {error}"))?;
-            Ok(Self { stop, worker: Some(worker) })
+            Ok(Self { stop, worker: Some(worker), tracked })
         }
     }
 
