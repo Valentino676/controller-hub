@@ -1,0 +1,579 @@
+//! Universal, opt-in learning core for accepted game events and haptic outcomes.
+//!
+//! This module is deliberately separate from Haptic Intelligence and controller I/O.
+//! Producers submit compact observations through a bounded, non-blocking queue.
+//! Processing is caller-driven and must run on a low-priority worker, never on the
+//! controller input or HID path. No thread, timer, filesystem or network task is
+//! created here.
+use super::event_core::AcceptedGameEvent;
+use serde::{Deserialize, Serialize};
+use std::mem::size_of;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TryRecvError, TrySendError};
+use std::sync::Arc;
+
+pub const MAX_PENDING_OBSERVATIONS: usize = 64;
+pub const MAX_MODEL_ENTRIES: usize = 64;
+pub const MAX_BATCH_SIZE: usize = 8;
+pub const MAX_ENGINE_RAM_BYTES: usize = 64 * 1024 * 1024;
+pub const MAX_STORE_BYTES: usize = 100 * 1024 * 1024;
+pub const CPU_AVERAGE_LIMIT_PERCENT: f32 = 1.0;
+pub const CPU_PEAK_LIMIT_PERCENT: f32 = 5.0;
+pub const CPU_AVERAGE_WINDOW_MS: u32 = 60_000;
+pub const CPU_PEAK_WINDOW_MS: u32 = 2_000;
+pub const MIN_SUCCESSFUL_SAMPLES: u32 = 20;
+const MIN_EVENT_CONFIDENCE: f32 = 0.65;
+const MIN_POSITIVE_FEEDBACK: f32 = 0.65;
+const STATE_DISABLED: u8 = 0;
+const STATE_ENABLED: u8 = 1;
+const STATE_PAUSED_BY_BUDGET: u8 = 2;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LearningState {
+    Disabled,
+    Enabled,
+    PausedByBudget,
+}
+
+impl LearningState {
+    fn from_raw(value: u8) -> Self {
+        match value {
+            STATE_ENABLED => Self::Enabled,
+            STATE_PAUSED_BY_BUDGET => Self::PausedByBudget,
+            _ => Self::Disabled,
+        }
+    }
+}
+
+/// A compact result emitted by Haptic Intelligence after an effect was evaluated.
+/// The score must represent an explicit, trustworthy quality signal; merely sending
+/// a motor command is not evidence that the effect was good.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HapticOutcome {
+    pub applied_intensity: f32,
+    pub quality_score: f32,
+}
+
+/// A fresh resource sample measured for the dedicated learning worker.
+/// CPU percentages are relative to one logical CPU core. The provider must calculate
+/// the stated rolling windows from worker CPU time, not total machine CPU load.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ResourceSnapshot {
+    pub sampled_at_ms: u64,
+    pub sample_age_ms: u32,
+    pub average_window_ms: u32,
+    pub peak_window_ms: u32,
+    pub cpu_average_percent: f32,
+    pub cpu_peak_percent: f32,
+    /// Bytes attributable to the Learning Engine, not the whole Controller Hub process.
+    pub engine_memory_bytes: usize,
+}
+
+impl ResourceSnapshot {
+    pub fn within_limits(self) -> bool {
+        self.sample_age_ms <= 1_000
+            && self.average_window_ms == CPU_AVERAGE_WINDOW_MS
+            && self.peak_window_ms == CPU_PEAK_WINDOW_MS
+            && self.cpu_average_percent.is_finite()
+            && self.cpu_peak_percent.is_finite()
+            && self.cpu_average_percent >= 0.0
+            && self.cpu_peak_percent >= 0.0
+            && self.cpu_average_percent <= CPU_AVERAGE_LIMIT_PERCENT
+            && self.cpu_peak_percent <= CPU_PEAK_LIMIT_PERCENT
+            && self.engine_memory_bytes <= MAX_ENGINE_RAM_BYTES
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubmitResult {
+    Queued,
+    Disabled,
+    Paused,
+    LowConfidence,
+    InvalidOutcome,
+    QueueFull,
+    QueueUnavailable,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProcessResult {
+    Processed(usize),
+    Disabled,
+    Paused,
+    ResourceLimitReached,
+    InvalidResourceSample,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LearningProposal {
+    pub event_key: u64,
+    pub successful_samples: u32,
+    pub confidence: f32,
+    pub quality_score: f32,
+    pub suggested_intensity: f32,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct ModelEntry {
+    event_key: u64,
+    total_samples: u32,
+    successful_samples: u32,
+    quality_ema: f32,
+    successful_intensity_ema: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct LearningStore {
+    schema_version: u32,
+    entries: Vec<ModelEntry>,
+}
+
+impl Default for LearningStore {
+    fn default() -> Self {
+        Self { schema_version: 1, entries: Vec::with_capacity(MAX_MODEL_ENTRIES) }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Observation {
+    event_key: u64,
+    confidence: f32,
+    applied_intensity: f32,
+    quality_score: f32,
+}
+
+#[derive(Clone)]
+pub struct LearningIngress {
+    sender: SyncSender<Observation>,
+    state: Arc<AtomicU8>,
+}
+
+impl LearningIngress {
+    /// Submit only after the universal Event Core accepted the event and
+    /// Haptic Intelligence has produced a quality-scored outcome. Raw payloads,
+    /// IDs and source telemetry are intentionally not copied or persisted.
+    pub fn submit(&self, event: &AcceptedGameEvent, outcome: HapticOutcome) -> SubmitResult {
+        match self.state.load(Ordering::Acquire) {
+            STATE_DISABLED => return SubmitResult::Disabled,
+            STATE_PAUSED_BY_BUDGET => return SubmitResult::Paused,
+            _ => {}
+        }
+        if !event.effective_confidence.is_finite()
+            || event.effective_confidence < MIN_EVENT_CONFIDENCE
+        {
+            return SubmitResult::LowConfidence;
+        }
+        if !outcome.applied_intensity.is_finite()
+            || !(0.0..=1.0).contains(&outcome.applied_intensity)
+            || !outcome.quality_score.is_finite()
+            || !(0.0..=1.0).contains(&outcome.quality_score)
+        {
+            return SubmitResult::InvalidOutcome;
+        }
+
+        let observation = Observation {
+            event_key: stable_event_key(&event.event.event_type),
+            confidence: event.effective_confidence,
+            applied_intensity: outcome.applied_intensity,
+            quality_score: outcome.quality_score,
+        };
+        match self.sender.try_send(observation) {
+            Ok(()) => SubmitResult::Queued,
+            Err(TrySendError::Full(_)) => SubmitResult::QueueFull,
+            Err(TrySendError::Disconnected(_)) => SubmitResult::QueueUnavailable,
+        }
+    }
+}
+
+/// Caller-driven learning engine. It starts disabled and creates no worker thread.
+/// The host must invoke process_pending from a low-priority worker and supply a
+/// fresh, measured ResourceSnapshot before any model update is allowed.
+pub struct LearningEngine {
+    receiver: Receiver<Observation>,
+    state: Arc<AtomicU8>,
+    store: LearningStore,
+}
+
+impl Default for LearningEngine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl LearningEngine {
+    pub fn new() -> Self {
+        let (sender, receiver) = sync_channel(MAX_PENDING_OBSERVATIONS);
+        let state = Arc::new(AtomicU8::new(STATE_DISABLED));
+        let ingress = LearningIngress { sender, state: Arc::clone(&state) };
+        Self { receiver, state, store: LearningStore::default() }
+    }
+
+    /// Returns an ingress handle for accepted-event consumers.
+    pub fn ingress(&self) -> LearningIngress {
+        // The sender is retained by the engine's private ingress handle below in
+        // the actual constructor path; use shared state and a bounded channel clone.
+        // This method is replaced by the explicit pair constructor below.
+        let _ = &self.receiver;
+        unreachable!("use LearningEngine::new_with_ingress")
+    }
+
+    pub fn new_with_ingress() -> (Self, LearningIngress) {
+        let (sender, receiver) = sync_channel(MAX_PENDING_OBSERVATIONS);
+        let state = Arc::new(AtomicU8::new(STATE_DISABLED));
+        let ingress = LearningIngress { sender, state: Arc::clone(&state) };
+        (Self { receiver, state, store: LearningStore::default() }, ingress)
+    }
+
+    pub fn state(&self) -> LearningState {
+        LearningState::from_raw(self.state.load(Ordering::Acquire))
+    }
+
+    /// Explicit user action only. Disabling drops queued observations but preserves
+    /// the learned store. Enabling never happens automatically.
+    pub fn set_enabled(&mut self, enabled: bool) {
+        if enabled {
+            self.state.store(STATE_ENABLED, Ordering::Release);
+        } else {
+            self.state.store(STATE_DISABLED, Ordering::Release);
+            self.clear_pending();
+        }
+    }
+
+    /// Resume after a resource-triggered pause only after a fresh sample is safe.
+    /// This is intentionally explicit; the engine never self-reactivates.
+    pub fn resume(&mut self, snapshot: ResourceSnapshot) -> Result<(), ProcessResult> {
+        if self.state() != LearningState::PausedByBudget {
+            return Err(ProcessResult::Disabled);
+        }
+        if snapshot.sample_age_ms > 1_000
+            || snapshot.average_window_ms != CPU_AVERAGE_WINDOW_MS
+            || snapshot.peak_window_ms != CPU_PEAK_WINDOW_MS
+        {
+            return Err(ProcessResult::InvalidResourceSample);
+        }
+        if !snapshot.within_limits() {
+            return Err(ProcessResult::ResourceLimitReached);
+        }
+        self.state.store(STATE_ENABLED, Ordering::Release);
+        Ok(())
+    }
+
+    /// Process at most eight compact observations. The caller must schedule this
+    /// only when spare resources are available and must measure the worker itself.
+    pub fn process_pending(
+        &mut self,
+        snapshot: ResourceSnapshot,
+        max_items: usize,
+    ) -> ProcessResult {
+        match self.state() {
+            LearningState::Disabled => return ProcessResult::Disabled,
+            LearningState::PausedByBudget => return ProcessResult::Paused,
+            LearningState::Enabled => {}
+        }
+        if snapshot.sample_age_ms > 1_000
+            || snapshot.average_window_ms != CPU_AVERAGE_WINDOW_MS
+            || snapshot.peak_window_ms != CPU_PEAK_WINDOW_MS
+            || !snapshot.cpu_average_percent.is_finite()
+            || !snapshot.cpu_peak_percent.is_finite()
+            || snapshot.engine_memory_bytes > MAX_ENGINE_RAM_BYTES
+        {
+            self.pause_and_clear();
+            return ProcessResult::InvalidResourceSample;
+        }
+        if !snapshot.within_limits() {
+            self.pause_and_clear();
+            return ProcessResult::ResourceLimitReached;
+        }
+
+        let limit = max_items.min(MAX_BATCH_SIZE);
+        let mut processed = 0;
+        while processed < limit {
+            match self.receiver.try_recv() {
+                Ok(observation) => {
+                    self.update_model(observation);
+                    processed += 1;
+                }
+                Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
+            }
+        }
+        ProcessResult::Processed(processed)
+    }
+
+    pub fn proposal(&self, event_key: u64) -> Option<LearningProposal> {
+        let entry = self.store.entries.iter().find(|entry| entry.event_key == event_key)?;
+        if entry.successful_samples < MIN_SUCCESSFUL_SAMPLES
+            || entry.quality_ema < MIN_POSITIVE_FEEDBACK
+        {
+            return None;
+        }
+        Some(LearningProposal {
+            event_key,
+            successful_samples: entry.successful_samples,
+            confidence: (entry.successful_samples as f32 / MIN_SUCCESSFUL_SAMPLES as f32).min(1.0),
+            quality_score: entry.quality_ema,
+            suggested_intensity: entry.successful_intensity_ema.clamp(0.0, 1.0),
+        })
+    }
+
+    pub fn export_store(&self) -> Result<Vec<u8>, &'static str> {
+        let bytes = serde_json::to_vec(&self.store).map_err(|_| "learning store serialization failed")?;
+        if bytes.len() > MAX_STORE_BYTES {
+            return Err("learning store exceeds the configured storage limit");
+        }
+        Ok(bytes)
+    }
+
+    pub fn import_store(&mut self, bytes: &[u8]) -> Result<(), &'static str> {
+        if bytes.len() > MAX_STORE_BYTES {
+            return Err("learning store exceeds the configured storage limit");
+        }
+        let parsed: LearningStore =
+            serde_json::from_slice(bytes).map_err(|_| "learning store is invalid")?;
+        if parsed.schema_version != 1 || parsed.entries.len() > MAX_MODEL_ENTRIES {
+            return Err("learning store schema or entry count is unsupported");
+        }
+        for (index, entry) in parsed.entries.iter().enumerate() {
+            if entry.total_samples == 0
+                || entry.successful_samples > entry.total_samples
+                || !entry.quality_ema.is_finite()
+                || !(0.0..=1.0).contains(&entry.quality_ema)
+                || !entry.successful_intensity_ema.is_finite()
+                || !(0.0..=1.0).contains(&entry.successful_intensity_ema)
+                || parsed.entries[..index].iter().any(|other| other.event_key == entry.event_key)
+            {
+                return Err("learning store contains invalid model data");
+            }
+        }
+        self.store = parsed;
+        Ok(())
+    }
+
+    /// Conservative upper-bound estimate for memory owned by the fixed-capacity
+    /// queue and model. The host still supplies the measured worker snapshot.
+    pub fn estimated_memory_bytes(&self) -> usize {
+        MAX_PENDING_OBSERVATIONS * size_of::<Observation>()
+            + MAX_MODEL_ENTRIES * size_of::<ModelEntry>()
+            + size_of::<Self>()
+    }
+
+    fn update_model(&mut self, observation: Observation) {
+        let index = match self.store.entries.iter().position(|entry| entry.event_key == observation.event_key) {
+            Some(index) => index,
+            None if self.store.entries.len() < MAX_MODEL_ENTRIES => {
+                self.store.entries.push(ModelEntry {
+                    event_key: observation.event_key,
+                    total_samples: 0,
+                    successful_samples: 0,
+                    quality_ema: 0.0,
+                    successful_intensity_ema: 0.0,
+                });
+                self.store.entries.len() - 1
+            }
+            None => return,
+        };
+        let entry = &mut self.store.entries[index];
+        let alpha = 1.0 / (entry.total_samples.min(31) as f32 + 1.0);
+        entry.quality_ema += alpha * (observation.quality_score - entry.quality_ema);
+        entry.total_samples = entry.total_samples.saturating_add(1);
+
+        // Only positive, explicit feedback is allowed to influence the suggested
+        // intensity. Low-quality outcomes are counted but never become a target.
+        if observation.quality_score >= MIN_POSITIVE_FEEDBACK {
+            let success_alpha = 1.0 / (entry.successful_samples.min(31) as f32 + 1.0);
+            entry.successful_intensity_ema +=
+                success_alpha * (observation.applied_intensity - entry.successful_intensity_ema);
+            entry.successful_samples = entry.successful_samples.saturating_add(1);
+        }
+
+        // Confidence is validated at ingress; retaining the minimum source quality
+        // is deliberately conservative and does not store raw event telemetry.
+        let _source_confidence = observation.confidence;
+    }
+
+    fn pause_and_clear(&mut self) {
+        self.state.store(STATE_PAUSED_BY_BUDGET, Ordering::Release);
+        self.clear_pending();
+    }
+
+    fn clear_pending(&mut self) {
+        while self.receiver.try_recv().is_ok() {}
+    }
+}
+
+pub fn stable_event_key(event_type: &str) -> u64 {
+    // Stable FNV-1a key: no randomized hash seed and no persisted raw event name.
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in event_type.as_bytes() {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::games::event_core::{
+        AcceptedGameEvent, EntityScope, EventContext, EventQuality, NormalizedGameEvent,
+        SourceTrust, EVENT_SCHEMA_VERSION,
+    };
+    use serde_json::json;
+
+    fn accepted_event() -> AcceptedGameEvent {
+        AcceptedGameEvent {
+            event: NormalizedGameEvent {
+                schema_version: EVENT_SCHEMA_VERSION,
+                event_id: Some("event-1".into()),
+                game_id: "generic.game".into(),
+                adapter_id: "generic.adapter".into(),
+                source_id: "source-1".into(),
+                sequence: Some(1),
+                occurred_at_unix_ms: Some(10_000),
+                event_type: "impact".into(),
+                quality: EventQuality { confidence: 0.9, trust: SourceTrust::AuthenticatedAdapter },
+                context: EventContext {
+                    session_id: Some("session-1".into()),
+                    entity: Some(crate::games::event_core::EventEntity {
+                        id: "entity-1".into(), kind: "actor".into(), scope: EntityScope::SelfEntity,
+                    }),
+                },
+                payload: json!({"raw": "must not be copied"}),
+            },
+            received_at_unix_ms: 10_000,
+            effective_confidence: 0.9,
+        }
+    }
+
+    fn safe_snapshot() -> ResourceSnapshot {
+        ResourceSnapshot {
+            sampled_at_ms: 10_000,
+            sample_age_ms: 0,
+            average_window_ms: CPU_AVERAGE_WINDOW_MS,
+            peak_window_ms: CPU_PEAK_WINDOW_MS,
+            cpu_average_percent: 0.2,
+            cpu_peak_percent: 1.0,
+            engine_memory_bytes: 1024,
+        }
+    }
+
+    #[test]
+    fn starts_disabled_and_does_not_capture_events() {
+        let (mut engine, ingress) = LearningEngine::new_with_ingress();
+        assert_eq!(engine.state(), LearningState::Disabled);
+        assert_eq!(ingress.submit(&accepted_event(), HapticOutcome {
+            applied_intensity: 0.5, quality_score: 0.9,
+        }), SubmitResult::Disabled);
+        assert_eq!(engine.process_pending(safe_snapshot(), 8), ProcessResult::Disabled);
+    }
+
+    #[test]
+    fn explicit_enable_and_disable_preserve_model_but_clear_pending_queue() {
+        let (mut engine, ingress) = LearningEngine::new_with_ingress();
+        engine.set_enabled(true);
+        assert_eq!(ingress.submit(&accepted_event(), HapticOutcome {
+            applied_intensity: 0.5, quality_score: 0.9,
+        }), SubmitResult::Queued);
+        engine.set_enabled(false);
+        assert_eq!(engine.state(), LearningState::Disabled);
+        engine.set_enabled(true);
+        assert_eq!(engine.process_pending(safe_snapshot(), 8), ProcessResult::Processed(0));
+    }
+
+    #[test]
+    fn low_confidence_and_invalid_feedback_are_rejected() {
+        let (mut engine, ingress) = LearningEngine::new_with_ingress();
+        engine.set_enabled(true);
+        let mut event = accepted_event();
+        event.effective_confidence = 0.2;
+        assert_eq!(ingress.submit(&event, HapticOutcome {
+            applied_intensity: 0.5, quality_score: 0.9,
+        }), SubmitResult::LowConfidence);
+        assert_eq!(ingress.submit(&accepted_event(), HapticOutcome {
+            applied_intensity: f32::NAN, quality_score: 0.9,
+        }), SubmitResult::InvalidOutcome);
+    }
+
+    #[test]
+    fn queue_is_bounded_and_never_blocks_when_full() {
+        let (mut engine, ingress) = LearningEngine::new_with_ingress();
+        engine.set_enabled(true);
+        for _ in 0..MAX_PENDING_OBSERVATIONS {
+            assert_eq!(ingress.submit(&accepted_event(), HapticOutcome {
+                applied_intensity: 0.5, quality_score: 0.9,
+            }), SubmitResult::Queued);
+        }
+        assert_eq!(ingress.submit(&accepted_event(), HapticOutcome {
+            applied_intensity: 0.5, quality_score: 0.9,
+        }), SubmitResult::QueueFull);
+    }
+
+    #[test]
+    fn resource_limit_pauses_learning_until_explicit_resume() {
+        let (mut engine, ingress) = LearningEngine::new_with_ingress();
+        engine.set_enabled(true);
+        let mut overloaded = safe_snapshot();
+        overloaded.cpu_average_percent = CPU_AVERAGE_LIMIT_PERCENT + 0.1;
+        assert_eq!(engine.process_pending(overloaded, 8), ProcessResult::ResourceLimitReached);
+        assert_eq!(engine.state(), LearningState::PausedByBudget);
+        assert_eq!(ingress.submit(&accepted_event(), HapticOutcome {
+            applied_intensity: 0.5, quality_score: 0.9,
+        }), SubmitResult::Paused);
+        assert_eq!(engine.process_pending(safe_snapshot(), 8), ProcessResult::Paused);
+        engine.resume(safe_snapshot()).unwrap();
+        assert_eq!(engine.state(), LearningState::Enabled);
+    }
+
+    #[test]
+    fn invalid_or_stale_resource_samples_fail_closed() {
+        let (mut engine, _) = LearningEngine::new_with_ingress();
+        engine.set_enabled(true);
+        let mut stale = safe_snapshot();
+        stale.sample_age_ms = 1_001;
+        assert_eq!(engine.process_pending(stale, 8), ProcessResult::InvalidResourceSample);
+        assert_eq!(engine.state(), LearningState::PausedByBudget);
+    }
+
+    #[test]
+    fn model_requires_twenty_positive_outcomes_before_proposing() {
+        let (mut engine, ingress) = LearningEngine::new_with_ingress();
+        engine.set_enabled(true);
+        let event = accepted_event();
+        for _ in 0..MIN_SUCCESSFUL_SAMPLES {
+            assert_eq!(ingress.submit(&event, HapticOutcome {
+                applied_intensity: 0.7, quality_score: 0.9,
+            }), SubmitResult::Queued);
+        }
+        assert_eq!(engine.process_pending(safe_snapshot(), MAX_BATCH_SIZE), ProcessResult::Processed(MAX_BATCH_SIZE));
+        assert!(engine.proposal(stable_event_key("impact")).is_none());
+        assert_eq!(engine.process_pending(safe_snapshot(), MAX_BATCH_SIZE), ProcessResult::Processed(MAX_BATCH_SIZE));
+        assert!(engine.proposal(stable_event_key("impact")).is_none());
+        assert_eq!(engine.process_pending(safe_snapshot(), MAX_BATCH_SIZE), ProcessResult::Processed(4));
+        let proposal = engine.proposal(stable_event_key("impact")).unwrap();
+        assert_eq!(proposal.successful_samples, MIN_SUCCESSFUL_SAMPLES);
+        assert!((proposal.suggested_intensity - 0.7).abs() < 0.001);
+    }
+
+    #[test]
+    fn export_import_is_bounded_and_validated() {
+        let (mut engine, ingress) = LearningEngine::new_with_ingress();
+        engine.set_enabled(true);
+        let event = accepted_event();
+        for _ in 0..MIN_SUCCESSFUL_SAMPLES {
+            ingress.submit(&event, HapticOutcome { applied_intensity: 0.6, quality_score: 0.9 });
+        }
+        while engine.process_pending(safe_snapshot(), MAX_BATCH_SIZE) == ProcessResult::Processed(MAX_BATCH_SIZE) {}
+        let bytes = engine.export_store().unwrap();
+        let (mut restored, _) = LearningEngine::new_with_ingress();
+        restored.import_store(&bytes).unwrap();
+        assert!(restored.proposal(stable_event_key("impact")).is_some());
+        assert!(restored.import_store(&vec![0; MAX_STORE_BYTES + 1]).is_err());
+    }
+
+    #[test]
+    fn engine_owned_memory_stays_well_below_the_limit() {
+        let (engine, _) = LearningEngine::new_with_ingress();
+        assert!(engine.estimated_memory_bytes() < MAX_ENGINE_RAM_BYTES);
+    }
+}
