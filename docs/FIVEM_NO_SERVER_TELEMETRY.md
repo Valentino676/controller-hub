@@ -1,8 +1,10 @@
 # FiveM telemetry without a server resource
 
-## Goal
+> **Non-negotiable product requirement:** Every FiveM feature intended for ordinary players must work without server-owner/server-admin cooperation. No server.cfg edits, no server-side resource installation, no permission request to the RP server team, and no dependency on a server operator. A server resource may exist only as an optional high-fidelity enhancement; it must never be the sole path or a prerequisite for core FiveM controller functionality.
 
-A normal Controller Hub user must not need server-owner permissions, a server.cfg change, or a resource installed by a roleplay server. The desktop app must continue to work when the server does not cooperate.
+## Goal and release gate
+
+A normal Controller Hub user must not need server-owner permissions, a server.cfg change, or a resource installed by a roleplay server. The desktop app must continue to work when the server does not cooperate. **This is a release requirement for FiveM support, not merely a nice-to-have or a fallback experiment.** Any feature that cannot meet this constraint must be optional and clearly separated from the server-independent core.
 
 ## Verified platform boundary
 
@@ -53,7 +55,7 @@ Keep the existing versioned adapter contract for games that expose a supported c
 
 ## Acceptance criteria
 
-- Works on a normal FiveM multiplayer server without server-owner/admin changes.
+- **Mandatory:** Core FiveM controller functionality works on ordinary multiplayer servers without server-owner/admin changes, server.cfg edits, or server-side resource installation.
 - No-server mode is labelled as assisted/inferred, never as native/authoritative telemetry.
 - No false claim of RPM, speed, gear, throttle, brake, or self-vehicle identity from mixed audio.
 - Adaptive triggers respond progressively to configured controller input only while the user has explicitly armed driving mode.
