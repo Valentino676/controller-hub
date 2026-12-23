@@ -136,15 +136,20 @@ impl FiveMTelemetryRuntime {
             return Ok(());
         }
 
-        let (process_id, started_at) = {
+        let (process_id, started_at, stale_capture) = {
             let mut slot = self.session.lock()
                 .map_err(|_| "FiveM-Telemetrie-Sperre beschädigt.".to_owned())?;
             let Some(session) = slot.as_mut() else { return Ok(()); };
             session.audio_capture_allowed = true;
-            if session.capture.is_some() { return Ok(()); }
+            if session.capture.is_some() && !session.audio_capture_ended {
+                return Ok(());
+            }
             session.audio_capture_ended = true;
-            (session.process_id, session.started_at)
+            (session.process_id, session.started_at, session.capture.take())
         };
+        // A previous stream may have failed while its consumer handle remained.
+        // Release that stale subscription before attempting a fresh capture.
+        drop(stale_capture);
 
         match ProcessAudioCapture::start(process_id, started_at) {
             Ok(capture) => {
