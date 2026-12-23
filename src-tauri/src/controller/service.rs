@@ -599,12 +599,12 @@ impl ControllerService {
     /// Adapter IDs and raw payloads are intentionally not forwarded to learning.
     pub fn submit_accepted_game_event(
         &self,
-        accepted: AcceptedGameEvent,
+        accepted: &AcceptedGameEvent,
         kind: HapticEventKind,
         intensity: f32,
     ) -> Result<(), String> {
         let context = self.learning_enabled.load(Ordering::Acquire).then(|| HapticLearningContext {
-            event_type: accepted.event.event_type,
+            event_type: accepted.event.event_type.clone(),
             effective_confidence: accepted.effective_confidence,
         });
         self.haptics.submit_correlated(
@@ -1169,7 +1169,7 @@ mod tests {
         service.set_haptic_profile(true, 70)
             .expect("haptics should enable");
         service.submit_accepted_game_event(
-            accepted,
+            &accepted,
             crate::haptics::HapticEventKind::Damage,
             0.8,
         ).expect("accepted event should enter the haptic worker");
