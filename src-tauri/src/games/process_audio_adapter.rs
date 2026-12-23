@@ -1,0 +1,241 @@
+//! Game-independent process-audio feature adapter.
+//!
+//! Only bounded numeric features cross into Event Core. PCM samples remain inside
+//! the capture worker, and these scene observations are never mapped to haptics.
+use crate::controller::game_event_runtime::{GameEventHapticMapper, GameEventRuntime};
+use crate::games::event_core::{
+    AcceptedGameEvent, AdapterDescriptor, AdapterInput, EventContext, EventEntity,
+    GameAdapter, SourceTrust, EntityScope, EVENT_SCHEMA_VERSION,
+};
+use crate::games::process_audio::{CapturedAudioFeatures, ProcessAudioCapture};
+use serde_json::json;
+use std::sync::Arc;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+pub const PROCESS_AUDIO_ADAPTER_ID: &str = "windows.process.audio.features";
+pub const PROCESS_AUDIO_GAME_ID: &str = "local.audio";
+pub const AUDIO_FEATURE_INTERVAL_MS: u64 = 100;
+
+pub struct ProcessAudioFeatureAdapter;
+
+impl GameAdapter for ProcessAudioFeatureAdapter {
+    fn descriptor(&self) -> AdapterDescriptor {
+        AdapterDescriptor {
+            adapter_id: PROCESS_AUDIO_ADAPTER_ID.into(),
+            game_id: PROCESS_AUDIO_GAME_ID.into(),
+            protocol_versions: vec![EVENT_SCHEMA_VERSION],
+        }
+    }
+}
+
+/// Audio texture is scene context only. It cannot authorize controller output.
+pub struct ProcessAudioNoHaptics;
+
+impl GameEventHapticMapper for ProcessAudioNoHaptics {
+    fn map_haptic(
+        &self,
+        _accepted: &AcceptedGameEvent,
+    ) -> Option<crate::controller::game_event_runtime::HapticEventMapping> {
+        None
+    }
+}
+
+pub fn adapter_registration() -> (Arc<dyn GameAdapter>, Arc<dyn GameEventHapticMapper>) {
+    (Arc::new(ProcessAudioFeatureAdapter), Arc::new(ProcessAudioNoHaptics))
+}
+
+/// One generic per-process audio session. The caller (a game/session adapter)
+/// chooses when to start and stop it; this module does not assume any game.
+pub struct ProcessAudioFeatureSession {
+    process_id: u32,
+    session_id: String,
+    source_id: String,
+    session_started_at: Instant,
+    session_started_unix_ms: u64,
+    capture: ProcessAudioCapture,
+    sequence: u64,
+    last_published_observed_at_ms: Option<u64>,
+}
+
+impl ProcessAudioFeatureSession {
+    pub fn start(process_id: u32) -> Result<Self, String> {
+        let session_started_at = Instant::now();
+        let session_started_unix_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis()
+            .min(u64::MAX as u128) as u64;
+        let session_id = format!("audio-{process_id}-{session_started_unix_ms}");
+        let source_id = format!("process-{process_id}");
+        let capture = ProcessAudioCapture::start(process_id, session_started_at)?;
+        Ok(Self {
+            process_id,
+            session_id,
+            source_id,
+            session_started_at,
+            session_started_unix_ms,
+            capture,
+            sequence: 0,
+            last_published_observed_at_ms: None,
+        })
+    }
+
+    /// Drain all queued capture blocks, retain only the newest one and publish
+    /// at most 10 Hz. A full capture queue is intentionally lossy, never blocking.
+    pub fn publish_latest(
+        &mut self,
+        runtime: &GameEventRuntime,
+        received_at_unix_ms: u64,
+    ) -> Result<bool, String> {
+        let mut latest: Option<CapturedAudioFeatures> = None;
+        loop {
+            match self.capture.try_recv() {
+                Ok(Ok(captured)) => latest = Some(captured),
+                Ok(Err(error)) => return Err(error),
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => return Ok(false),
+            }
+        }
+        let Some(captured) = latest else { return Ok(false); };
+        if self.last_published_observed_at_ms.is_some_and(|last|
+            captured.observed_at_ms.saturating_sub(last) < AUDIO_FEATURE_INTERVAL_MS
+        ) {
+            return Ok(false);
+        }
+
+        self.sequence = self.sequence.saturating_add(1);
+        let input = self.to_adapter_input(captured);
+        runtime.ingest(PROCESS_AUDIO_ADAPTER_ID, input, received_at_unix_ms)
+            .map_err(|reason| format!("Audio-Feature-Event wurde abgelehnt: {reason:?}"))?;
+        self.last_published_observed_at_ms = Some(captured.observed_at_ms);
+        Ok(true)
+    }
+
+    pub fn process_id(&self) -> u32 { self.process_id }
+
+    pub fn stop(&mut self) {
+        self.capture.stop();
+    }
+
+    fn to_adapter_input(&self, captured: CapturedAudioFeatures) -> AdapterInput {
+        let features = captured.features;
+        let occurred_at_unix_ms = self.session_started_unix_ms
+            .saturating_add(captured.observed_at_ms);
+        AdapterInput {
+            event_id: Some(format!("audio-{}-{}", self.process_id, self.sequence)),
+            source_id: self.source_id.clone(),
+            sequence: Some(self.sequence),
+            occurred_at_unix_ms: Some(occurred_at_unix_ms),
+            event_type: "audio.scene.features".into(),
+            confidence: 1.0,
+            context: EventContext {
+                session_id: Some(self.session_id.clone()),
+                entity: Some(EventEntity {
+                    id: "audio-scene".into(),
+                    kind: "audio_scene".into(),
+                    scope: EntityScope::Scene,
+                }),
+            },
+            payload: json!({
+                "rms": features.rms,
+                "peak": features.peak,
+                "zeroCrossingRate": features.zero_crossing_rate,
+                "spectralCentroidHz": features.spectral_centroid_hz,
+                "dominantFrequencyHz": features.dominant_frequency_hz,
+                "lowBandEnergy": features.low_band_energy,
+                "midBandEnergy": features.mid_band_energy,
+                "highBandEnergy": features.high_band_energy,
+                "engineLikeConfidence": features.engine_like_confidence
+            }),
+        }
+    }
+}
+
+impl Drop for ProcessAudioFeatureSession {
+    fn drop(&mut self) {
+        self.capture.stop();
+    }
+}
+
+pub fn register_with_runtime(runtime: &GameEventRuntime) -> Result<(), &'static str> {
+    let (adapter, mapper) = adapter_registration();
+    runtime.register_adapter(adapter, SourceTrust::Unverified, mapper)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::games::audio_features::AudioFeatures;
+
+    fn captured(observed_at_ms: u64) -> CapturedAudioFeatures {
+        CapturedAudioFeatures {
+            observed_at_ms,
+            features: AudioFeatures {
+                rms: 0.2,
+                peak: 0.4,
+                zero_crossing_rate: 0.1,
+                spectral_centroid_hz: 600.0,
+                dominant_frequency_hz: 440.0,
+                low_band_energy: 0.6,
+                mid_band_energy: 0.3,
+                high_band_energy: 0.1,
+                engine_like_confidence: 0.7,
+            },
+        }
+    }
+
+    #[test]
+    fn audio_features_are_normalized_as_scene_observations_only() {
+        let session_started_at = Instant::now();
+        let session_started_unix_ms = 50_000;
+        let session = ProcessAudioFeatureSession {
+            process_id: 42,
+            session_id: "audio-42-50000".into(),
+            source_id: "process-42".into(),
+            session_started_at,
+            session_started_unix_ms,
+            capture: ProcessAudioCapture::start(0, session_started_at)
+                .err()
+                .and_then(|_| None)
+                .unwrap_or_else(|| panic!("test capture placeholder must not be used")),
+            sequence: 1,
+            last_published_observed_at_ms: None,
+        };
+        let input = session.to_adapter_input(captured(250));
+        assert_eq!(input.event_type, "audio.scene.features");
+        assert_eq!(input.occurred_at_unix_ms, Some(50_250));
+        assert_eq!(input.context.entity.as_ref().unwrap().scope, EntityScope::Scene);
+        assert_eq!(input.payload["rms"], 0.2);
+        assert!(input.payload.get("rawPcm").is_none());
+    }
+
+    #[test]
+    fn audio_adapter_is_registered_as_unverified_and_never_maps_haptics() {
+        let service = crate::controller::ControllerService::new()
+            .expect("controller service should initialize");
+        let runtime = GameEventRuntime::new(service);
+        register_with_runtime(&runtime).expect("audio adapter should register");
+        let mapper = ProcessAudioNoHaptics;
+        let accepted = AcceptedGameEvent {
+            event: crate::games::event_core::NormalizedGameEvent {
+                schema_version: EVENT_SCHEMA_VERSION,
+                event_id: None,
+                game_id: PROCESS_AUDIO_GAME_ID.into(),
+                adapter_id: PROCESS_AUDIO_ADAPTER_ID.into(),
+                source_id: "process-42".into(),
+                sequence: None,
+                occurred_at_unix_ms: None,
+                event_type: "audio.scene.features".into(),
+                quality: crate::games::event_core::EventQuality {
+                    confidence: 1.0,
+                    trust: SourceTrust::Unverified,
+                },
+                context: EventContext::default(),
+                payload: json!({}),
+            },
+            received_at_unix_ms: 50_000,
+            effective_confidence: SourceTrust::Unverified.baseline_confidence(),
+        };
+        assert!(mapper.map_haptic(&accepted).is_none());
+    }
+}
