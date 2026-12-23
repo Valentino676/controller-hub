@@ -189,8 +189,15 @@ impl FiveMTelemetryRuntime {
     }
 
     pub fn stop(&self) -> Result<(), String> {
-        let mut slot = self.session.lock().map_err(|_| "FiveM-Telemetrie-Sperre beschädigt.".to_owned())?;
-        *slot = None;
+        // Take ownership while holding the state lock, then release the lock
+        // before dropping ActiveSession. Its audio capture subscription may
+        // join the shared WASAPI worker, which must never stall bridge readers.
+        let session_to_drop = {
+            let mut slot = self.session.lock()
+                .map_err(|_| "FiveM-Telemetrie-Sperre beschädigt.".to_owned())?;
+            slot.take()
+        };
+        drop(session_to_drop);
         Ok(())
     }
 
