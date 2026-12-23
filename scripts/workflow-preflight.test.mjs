@@ -88,8 +88,8 @@ function createReleaseFixture() {
     packages: { '': { name: 'controller-hub', version } },
   });
   writeJson(join(directory, 'src-tauri/tauri.conf.json'), { version });
-  writeFileSync(join(directory, 'src-tauri/Cargo.toml'), '[package]\nname = "controller-hub"\nversion = "' + version + '"\nedition = "2021"\n');
-  writeFileSync(join(directory, 'src-tauri/Cargo.lock'), '[[package]]\nname = "controller-hub"\nversion = "' + version + '"\n');
+  writeFileSync(join(directory, 'src-tauri/Cargo.toml'), '[package]\\nname = "controller-hub"\\nversion = "' + version + '"\\nedition = "2021"\\n');
+  writeFileSync(join(directory, 'src-tauri/Cargo.lock'), '[[package]]\\nname = "controller-hub"\\nversion = "' + version + '"\\n');
   return directory;
 }
 
@@ -100,7 +100,7 @@ test('accepts stable tag only when every manifest and lockfile agrees', () => {
     assert.equal(success.status, 0, success.stderr);
 
     const mismatchPath = join(directory, 'src-tauri/Cargo.lock');
-    writeFileSync(mismatchPath, '[[package]]\nname = "controller-hub"\nversion = "0.9.9"\n');
+    writeFileSync(mismatchPath, '[[package]]\\nname = "controller-hub"\\nversion = "0.9.9"\\n');
     const mismatch = spawn(releaseScript, [], directory, { RELEASE_TAG: 'v1.0.0' });
     assert.notEqual(mismatch.status, 0);
     assert.match(mismatch.stderr, /does not match all manifests and lockfiles/);
@@ -136,7 +136,7 @@ test('stable updater build cannot invoke the FiveM-only shutdown command', () =>
   const updaterEnd = app.indexOf('const connected =', updaterStart);
   assert.ok(updaterStart >= 0 && updaterEnd > updaterStart, 'updater handler must exist');
   const updater = app.slice(updaterStart, updaterEnd);
-  assert.match(updater, /if \(FIVEM_ENABLED\)\s*\{\s*await invoke\("stop_fivem_xinput"\);\s*\}/);
+  assert.match(updater, /if \(FIVEM_ENABLED\)\s*\{\s*await invoke\("set_fivem_local_drive_assist", \{ enabled: false \}\)\.catch\(\(\) => undefined\);\s*setLocalDriveAssist\(false\);\s*await invoke\("stop_fivem_xinput"\);\s*\}/);
   const release = readFileSync(resolve('.github/workflows/release.yml'), 'utf8');
   assert.match(release, /VITE_FIVEM_ENABLED:\s*"false"/);
   assert.doesNotMatch(release, /--features fivem-xinput/);
