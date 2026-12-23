@@ -409,9 +409,14 @@ mod windows_source {
                             // silently for Event Core and refresh session context.
                             active_allowlist = current_allowlist;
                             let current_processes = filtered.collect::<Vec<_>>();
-                            tracker = ProcessLifecycleTracker::default();
+                            // Keep the source sequence monotonic across profile
+                            // edits. Suppress synthetic exits caused only by a
+                            // filter change; the coordinator reconciles removals
+                            // from the updated profile list separately.
                             for change in tracker.update(current_processes) {
-                                observer(change);
+                                if let ProcessLifecycleChange::Started(process) = change {
+                                    observer(ProcessLifecycleChange::Started(process));
+                                }
                             }
                             continue;
                         }
