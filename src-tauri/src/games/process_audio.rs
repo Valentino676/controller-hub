@@ -1,4 +1,4 @@
-//! Per-process WASAPI loopback capture. Audio remains in memory only and never
+//! Game-independent per-process WASAPI loopback capture. Audio remains in memory only and never
 //! crosses into the USB/HID input worker.
 use super::audio_features::{AudioFeatureExtractor, AudioFeatures};
 use std::time::Instant;
@@ -81,7 +81,7 @@ mod platform {
         use wasapi::{initialize_mta, AudioClient, Direction, SampleType, StreamMode, WaveFormat};
         initialize_mta().ok().map_err(|e| format!("WASAPI COM-Initialisierung fehlgeschlagen: {e}"))?;
         let mut client = AudioClient::new_application_loopback_client(pid, true)
-            .map_err(|e| format!("FiveM-Prozess-Audio konnte nicht geöffnet werden: {e}"))?;
+            .map_err(|e| format!("Spielprozess-Audio konnte nicht geöffnet werden: {e}"))?;
         let format = WaveFormat::new(32, 32, &SampleType::Float, 48_000, 2, None);
         let mode = StreamMode::PollingShared { autoconvert: true, buffer_duration_hns: 200_000 };
         client.initialize_client(&format, &Direction::Capture, &mode)
@@ -129,7 +129,7 @@ mod platform {
     pub struct Session;
     impl Session {
         pub fn start(_process_id: u32, _session_started_at: Instant) -> Result<Self, String> {
-            Err("Lokale FiveM-Prozess-Audioaufnahme wird nur unter Windows unterstützt.".into())
+            Err("Lokale Prozess-Audioaufnahme wird nur unter Windows unterstützt.".into())
         }
         pub fn try_recv(&self) -> Result<Result<CapturedAudioFeatures, String>, std::sync::mpsc::TryRecvError> {
             Err(std::sync::mpsc::TryRecvError::Disconnected)
