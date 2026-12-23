@@ -5,7 +5,7 @@ on:
   push:
     branches: [dev, main, feature/universal-learning-engine, feature/learning-host-lifecycle, feature/fivem-audio-telemetry-prototype, feature/fivem-enhanced-telemetry-haptics, feature/gta-legacy-vehicle-reference]
   pull_request:
-    branches: [dev, main, feature/universal-learning-engine, feature/fivem-enhanced-telemetry-haptics, feature/gta-legacy-vehicle-reference]
+    branches: [dev, main, feature/universal-learning-engine, feature/learning-host-lifecycle, feature/fivem-enhanced-telemetry-haptics, feature/gta-legacy-vehicle-reference]
 
 permissions:
   contents: read
@@ -59,6 +59,21 @@ jobs:
         run: |
           cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features
           cargo test --locked --manifest-path src-tauri/Cargo.toml --features fivem-xinput
+
+      # Stacked learning PRs also build the generic Windows installer so the
+      # host lifecycle and Tauri command integration are validated as a package.
+      - name: Build generic development Windows NSIS installer (unsigned validation build)
+        if: github.ref_name == 'feature/universal-learning-engine' || github.ref_name == 'feature/learning-host-lifecycle' || github.base_ref == 'feature/universal-learning-engine' || github.base_ref == 'feature/learning-host-lifecycle'
+        run: npm run tauri build -- --config src-tauri/tauri.conf.json --bundles nsis
+
+      - name: Upload generic development Windows installer
+        if: github.ref_name == 'feature/universal-learning-engine' || github.ref_name == 'feature/learning-host-lifecycle' || github.base_ref == 'feature/universal-learning-engine' || github.base_ref == 'feature/learning-host-lifecycle'
+        uses: actions/upload-artifact@v4
+        with:
+          name: controller-hub-dev-validation-windows-x64
+          path: src-tauri/target/release/bundle/nsis/*.exe
+          if-no-files-found: error
+          retention-days: 14
 
       # PR validation has no access to signing secrets. Build the installer with
       # the base config (updater artifacts disabled); the release workflow performs
