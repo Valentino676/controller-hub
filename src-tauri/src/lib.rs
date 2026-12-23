@@ -38,9 +38,9 @@ async fn process_fivem_hud_frame(
         return Err("HUD-Bilddaten sind ungültig oder überschreiten 8 MiB.".into());
     }
     let runtime = runtime.inner().clone();
-    if !runtime.begin_hud_ocr_frame() {
+    let Some(session_id) = runtime.begin_hud_ocr_frame() else {
         return Ok(None);
-    }
+    };
     let worker_runtime = runtime.clone();
     let worker_result = tauri::async_runtime::spawn_blocking(move || -> Result<Option<games::hud_ocr::HudReading>, String> {
         let result = (|| {
@@ -49,17 +49,17 @@ async fn process_fivem_hud_frame(
                 return Ok(None);
             };
             if !worker_runtime.ingest_hud_vehicle_state(
-                reading.confidence, reading.speed_kmh, reading.rpm, reading.gear,
+                session_id, reading.confidence, reading.speed_kmh, reading.rpm, reading.gear,
             ) {
                 return Err("HUD-Ergebnis konnte keiner aktiven FiveM-Sitzung zugeordnet werden.".into());
             }
             Ok(Some(reading))
         })();
-        worker_runtime.finish_hud_ocr_frame();
+        worker_runtime.finish_hud_ocr_frame(session_id);
         result
     }).await;
     if worker_result.is_err() {
-        runtime.finish_hud_ocr_frame();
+        runtime.finish_hud_ocr_frame(session_id);
     }
     worker_result
         .map_err(|error| format!("HUD-OCR-Arbeiter konnte nicht ausgeführt werden: {error}"))?
