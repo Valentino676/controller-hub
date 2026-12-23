@@ -160,10 +160,36 @@ struct WorkerHandle {
     join: Mutex<Option<JoinHandle<()>>>,
 }
 
-enum HapticWorkerCommand {
+pub(super) enum HapticWorkerCommand {
     SetProfile(HapticProfile),
     Event(HapticEvent),
+    OutputCompleted(HapticOutputCompletion),
     Shutdown,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct HapticOutputCompletion {
+    pub request_id: u64,
+    pub delivered: bool,
+    pub deadline_missed: bool,
+    pub dispatch_latency_ms: f32,
+    pub error: Option<String>,
+}
+
+const HAPTIC_OUTPUT_DEADLINE: Duration = Duration::from_millis(500);
+
+fn record_haptic_completion(completion: HapticOutputCompletion) {
+    crate::diagnostics::record(
+        "haptics_output",
+        &format!(
+            "completion id={} delivered={} deadline_missed={} dispatch_latency_ms={:.3} error={}",
+            completion.request_id,
+            completion.delivered,
+            completion.deadline_missed,
+            completion.dispatch_latency_ms,
+            completion.error.as_deref().unwrap_or("none"),
+        ),
+    );
 }
 
 struct HapticWorkerHandle {
@@ -174,13 +200,16 @@ struct HapticWorkerHandle {
 impl HapticWorkerHandle {
     fn new(output_sender: mpsc::Sender<OutputCommand>) -> Result<Self, String> {
         let (sender, receiver) = mpsc::sync_channel::<HapticWorkerCommand>(32);
+        let completion_sender = sender.clone();
         let join = thread::Builder::new()
             .name("controller-hub-haptics".into())
             .spawn(move || {
                 let mut engine = HapticEngine::new(HapticProfile::default());
                 let clock_origin = Instant::now();
+                let mut next_request_id = 1u64;
                 while let Ok(command) = receiver.recv() {
                     match command {
+                        HapticWorkerCommand::OutputCompleted(completion) => record_haptic_completion(completion),
                         HapticWorkerCommand::SetProfile(profile) => {
                             let disable = !profile.enabled;
                             engine.set_profile(profile);
@@ -188,8 +217,13 @@ impl HapticWorkerHandle {
                                 // Explicitly stop an in-flight motor pulse when the
                                 // user disables haptics; clearing the event queue alone
                                 // would leave the last rumble running until its timeout.
+                                let request_id = next_request_id;
+                                next_request_id = next_request_id.wrapping_add(1).max(1);
+                                let queued_at = Instant::now();
                                 send_output_command(&output_sender, OutputCommand::HapticRumble {
-                                    left: 0, right: 0, duration_ms: 1,
+                                    left: 0, right: 0, duration_ms: 1, request_id, queued_at,
+                                    deadline: queued_at + HAPTIC_OUTPUT_DEADLINE,
+                                    completion_sender: completion_sender.clone(),
                                 }, "haptics_disable");
                             }
                         },
@@ -206,12 +240,18 @@ impl HapticWorkerHandle {
                                         let at_ms = clock_origin.elapsed().as_millis().min(u64::MAX as u128) as u64;
                                         let _ = engine.push(next, at_ms);
                                     }
+                                    Ok(HapticWorkerCommand::OutputCompleted(completion)) => record_haptic_completion(completion),
                                     Ok(HapticWorkerCommand::SetProfile(profile)) => {
                                         let disable = !profile.enabled;
                                         engine.set_profile(profile);
                                         if disable {
+                                            let request_id = next_request_id;
+                                            next_request_id = next_request_id.wrapping_add(1).max(1);
+                                            let queued_at = Instant::now();
                                             send_output_command(&output_sender, OutputCommand::HapticRumble {
-                                                left: 0, right: 0, duration_ms: 1,
+                                                left: 0, right: 0, duration_ms: 1, request_id, queued_at,
+                                                deadline: queued_at + HAPTIC_OUTPUT_DEADLINE,
+                                                completion_sender: completion_sender.clone(),
                                             }, "haptics_disable");
                                         }
                                     },
@@ -232,10 +272,17 @@ impl HapticWorkerHandle {
                             if !shutting_down {
                                 if let Some(output) = engine.next_output(now_ms) {
                                     if !is_silent(output) {
+                                        let request_id = next_request_id;
+                                        next_request_id = next_request_id.wrapping_add(1).max(1);
+                                        let queued_at = Instant::now();
                                         send_output_command(&output_sender, OutputCommand::HapticRumble {
                                             left: output.left_motor,
                                             right: output.right_motor,
                                             duration_ms: output.duration_ms.min(500),
+                                            request_id,
+                                            queued_at,
+                                            deadline: queued_at + HAPTIC_OUTPUT_DEADLINE,
+                                            completion_sender: completion_sender.clone(),
                                         }, "haptics_event");
                                     }
                                 }
