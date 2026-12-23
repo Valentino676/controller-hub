@@ -54,6 +54,7 @@ type GameProfile = {
   preferredStrategy: string; deadzoneLeft: number; deadzoneRight: number;
   invertX: boolean; invertY: boolean;
 };
+type HudCaptureConsent = { schemaVersion: number; granted: boolean };
 type FiveMTelemetrySnapshot = {
   running: boolean;
   processId: number | null;
@@ -179,6 +180,9 @@ export default function App() {
   const [telemetryMessage, setTelemetryMessage] = useState("");
   const [localDriveAssist, setLocalDriveAssist] = useState(false);
   const [localDriveAssistBusy, setLocalDriveAssistBusy] = useState(false);
+  const [hudCaptureConsent, setHudCaptureConsent] = useState<HudCaptureConsent | null>(null);
+  const [hudConsentBusy, setHudConsentBusy] = useState(false);
+  const [hudConsentMessage, setHudConsentMessage] = useState("");
   const [referenceEdition, setReferenceEdition] = useState<"legacy" | "enhanced">("legacy");
   const [vehiclesMetaFile, setVehiclesMetaFile] = useState<File | null>(null);
   const [handlingMetaFile, setHandlingMetaFile] = useState<File | null>(null);
@@ -211,6 +215,15 @@ export default function App() {
       })
       .catch((error) => { if (mounted) setHapticMessage("Einstellungen konnten nicht geladen werden: " + String(error)); })
       .finally(() => { if (mounted) setHapticLoading(false); });
+    return () => { mounted = false; };
+  }, []);
+
+  useEffect(() => {
+    if (!FIVEM_ENABLED) return;
+    let mounted = true;
+    void invoke<HudCaptureConsent>("get_fivem_hud_capture_consent")
+      .then((consent) => { if (mounted) setHudCaptureConsent(consent); })
+      .catch((error) => { if (mounted) setHudConsentMessage("HUD-Freigabe konnte nicht geladen werden: " + String(error)); });
     return () => { mounted = false; };
   }, []);
 
@@ -661,6 +674,23 @@ export default function App() {
   };
 
   const connected = devices.length > 0 || Boolean(status?.controllerConnected);
+  const setHudConsent = async (granted: boolean) => {
+    if (hudConsentBusy) return;
+    setHudConsentBusy(true);
+    setHudConsentMessage("");
+    try {
+      const saved = await invoke<HudCaptureConsent>("set_fivem_hud_capture_consent", { granted });
+      setHudCaptureConsent(saved);
+      setHudConsentMessage(granted
+        ? "Freigabe gespeichert. Sie gilt auch für zukünftige FiveM-Sitzungen."
+        : "Freigabe widerrufen. Neue HUD-Aufnahmen dürfen nicht gestartet werden.");
+    } catch (error) {
+      setHudConsentMessage("HUD-Freigabe konnte nicht gespeichert werden: " + String(error));
+    } finally {
+      setHudConsentBusy(false);
+    }
+  };
+
   const toggleLocalDriveAssist = async () => {
     const next = !localDriveAssist;
     setLocalDriveAssistBusy(true);
@@ -1073,6 +1103,18 @@ export default function App() {
                 <span className={"tester-output-tag " + (telemetry?.running ? "channel-state" : "")}>{telemetry?.running ? "CAPTURE LIVE" : "WARTET"}</span>
               </div>
               <p className="tester-footnote">Lokale Prozess-Audioanalyse ohne Server-Script. Die Werte sind technische Schätzungen und noch keine echten RPM-, Gang- oder Geschwindigkeitsdaten.</p>
+              <div className="profile-editor fivem-reference-tools">
+                <div className="tester-card-heading">
+                  <div><div className="console-eyebrow">LOKALE HUD-ERKENNUNG</div><h3>Einmalige Freigabe</h3></div>
+                  <span className={"tester-output-tag " + (hudCaptureConsent?.granted ? "channel-state" : "")}>{hudCaptureConsent?.granted ? "FREIGEGEBEN" : "NICHT FREIGEGEBEN"}</span>
+                </div>
+                <p className="tester-footnote">Erlaubt Controller Hub, später ausschließlich das FiveM-Fenster für die HUD-Auswertung aufzunehmen. Die Entscheidung wird lokal gespeichert und muss beim nächsten FiveM-Start nicht erneut bestätigt werden. Die Windows-Aufnahmeanzeige bleibt sichtbar; es wird kein Bild auf Festplatte gespeichert. Die eigentliche Fensteraufnahme ist noch nicht integriert.</p>
+                <button className="test-action" disabled={hudConsentBusy || hudCaptureConsent === null || hudCaptureConsent.granted} onClick={() => void setHudConsent(true)}>
+                  {hudConsentBusy ? "Wird gespeichert …" : "HUD-Aufnahme einmalig erlauben"}
+                </button>
+                {hudCaptureConsent?.granted && <button className="test-action" disabled={hudConsentBusy} onClick={() => void setHudConsent(false)}>Freigabe widerrufen</button>}
+                {hudConsentMessage && <p className="output-feedback">{hudConsentMessage}</p>}
+              </div>
               <div className="profile-editor fivem-reference-tools">
                 <div className="tester-card-heading">
                   <div><div className="console-eyebrow">SERVERFREIER MODUS</div><h3>Lokale Fahrassistenz</h3></div>
