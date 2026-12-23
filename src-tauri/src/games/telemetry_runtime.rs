@@ -14,9 +14,13 @@ use super::{
 };
 use serde::Serialize;
 use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
+static NEXT_FIVEM_SESSION_ID: AtomicU64 = AtomicU64::new(1);
+
 struct ActiveSession {
+    session_id: u64,
     process_id: u32,
     started_at: Instant,
     capture: ProcessAudioCapture,
@@ -114,6 +118,7 @@ impl FiveMTelemetryRuntime {
         let started_at = Instant::now();
         let capture = ProcessAudioCapture::start(process_id, started_at)?;
         *slot = Some(ActiveSession {
+            session_id: NEXT_FIVEM_SESSION_ID.fetch_add(1, Ordering::Relaxed),
             process_id,
             started_at,
             capture,
@@ -416,24 +421,24 @@ impl FiveMTelemetryRuntime {
 
     /// Reserve a bounded OCR frame slot before doing image work.
     /// This limits the pipeline to 5 FPS and refuses frames without an active FiveM session.
-    pub fn begin_hud_ocr_frame(&self) -> bool {
-        let Ok(mut slot) = self.session.lock() else { return false; };
-        let Some(session) = slot.as_mut() else { return false; };
+    pub fn begin_hud_ocr_frame(&self) -> Option<u64> {
+        let Ok(mut slot) = self.session.lock() else { return None; };
+        let Some(session) = slot.as_mut() else { return None; };
         let timestamp = now_ms(session.started_at);
         if session.hud_ocr_in_flight
             || session.last_hud_ocr_at_ms.is_some_and(|last| timestamp.saturating_sub(last) < 200)
         {
-            return false;
+            return None;
         }
         session.last_hud_ocr_at_ms = Some(timestamp);
         session.hud_ocr_in_flight = true;
-        true
+        Some(session.session_id)
     }
 
-    /// Release the single OCR worker slot after success or failure.
-    pub fn finish_hud_ocr_frame(&self) {
+    /// Release the single OCR worker slot only for the session that reserved it.
+    pub fn finish_hud_ocr_frame(&self, session_id: u64) {
         if let Ok(mut slot) = self.session.lock() {
-            if let Some(session) = slot.as_mut() {
+            if let Some(session) = slot.as_mut().filter(|session| session.session_id == session_id) {
                 session.hud_ocr_in_flight = false;
             }
         }
@@ -443,10 +448,10 @@ impl FiveMTelemetryRuntime {
     /// OCR never supplies pedals, model identity, or haptic authorization.
     /// The single latest sample is bounded and expires after 750 ms in fusion.
     pub fn ingest_hud_vehicle_state(
-        &self, confidence: f32, speed_kmh: Option<f32>, rpm: Option<f32>, gear: Option<i8>,
+        &self, session_id: u64, confidence: f32, speed_kmh: Option<f32>, rpm: Option<f32>, gear: Option<i8>,
     ) -> bool {
         let Ok(mut slot) = self.session.lock() else { return false; };
-        let Some(session) = slot.as_mut() else { return false; };
+        let Some(session) = slot.as_mut().filter(|session| session.session_id == session_id) else { return false; };
         let observed_at_ms = now_ms(session.started_at);
         let Some(sample) = make_hud_sample(observed_at_ms, confidence, speed_kmh, rpm, gear) else {
             return false;
@@ -518,7 +523,7 @@ mod tests {
     #[test]
     fn hud_ocr_frame_rate_limit_requires_active_session() {
         let runtime = FiveMTelemetryRuntime::default();
-        assert!(!runtime.begin_hud_ocr_frame());
+        assert_eq!(runtime.begin_hud_ocr_frame(), None);
     }
 
     #[test]
