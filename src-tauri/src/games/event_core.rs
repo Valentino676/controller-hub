@@ -241,14 +241,14 @@ impl AdapterRegistry {
 }
 
 #[derive(Default)]
-pub struct EventProcessor {
+struct EventProcessor {
     seen_ids: HashSet<String>,
     recent_ids: VecDeque<(String, u64)>,
     last_sequences: HashMap<String, (u64, u64)>,
 }
 
 impl EventProcessor {
-    pub fn ingest(
+    fn ingest(
         &mut self,
         event: NormalizedGameEvent,
         received_at_unix_ms: u64,
@@ -342,7 +342,7 @@ impl EventProcessor {
         Ok(AcceptedGameEvent { event, received_at_unix_ms, effective_confidence })
     }
 
-    pub fn expire_inactive_sources(&mut self, now_ms: u64, timeout_ms: u64) -> Vec<String> {
+    fn expire_inactive_sources(&mut self, now_ms: u64, timeout_ms: u64) -> Vec<String> {
         let expired: Vec<String> = self.last_sequences.iter()
             .filter_map(|(source, (_, last_seen))| {
                 (now_ms.saturating_sub(*last_seen) > timeout_ms).then(|| source.clone())
