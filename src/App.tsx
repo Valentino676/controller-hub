@@ -54,6 +54,29 @@ type GameProfile = {
   preferredStrategy: string; deadzoneLeft: number; deadzoneRight: number;
   invertX: boolean; invertY: boolean;
 };
+type FiveMTelemetrySnapshot = {
+  running: boolean;
+  processId: number | null;
+  estimate: {
+    state: string; confidence: number; engineActivity: number;
+    loadTrend: number; sampleAgeMs: number; valid: boolean;
+  };
+  vehicleMatch: { label: string; confidence: number } | null;
+  attribution: { role: string; confidence: number; reason: string; mayDriveSelfHaptics: boolean; mayUpdateSelfProfile: boolean };
+  fusedTelemetry: {
+    status: string; confidence: number; sampleAgeMs: number;
+    scope: string; speedKmh: number | null; rpm: number | null;
+    throttle: number | null; brake: number | null; gear: number | null;
+    engineActivity: number | null; mayDriveSelfHaptics: boolean;
+  };
+  scene: { tracks: Array<{ trackId: number; sourceKey: string; role: string; confidence: number; sampleCount: number; modelKey: string | null }>; droppedObservations: number };
+  vehicleModel: string | null;
+  vehicleModelHash: number | null;
+  vehicleReferenceFound: boolean;
+  adaptiveTriggers: { throttleResistance: number; brakeResistance: number; speedRatio: number; engineRevRatio: number } | null;
+  selfLearningAuthorized: boolean;
+  lastError: string | null;
+};
 
 function buildLatencyChartPoints(intervals: number[] | undefined): string {
   if (!intervals || intervals.length < 2) return "";
@@ -152,6 +175,14 @@ export default function App() {
   const fivemRunningRef = useRef(fivemRunning);
   fivemRunningRef.current = fivemRunning;
   const [fivemMessage, setFivemMessage] = useState("");
+  const [telemetry, setTelemetry] = useState<FiveMTelemetrySnapshot | null>(null);
+  const [telemetryMessage, setTelemetryMessage] = useState("");
+  const [referenceEdition, setReferenceEdition] = useState<"legacy" | "enhanced">("legacy");
+  const [vehiclesMetaFile, setVehiclesMetaFile] = useState<File | null>(null);
+  const [handlingMetaFile, setHandlingMetaFile] = useState<File | null>(null);
+  const [referenceBusy, setReferenceBusy] = useState(false);
+  const [vehicleLabel, setVehicleLabel] = useState("");
+  const [learningBusy, setLearningBusy] = useState(false);
   const [profileError, setProfileError] = useState("");
   const [availableUpdate, setAvailableUpdate] = useState<Awaited<ReturnType<typeof check>>>(null);
   const [updateState, setUpdateState] = useState<"idle" | "disabled" | "checking" | "current" | "available" | "installing" | "restarting" | "error">("idle");
@@ -180,6 +211,79 @@ export default function App() {
       .finally(() => { if (mounted) setHapticLoading(false); });
     return () => { mounted = false; };
   }, []);
+
+  useEffect(() => {
+    if (!FIVEM_ENABLED) return;
+    let mounted = true;
+    let busy = false;
+    const refreshTelemetry = async () => {
+      if (busy) return;
+      busy = true;
+      try {
+        const snapshot = await invoke<FiveMTelemetrySnapshot>("get_fivem_telemetry_snapshot");
+        if (mounted) {
+          setTelemetry(snapshot);
+          if (snapshot.lastError) setTelemetryMessage(snapshot.lastError);
+        }
+      } catch (error) {
+        if (mounted) setTelemetryMessage("Telemetrie-Status nicht verfügbar: " + String(error));
+      } finally { busy = false; }
+    };
+    void refreshTelemetry();
+    const timer = window.setInterval(() => { void refreshTelemetry(); }, 500);
+    return () => { mounted = false; window.clearInterval(timer); };
+  }, []);
+
+
+  const importVehicleReference = async () => {
+    if (!vehiclesMetaFile || !handlingMetaFile || referenceBusy) return;
+    setReferenceBusy(true);
+    setTelemetryMessage("");
+    try {
+      // Reject oversized files before reading them into memory. This keeps
+      // the import flow bounded even when the user selects an unexpected archive.
+      if (vehiclesMetaFile.size > 32 * 1024 * 1024 || handlingMetaFile.size > 32 * 1024 * 1024) {
+        throw new Error("Jede META-Datei darf maximal 32 MiB groß sein.");
+      }
+      const [vehiclesXml, handlingXml] = await Promise.all([
+        vehiclesMetaFile.text(),
+        handlingMetaFile.text(),
+      ]);
+      const report = await invoke<{ vehicles: number; withHandling: number; withoutHandling: number; edition: string }>(
+        "import_gta_vehicle_reference",
+        { edition: referenceEdition, vehiclesFileName: vehiclesMetaFile.name, handlingFileName: handlingMetaFile.name, vehiclesXml, handlingXml },
+      );
+      setTelemetryMessage(
+        `${report.edition === "legacy" ? "GTA V Legacy" : "GTA V Enhanced"} importiert: ${report.vehicles} Fahrzeuge, ${report.withHandling} mit Handling-Daten.`,
+      );
+      setVehiclesMetaFile(null);
+      setHandlingMetaFile(null);
+      const snapshot = await invoke<FiveMTelemetrySnapshot>("get_fivem_telemetry_snapshot");
+      setTelemetry(snapshot);
+    } catch (error) {
+      setTelemetryMessage("Fahrzeugdatenbank konnte nicht importiert werden: " + String(error));
+    } finally {
+      setReferenceBusy(false);
+    }
+  };
+
+  const labelCurrentVehicle = async () => {
+    const label = vehicleLabel.trim();
+    if (!label || learningBusy || !telemetry?.selfLearningAuthorized) return;
+    setLearningBusy(true);
+    setTelemetryMessage("");
+    try {
+      const count = await invoke<number>("label_fivem_vehicle", { label });
+      setTelemetryMessage(`Fahrzeugprofil „${label}“ gespeichert. Insgesamt ${count} getrennte Profile.`);
+      setVehicleLabel("");
+      const snapshot = await invoke<FiveMTelemetrySnapshot>("get_fivem_telemetry_snapshot");
+      setTelemetry(snapshot);
+    } catch (error) {
+      setTelemetryMessage("Fahrzeuglernen abgelehnt: " + String(error));
+    } finally {
+      setLearningBusy(false);
+    }
+  };
 
   const persistHapticSettings = async (enabled: boolean, intensity: number) => {
     setHapticMessage("");
@@ -331,6 +435,12 @@ export default function App() {
               const result = await invoke<string>("start_fivem_xinput");
               autoManagedSessionRef.current = true;
               if (mounted) { setFivemRunning(true); setFivemMessage("Automatisch gestartet: " + result); }
+              try {
+                const snapshot = await invoke<FiveMTelemetrySnapshot>("start_fivem_telemetry");
+                if (mounted) { setTelemetry(snapshot); setTelemetryMessage(""); }
+              } catch (telemetryError) {
+                if (mounted) setTelemetryMessage("FiveM erkannt, aber Audio-Telemetrie konnte nicht gestartet werden: " + String(telemetryError));
+              }
             } catch (error) {
               if (mounted) { setFivemRunning(false); setFivemMessage("Automatischer Start fehlgeschlagen: " + String(error)); }
             } finally { autoStartBusyRef.current = false; }
@@ -340,8 +450,21 @@ export default function App() {
               autoStartBusyRef.current = true;
               try {
                 await invoke("stop_fivem_xinput");
+                let telemetryStopWarning = "";
+                try {
+                  await invoke("stop_fivem_telemetry");
+                } catch (telemetryStopError) {
+                  telemetryStopWarning = String(telemetryStopError);
+                }
                 autoManagedSessionRef.current = false;
-                if (mounted) { setFivemRunning(false); setFivemMessage("FiveM wurde beendet. Der automatisch gestartete XInput-Modus wurde gestoppt."); }
+                if (mounted) {
+                  setFivemRunning(false);
+                  setTelemetry(null);
+                  setFivemMessage("FiveM wurde beendet. XInput und lokale Telemetrie wurden gestoppt.");
+                  if (telemetryStopWarning) {
+                    setTelemetryMessage("Warnung beim Trigger-Reset: " + telemetryStopWarning);
+                  }
+                }
               } catch (error) {
                 if (mounted) setFivemMessage("Automatisches Stoppen fehlgeschlagen: " + String(error));
               } finally { autoStartBusyRef.current = false; }
@@ -403,6 +526,13 @@ export default function App() {
       const result = await invoke<string>("start_fivem_xinput");
       setFivemRunning(true);
       setFivemMessage(result);
+      try {
+        const snapshot = await invoke<FiveMTelemetrySnapshot>("start_fivem_telemetry");
+        setTelemetry(snapshot);
+        setTelemetryMessage("");
+      } catch (telemetryError) {
+        setTelemetryMessage("XInput läuft. Die zusätzliche Audio-Telemetrie konnte nicht gestartet werden: " + String(telemetryError));
+      }
     } catch (e) {
       setFivemRunning(false);
       setFivemMessage(String(e));
@@ -411,7 +541,11 @@ export default function App() {
 
   const stopFiveM = async () => {
     try {
-      if (FIVEM_ENABLED) await invoke("stop_fivem_xinput");
+      if (FIVEM_ENABLED) {
+        await invoke("stop_fivem_xinput");
+        await invoke("stop_fivem_telemetry").catch(() => undefined);
+      }
+      setTelemetry(null);
       autoStartedSessionRef.current = false;
       autoManagedSessionRef.current = false;
       setFivemRunning(false);
@@ -908,6 +1042,66 @@ export default function App() {
                 <button className="test-action" onClick={() => void removeFiveMDriver()}>Treiber entfernen …</button>
               </div>
               {fivemMessage && <p className="output-feedback">{fivemMessage}</p>}
+            </section>}
+            {FIVEM_ENABLED && <section className="tester-card tester-output-card profile-fivem-card">
+              <div className="tester-card-heading">
+                <div><div className="console-eyebrow">FIVEM / LOKALE TELEMETRIE</div><h2>Fahrzeug- und Motoranalyse</h2></div>
+                <span className={"tester-output-tag " + (telemetry?.running ? "channel-state" : "")}>{telemetry?.running ? "CAPTURE LIVE" : "WARTET"}</span>
+              </div>
+              <p className="tester-footnote">Lokale Prozess-Audioanalyse ohne Server-Script. Die Werte sind technische Schätzungen und noch keine echten RPM-, Gang- oder Geschwindigkeitsdaten.</p>
+              <div className="latency-metric-grid">
+                <article className="latency-metric-card"><span>FAHRZEUG-ZUORDNUNG</span><strong>{telemetry?.attribution?.role ? telemetry.attribution.role.replace(/_/g, " ") : "—"}</strong><em>{telemetry?.attribution?.mayDriveSelfHaptics ? "Eigene Fahrzeugdaten freigegeben" : "Keine Freigabe für eigene Fahrzeug-Haptik"}</em></article>
+                <article className="latency-metric-card"><span>TELEMETRIE-FUSION</span><strong>{telemetry?.fusedTelemetry?.status ? telemetry.fusedTelemetry.status.replace(/_/g, " ") : "—"}</strong><em>{telemetry?.fusedTelemetry?.mayDriveSelfHaptics ? "Für eigene Fahrzeug-Haptik freigegeben" : "Nur Fallback / keine eigene Haptik"}</em></article>
+                <article className="latency-metric-card"><span>ERKANNTER ZUSTAND</span><strong>{telemetry?.estimate.state ? telemetry.estimate.state.replace(/_/g, " ") : "—"}</strong><em>{telemetry?.estimate.valid ? "Schätzung gültig" : "Keine sichere Motorerkennung"}</em></article>
+                <article className="latency-metric-card"><span>ANALYSE-KONFIDENZ</span><strong>{telemetry ? Math.round(telemetry.estimate.confidence * 100) + " %" : "—"}</strong><em>Konfidenz der aktuellen Audio-Inferenz</em></article>
+                <article className="latency-metric-card"><span>MOTORAKTIVITÄT</span><strong>{telemetry ? Math.round(telemetry.estimate.engineActivity * 100) + " %" : "—"}</strong><em>Signalstärke, keine Drehzahl</em></article>
+                <article className="latency-metric-card"><span>DATENALTER</span><strong>{telemetry && telemetry.estimate.sampleAgeMs < Number.MAX_SAFE_INTEGER ? telemetry.estimate.sampleAgeMs + " ms" : "—"}</strong><em>{telemetry?.processId ? "FiveM PID " + telemetry.processId : "Kein aktiver Capture-Prozess"}</em></article>
+                <article className="latency-metric-card"><span>GTA-LEGACY-REFERENZ</span><strong>{telemetry?.vehicleModel || "—"}</strong><em>{telemetry?.vehicleReferenceFound ? "In Legacy-Datenbank gefunden" : "Keine bestätigte Referenzzuordnung"}</em></article>
+                <article className="latency-metric-card"><span>SELF-LEARNING</span><strong>{telemetry?.selfLearningAuthorized ? "FREIGEGEBEN" : "GESPERRT"}</strong><em>{telemetry?.scene?.tracks?.length ?? 0} getrennte Szenenquelle(n) · {telemetry?.scene?.droppedObservations ?? 0} verworfen</em></article>
+                <article className="latency-metric-card"><span>DUALSENSE R2 / L2</span><strong>{telemetry?.adaptiveTriggers ? Math.round(telemetry.adaptiveTriggers.throttleResistance * 100) + " % / " + Math.round(telemetry.adaptiveTriggers.brakeResistance * 100) + " %" : "GESPERRT"}</strong><em>{telemetry?.adaptiveTriggers ? "Adaptive Triggerwerte · Gas / Bremse" : "Warten auf frische Self-Telemetrie"}</em></article>
+              </div>
+              {telemetry?.attribution && <p className="tester-footnote">Zuordnungsgrund: {telemetry.attribution.reason.replace(/_/g, " ")} · {Math.round(telemetry.attribution.confidence * 100)} %. Audio allein wird niemals deinem eigenen Fahrzeug zugeordnet.</p>}
+              {telemetry?.vehicleMatch?.label && <p className="output-feedback">Gelernter Fahrzeugtyp: {telemetry.vehicleMatch.label} · {Math.round(telemetry.vehicleMatch.confidence * 100)} %</p>}
+
+              <div className="profile-editor fivem-reference-tools">
+                <div className="tester-card-heading">
+                  <div><div className="console-eyebrow">OFFLINE-REFERENZDATENBANK</div><h3>GTA-Fahrzeugdaten importieren</h3></div>
+                  <span className="tester-output-tag">LOKAL</span>
+                </div>
+                <p className="tester-footnote">Importiert die originalen vehicles.meta und handling.meta aus deiner lokalen GTA-Installation. Legacy und Enhanced bleiben getrennt; Referenzwerte werden niemals als Live-Telemetrie behandelt.</p>
+                <label className="profile-field">GTA-Version
+                  <select value={referenceEdition} onChange={(event) => setReferenceEdition(event.target.value as "legacy" | "enhanced")}>
+                    <option value="legacy">GTA V Legacy (FiveM Legacy – primär)</option>
+                    <option value="enhanced">GTA V Enhanced (separate Referenz)</option>
+                  </select>
+                </label>
+                <label className="profile-field">vehicles.meta
+                  <input type="file" accept=".meta,.xml,text/xml,application/xml" onChange={(event) => setVehiclesMetaFile(event.target.files?.[0] ?? null)} />
+                  <span className="tester-footnote">{vehiclesMetaFile?.name ?? "Keine Datei ausgewählt"}</span>
+                </label>
+                <label className="profile-field">handling.meta
+                  <input type="file" accept=".meta,.xml,text/xml,application/xml" onChange={(event) => setHandlingMetaFile(event.target.files?.[0] ?? null)} />
+                  <span className="tester-footnote">{handlingMetaFile?.name ?? "Keine Datei ausgewählt"}</span>
+                </label>
+                <button className="test-action" disabled={!vehiclesMetaFile || !handlingMetaFile || referenceBusy} onClick={() => void importVehicleReference()}>
+                  {referenceBusy ? "Daten werden geprüft und importiert …" : "Fahrzeugreferenz importieren"}
+                </button>
+              </div>
+              <div className="profile-editor fivem-reference-tools">
+                <div className="tester-card-heading">
+                  <div><div className="console-eyebrow">KONTROLLIERTES LERNEN</div><h3>Eigenes Fahrzeug kalibrieren</h3></div>
+                  <span className={"tester-output-tag " + (telemetry?.selfLearningAuthorized ? "channel-state" : "")}>{telemetry?.selfLearningAuthorized ? "FREIGEGEBEN" : "GESPERRT"}</span>
+                </div>
+                <p className="tester-footnote">Ein Profil wird nur gespeichert, wenn der lokale FiveM-Adapter aktuell den Fahrersitz bestätigt und die Fusion Gas und Bremse freigibt. Audio allein reicht nicht.</p>
+                <label className="profile-field">Profilname
+                  <input value={vehicleLabel} maxLength={64} placeholder="z. B. Sportwagen" onChange={(event) => setVehicleLabel(event.target.value)} />
+                </label>
+                <button className="test-action" disabled={!vehicleLabel.trim() || !telemetry?.selfLearningAuthorized || learningBusy} onClick={() => void labelCurrentVehicle()}>
+                  {learningBusy ? "Profil wird gelernt …" : "Eigenes Fahrzeugprofil speichern"}
+                </button>
+              </div>
+
+              {(telemetryMessage || telemetry?.lastError) && <p className="output-feedback">{telemetryMessage || telemetry?.lastError}</p>}
             </section>}
             {editingProfile && (
               <section className="profile-editor">

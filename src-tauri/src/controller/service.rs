@@ -3,7 +3,7 @@ use super::model::{
     DetectedController, InputCapabilities,
 };
 use std::sync::{mpsc, Arc, Condvar, Mutex};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use std::collections::VecDeque;
@@ -20,6 +20,7 @@ pub struct ControllerService {
     // Drop producers first, then input discovery, then the independent output worker.
     haptics: Arc<HapticWorkerHandle>,
     haptics_enabled: Arc<AtomicBool>,
+    haptics_intensity: Arc<AtomicU8>,
     worker: Arc<WorkerHandle>,
     output: Arc<OutputWorkerHandle>,
     latest_report: Arc<(Mutex<Option<([u8; 64], std::time::Instant)>>, Condvar)>,
@@ -316,6 +317,7 @@ impl ControllerService {
 
         let haptics = Arc::new(HapticWorkerHandle::new(output_sender)?);
         let haptics_enabled = Arc::new(AtomicBool::new(false));
+        let haptics_intensity = Arc::new(AtomicU8::new(70));
 
         Ok(Self {
             latest_report,
@@ -323,6 +325,7 @@ impl ControllerService {
             latency_metrics,
             haptics,
             haptics_enabled,
+            haptics_intensity,
             worker: Arc::new(WorkerHandle {
                 sender,
                 join: Mutex::new(Some(join)),
@@ -422,6 +425,7 @@ impl ControllerService {
             ..HapticProfile::default()
         })?;
         self.haptics_enabled.store(enabled, Ordering::Release);
+        self.haptics_intensity.store(intensity_percent, Ordering::Release);
         if !enabled {
             self.output.sender.send(OutputCommand::VehicleTriggers { throttle: 0, brake: 0 })
                 .map_err(|error| format!("Trigger-Reset beim Deaktivieren fehlgeschlagen: {error}"))?;
@@ -444,8 +448,9 @@ impl ControllerService {
                 .map_err(|error| format!("Trigger-Reset fehlgeschlagen: {error}"))?;
             return Ok(());
         }
-        let throttle = (throttle.clamp(0.0, 1.0) * 255.0).round() as u8;
-        let brake = (brake.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let intensity = f32::from(self.haptics_intensity.load(Ordering::Acquire)) / 100.0;
+        let throttle = (throttle.clamp(0.0, 1.0) * intensity * 255.0).round() as u8;
+        let brake = (brake.clamp(0.0, 1.0) * intensity * 255.0).round() as u8;
         self.output.sender.send(OutputCommand::VehicleTriggers { throttle, brake })
             .map_err(|error| format!("Fahrzeug-Trigger konnten nicht übergeben werden: {error}"))
     }

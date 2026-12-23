@@ -167,3 +167,61 @@ mod tests {
         assert!(find_profile_for_processes(&profiles, &["notepad.exe".into()]).is_none());
     }
 }
+
+
+/// Returns the PID of the actual FiveM GTA process (not the launcher).
+#[cfg(target_os = "windows")]
+pub fn find_fivem_process_id() -> Result<Option<u32>, String> {
+    use std::{os::windows::process::CommandExt, process::Stdio, time::{Duration, Instant}};
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut child = std::process::Command::new("tasklist")
+        .args(["/FO", "CSV", "/NH"]).creation_flags(CREATE_NO_WINDOW)
+        .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
+        .map_err(|e| format!("FiveM-Prozessliste konnte nicht gestartet werden: {e}"))?;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            Ok(None) => { let _ = child.kill(); let _ = child.wait(); return Err("Zeitüberschreitung bei der FiveM-Prozesserkennung.".into()); }
+            Err(e) => { let _ = child.kill(); let _ = child.wait(); return Err(format!("FiveM-Prozessstatus konnte nicht geprüft werden: {e}")); }
+        }
+    }
+    let output = child.wait_with_output().map_err(|e| format!("FiveM-Prozessliste konnte nicht gelesen werden: {e}"))?;
+    if !output.status.success() {
+        return Err(format!("Windows-Prozessliste meldet einen Fehler: {}", String::from_utf8_lossy(&output.stderr).trim()));
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    Ok(stdout.lines().filter_map(parse_tasklist_csv_row)
+        .find(|(name, _)| {
+            let name = name.to_ascii_lowercase();
+            name.starts_with("fivem_b") && name.ends_with("_gtaprocess.exe")
+        }).map(|(_, pid)| pid))
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn find_fivem_process_id() -> Result<Option<u32>, String> { Ok(None) }
+
+fn parse_tasklist_csv_row(line: &str) -> Option<(String, u32)> {
+    let mut fields = line.split("\",\"");
+    let name = fields.next()?.trim_start_matches('"').trim().to_owned();
+    let pid = fields.next()?.trim().trim_matches('"').parse::<u32>().ok()?;
+    (!name.is_empty() && pid > 0).then_some((name, pid))
+}
+
+#[cfg(test)]
+mod process_id_tests {
+    use super::parse_tasklist_csv_row;
+    #[test]
+    fn parses_fivem_process_and_pid() {
+        assert_eq!(
+            parse_tasklist_csv_row("\"FiveM_b3095_GTAProcess.exe\",\"1234\",\"Console\",\"1\",\"1,234 K\""),
+            Some(("FiveM_b3095_GTAProcess.exe".into(), 1234))
+        );
+    }
+    #[test]
+    fn rejects_invalid_or_zero_pid() {
+        assert_eq!(parse_tasklist_csv_row("\"FiveM.exe\",\"abc\""), None);
+        assert_eq!(parse_tasklist_csv_row("\"FiveM.exe\",\"0\""), None);
+    }
+}
