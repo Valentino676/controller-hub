@@ -27,25 +27,15 @@ mod platform {
             let stop = Arc::new(AtomicBool::new(false));
             let worker_stop = Arc::clone(&stop);
             let (sender, receiver) = mpsc::sync_channel(4);
-            // Keep a sender clone so even a thread-creation failure is reported
-            // through the normal optional-audio error path, not as a fatal
-            // FiveM telemetry startup failure.
-            let error_sender = sender.clone();
             let worker = thread::Builder::new().name("controller-hub-game-audio".into())
                 .spawn(move || {
                     // Keep analysis below normal priority so controller input and the
                     // game retain scheduling precedence. Failure is non-fatal.
                     set_current_thread_below_normal_priority();
                     capture_worker(process_id, session_started_at, worker_stop, sender)
-                });
-            let worker = match worker {
-                Ok(worker) => Some(worker),
-                Err(error) => {
-                    let _ = error_sender.try_send(Err(format!("Audio-Worker konnte nicht gestartet werden: {error}")));
-                    None
-                }
-            };
-            Ok(Self { stop, worker, receiver })
+                })
+                .map_err(|error| format!("Audio-Worker konnte nicht gestartet werden: {error}"))?;
+            Ok(Self { stop, worker: Some(worker), receiver })
         }
         pub fn try_recv(&self) -> Result<Result<CapturedAudioFeatures, String>, mpsc::TryRecvError> { self.receiver.try_recv() }
         pub fn stop(&mut self) {
