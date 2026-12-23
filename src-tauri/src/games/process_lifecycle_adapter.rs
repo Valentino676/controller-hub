@@ -401,14 +401,14 @@ mod windows_source {
                         };
                         let current_allowlist = worker_tracked.read()
                             .unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
-                        let filtered = snapshot.into_iter()
-                            .filter(|process| current_allowlist.contains(&process.executable.to_ascii_lowercase()));
+                        let current_processes = snapshot.into_iter()
+                            .filter(|process| current_allowlist.contains(&process.executable.to_ascii_lowercase()))
+                            .collect::<Vec<_>>();
                         if current_allowlist != active_allowlist {
                             // A profile edit changes what we track; it does not
                             // mean the old processes actually exited. Rebaseline
                             // silently for Event Core and refresh session context.
                             active_allowlist = current_allowlist;
-                            let current_processes = filtered.collect::<Vec<_>>();
                             // Keep the source sequence monotonic across profile
                             // edits. Refresh session context for both additions
                             // and removals, but do not publish synthetic process
@@ -418,7 +418,7 @@ mod windows_source {
                             }
                             continue;
                         }
-                        let changes = tracker.update(filtered);
+                        let changes = tracker.update(current_processes);
                         let now = unix_time_ms();
                         for change in &changes {
                             observer(change.clone());
