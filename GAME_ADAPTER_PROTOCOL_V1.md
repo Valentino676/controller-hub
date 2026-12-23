@@ -52,8 +52,12 @@ identity.
 
 The optional context carries a stable session ID and an entity reference with
 an adapter-independent ID, kind and scope (`self_entity`, `other_entity`,
-`scene` or `unknown`). Adapters should leave identity unknown rather than
-claiming self-attribution when their source cannot establish it reliably.
+`scene` or `unknown`). An adapter must supply a session ID whenever its
+sequence numbers or event IDs can restart for a new game/process session;
+without a session ID, the source continues in the same sequence and
+deduplication scope until its inactive state expires. Adapters should leave
+identity unknown rather than claiming self-attribution when their source
+cannot establish it reliably.
 
 ## Validation and resource bounds
 
@@ -77,7 +81,10 @@ claiming self-attribution when their source cannot establish it reliably.
 
 - Every adapter registers a unique adapter ID, game ID and supported protocol
   version. The desktop registration call supplies its trust class separately.
-- Each adapter maps native telemetry into the common event model and validates
+- The adapter interface exposes metadata only; the shared registry performs
+  normalization so adapters cannot override schema, game/adapter identity,
+  source metadata or trust assignment.
+- Each adapter maps native telemetry into the common input model and validates
   game-specific payload semantics before submission.
 - Each transport must define authentication, resource limits, timeouts and
   failure behavior before it is enabled.
