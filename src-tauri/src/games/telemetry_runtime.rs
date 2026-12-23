@@ -84,28 +84,33 @@ fn empty_snapshot(status: super::telemetry_fusion::FusionStatus) -> FiveMTelemet
 impl FiveMTelemetryRuntime {
     pub fn start(&self, process_id: u32, audio_capture_allowed: bool) -> Result<(), String> {
         if process_id == 0 { return Err("Ungültige FiveM-Prozess-ID.".into()); }
-        let mut slot = self.session.lock().map_err(|_| "FiveM-Telemetrie-Sperre beschädigt.".to_owned())?;
-        if slot.as_ref().is_some_and(|session| session.process_id == process_id) {
-            drop(slot);
-            return self.set_audio_capture_consent(audio_capture_allowed);
-        }
-        *slot = Some(ActiveSession {
-            process_id,
-            started_at: Instant::now(),
-            capture: None,
-            audio_capture_allowed: false,
-            estimator: VehicleStateEstimator::default(),
-            scene: VehicleSceneRegistry::default(),
-            latest_features: None,
-            native_samples: std::collections::VecDeque::with_capacity(16),
-            latest_vehicle_model_hash: None,
-            engine_rev_samples: std::collections::VecDeque::with_capacity(16),
-            latest_engine_rev_ratio: None,
-            audio_attributor: VehicleAudioAttributor::default(),
-            audio_capture_ended: true,
-            last_error: None,
-        });
-        drop(slot);
+        let previous_session = {
+            let mut slot = self.session.lock()
+                .map_err(|_| "FiveM-Telemetrie-Sperre beschädigt.".to_owned())?;
+            if slot.as_ref().is_some_and(|session| session.process_id == process_id) {
+                drop(slot);
+                return self.set_audio_capture_consent(audio_capture_allowed);
+            }
+            slot.replace(ActiveSession {
+                process_id,
+                started_at: Instant::now(),
+                capture: None,
+                audio_capture_allowed: false,
+                estimator: VehicleStateEstimator::default(),
+                scene: VehicleSceneRegistry::default(),
+                latest_features: None,
+                native_samples: std::collections::VecDeque::with_capacity(16),
+                latest_vehicle_model_hash: None,
+                latest_engine_rev_ratio: None,
+                engine_rev_samples: std::collections::VecDeque::with_capacity(16),
+                audio_attributor: VehicleAudioAttributor::default(),
+                audio_capture_ended: true,
+                last_error: None,
+            })
+        };
+        // Replacing a session can release its final shared WASAPI subscription.
+        // Join that worker only after the telemetry lock has been released.
+        drop(previous_session);
 
         if audio_capture_allowed {
             self.set_audio_capture_consent(true)?;
