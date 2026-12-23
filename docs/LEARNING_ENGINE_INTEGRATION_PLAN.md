@@ -1,6 +1,6 @@
 # Learning Engine Host Integration Plan
 
-Status: lifecycle step implemented on a stacked development branch. Haptic Engine, HID output, controller input, and FiveM bridge behavior remain unchanged.
+Status: PR #47 core and PR #48 host lifecycle are implemented on stacked development branches. PR #49 adds asynchronous HID rumble completion reporting; the learning ingress is not connected yet.
 
 ## Current architecture findings
 
@@ -21,7 +21,7 @@ Status: lifecycle step implemented on a stacked development branch. Haptic Engin
 
 ## Technical outcome measurement gap
 
-The current Haptic Worker sends `OutputCommand::HapticRumble` to the HID output worker without a completion acknowledgement. A successful `mpsc::Sender::send` only proves that the command entered the queue; it does not prove that the HID report was written successfully.
+The Haptic Worker now attaches a request ID, enqueue timestamp, 500 ms dispatch deadline, and bounded completion sender to each rumble command. The HID output worker acknowledges the actual `write_feedback` result, records dispatch latency, and marks completions that finish after the deadline. The completion callback uses `try_send`; a full or disconnected receiver drops the sample rather than blocking the HID output worker. The 500 ms budget is aligned with the existing Haptic Engine event freshness window, but remains a separate output-dispatch deadline.
 
 Before technical delivery metrics are used for learning, add a separate bounded completion path from the HID output worker. It should report:
 - whether the HID write succeeded (not merely whether the command was queued),
@@ -46,7 +46,7 @@ Technical delivery metrics and explicit user feedback remain separate inputs. No
 
 1. Complete PR #47 CI and review the game-independent ingress changes. **Complete:** PR #47 CI passed; the follow-on branch is stacked on its exact head.
 2. Add a host-owned lifecycle/controller for explicit enable/disable and bounded local store persistence, without connecting to haptics yet. **Implemented in this follow-on:** explicit Settings switch, no startup activation, a dedicated low-priority worker that blocks on coalesced event notifications, explicit stop/join, bounded 64 KiB local model persistence, and persistence on disable or budget pause.
-3. Add an asynchronous HID output completion acknowledgement with tests for successful writes, failed writes, missed deadlines, disconnects, and dropped acknowledgements.
+3. Add an asynchronous HID output completion acknowledgement. **Implemented in PR #49 branch:** successful/failed write classification, dispatch latency, 500 ms deadline tracking, and non-blocking handling of full/disconnected completion queues are covered by unit tests. Physical-device disconnect and Windows HID runtime behavior still require Windows CI and real-controller validation.
 4. Connect accepted Event Core metadata and completed haptic outcomes to the separate learning worker using bounded, non-blocking ingress.
 5. Add explicit user-feedback UI and storage only after the technical outcome path is verified.
 6. Measure CPU, RAM, storage, and controller input / HID latency on Windows under idle, event bursts, disable, pause, and resume conditions.
