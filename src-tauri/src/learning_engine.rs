@@ -928,7 +928,7 @@ mod tests {
         restored.import_store(&bytes).unwrap();
         assert!(restored.proposal(stable_event_key("impact")).is_some());
         assert!(bytes.len() <= MAX_STORE_BYTES);
-        assert!(restored.import_store(br#"{"schemaVersion":2,"entries":[]}"#).is_err());
+        assert!(restored.import_store(br#"{"schemaVersion":1,"entries":[]}"#).is_err());
     }
 
     #[cfg(windows)]
