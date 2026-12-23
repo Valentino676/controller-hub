@@ -19,7 +19,7 @@ use std::time::Instant;
 struct ActiveSession {
     process_id: u32,
     started_at: Instant,
-    capture: ProcessAudioCapture,
+    capture: Option<ProcessAudioCapture>,
     estimator: VehicleStateEstimator,
     scene: VehicleSceneRegistry,
     latest_features: Option<AudioFeatures>,
@@ -81,13 +81,23 @@ fn empty_snapshot(status: super::telemetry_fusion::FusionStatus) -> FiveMTelemet
 }
 
 impl FiveMTelemetryRuntime {
-    pub fn start(&self, process_id: u32) -> Result<(), String> {
+    pub fn start(&self, process_id: u32, audio_capture_allowed: bool) -> Result<(), String> {
         if process_id == 0 { return Err("Ungültige FiveM-Prozess-ID.".into()); }
         let mut slot = self.session.lock().map_err(|_| "FiveM-Telemetrie-Sperre beschädigt.".to_owned())?;
-        if slot.as_ref().is_some_and(|session| session.process_id == process_id) { return Ok(()); }
+        if slot.as_ref().is_some_and(|session| session.process_id == process_id) {
+            drop(slot);
+            return self.set_audio_capture_consent(audio_capture_allowed);
+        }
         *slot = None;
         let started_at = Instant::now();
-        let capture = ProcessAudioCapture::start(process_id, started_at)?;
+        let (capture, audio_capture_ended, last_error) = if audio_capture_allowed {
+            match ProcessAudioCapture::start(process_id, started_at) {
+                Ok(capture) => (Some(capture), false, None),
+                Err(error) => (None, true, Some(format!("Optionale FiveM-Audioanalyse konnte nicht gestartet werden: {error}"))),
+            }
+        } else {
+            (None, true, None)
+        };
         *slot = Some(ActiveSession {
             process_id,
             started_at,
@@ -100,9 +110,42 @@ impl FiveMTelemetryRuntime {
             latest_engine_rev_ratio: None,
             engine_rev_samples: std::collections::VecDeque::with_capacity(16),
             audio_attributor: VehicleAudioAttributor::default(),
-            audio_capture_ended: false,
-            last_error: None,
+            audio_capture_ended,
+            last_error,
         });
+        Ok(())
+    }
+
+    /// Apply the explicit per-profile audio consent to an active FiveM session.
+    /// The process capture registry shares the physical WASAPI stream with the
+    /// generic session source when both consumers are authorized.
+    pub fn set_audio_capture_consent(&self, enabled: bool) -> Result<(), String> {
+        let mut slot = self.session.lock().map_err(|_| "FiveM-Telemetrie-Sperre beschädigt.".to_owned())?;
+        let Some(session) = slot.as_mut() else { return Ok(()); };
+
+        if enabled {
+            if session.capture.is_none() {
+                match ProcessAudioCapture::start(session.process_id, session.started_at) {
+                    Ok(capture) => {
+                        session.capture = Some(capture);
+                        session.audio_capture_ended = false;
+                        session.last_error = None;
+                    }
+                    Err(error) => {
+                        session.audio_capture_ended = true;
+                        session.last_error = Some(format!("Optionale FiveM-Audioanalyse konnte nicht gestartet werden: {error}"));
+                        return Err(error);
+                    }
+                }
+            }
+        } else {
+            session.capture = None;
+            session.audio_capture_ended = true;
+            session.estimator.reset();
+            session.latest_features = None;
+            session.audio_attributor.reset();
+            session.scene.remove_source("fivem-process-audio-mix");
+        }
         Ok(())
     }
 
@@ -122,8 +165,12 @@ impl FiveMTelemetryRuntime {
         // stops, keep the FiveM adapter session alive so authoritative vehicle
         // telemetry and safe adaptive triggers continue to work independently.
         if !session.audio_capture_ended {
+            let Some(capture) = session.capture.as_ref() else {
+                session.audio_capture_ended = true;
+                return Err("FiveM-Audioaufnahme ist nicht verfügbar.".into());
+            };
             loop {
-                match session.capture.try_recv() {
+                match capture.try_recv() {
                     Ok(Ok(captured)) => {
                         let features = captured.features;
                         session.estimator.ingest(features, captured.observed_at_ms);
