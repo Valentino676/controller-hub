@@ -73,6 +73,7 @@ pub enum EnqueueResult {
     Duplicate,
     Disabled,
     InvalidIntensity,
+    InvalidContext,
     Expired,
 }
 
@@ -163,7 +164,7 @@ impl HapticEngine {
                 || !context.effective_confidence.is_finite()
                 || !(0.0..=1.0).contains(&context.effective_confidence)
         }) {
-            return EnqueueResult::InvalidIntensity;
+            return EnqueueResult::InvalidContext;
         }
         if !self.profile.enabled {
             return EnqueueResult::Disabled;
@@ -380,8 +381,28 @@ mod tests {
         };
         assert_eq!(
             engine.push_correlated(event(HapticEventKind::Impact, 0.8, 10), Some(invalid), 10),
-            EnqueueResult::InvalidIntensity,
+            EnqueueResult::InvalidContext,
         );
+    }
+
+    #[test]
+    fn learning_provenance_does_not_change_the_haptic_output() {
+        let mut plain = enabled_engine();
+        let mut correlated = enabled_engine();
+        let input = event(HapticEventKind::Landing, 0.64, 15);
+        assert_eq!(plain.push(input, 15), EnqueueResult::Accepted);
+        assert_eq!(
+            correlated.push_correlated(
+                input,
+                Some(HapticLearningContext {
+                    event_type: "movement.landing".into(),
+                    effective_confidence: 0.88,
+                }),
+                15,
+            ),
+            EnqueueResult::Accepted,
+        );
+        assert_eq!(plain.next_output(15), correlated.next_decision(15).map(|d| d.output));
     }
 
     #[test]
