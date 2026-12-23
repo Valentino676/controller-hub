@@ -102,8 +102,9 @@ struct QueuedEvent {
     learning_context: Option<HapticLearningContext>,
 }
 
-/// Bounded, allocation-free-after-construction event buffer and deterministic
-/// rule evaluator. It does not spawn threads or perform I/O.
+/// Bounded deterministic rule evaluator. The legacy event path remains
+/// allocation-free after construction; correlated Event Core metadata is a
+/// bounded, owned sidecar. This module never spawns threads or performs I/O.
 pub struct HapticEngine {
     profile: HapticProfile,
     pending: VecDeque<QueuedEvent>,
