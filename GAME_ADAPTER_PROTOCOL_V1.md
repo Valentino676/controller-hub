@@ -43,10 +43,12 @@ New adapters must provide `event_id`, `source_id`, `sequence` and
 Legacy v1 events without ordering metadata remain accepted for compatibility,
 but cannot benefit from duplicate or sequence detection.
 
-Trust classes are assigned by the desktop adapter registration and are never
-trusted from an incoming event payload. Effective confidence is the lower of
-the adapter-reported confidence and the trust-class baseline. This is a source
-quality signal, not proof of player, entity or session identity.
+Trust classes are assigned explicitly by the desktop registration call, not by
+adapter descriptors or incoming event data. The registry overwrites any trust
+value produced by an adapter with the registration-assigned value. Effective
+confidence is the lower of the adapter-reported confidence and the trust-class
+baseline. This is a source quality signal, not proof of player, entity or session
+identity.
 
 The optional context carries a stable session ID and an entity reference with
 an adapter-independent ID, kind and scope (`self_entity`, `other_entity`,
@@ -56,11 +58,12 @@ claiming self-attribution when their source cannot establish it reliably.
 ## Validation and resource bounds
 
 - Maximum 32 registered adapters and 32 simultaneously tracked source streams.
-- Duplicate event IDs are remembered in a bounded 4,096-entry cache with a
-  10-second retention window; duplicate keys are scoped to game, adapter and
-  source stream.
-- New events must have a strictly increasing sequence per source stream.
-  Sequence gaps are allowed because adapters may coalesce intermediate state.
+- Duplicate event IDs are remembered in a bounded 4,096-entry cache for up to
+  10 seconds; under high event rates, the capacity bound may evict older IDs
+  sooner. Duplicate keys are scoped to game, adapter, source stream and session.
+- New events must have a strictly increasing sequence per source stream and
+  session. A new session starts a fresh sequence scope. Sequence gaps are allowed
+  because adapters may coalesce intermediate state.
 - Events older than 2,000 ms are rejected; timestamps more than 500 ms in the
   future are rejected.
 - Inactive source sequence state expires after 60 seconds without activity.
@@ -72,8 +75,8 @@ claiming self-attribution when their source cannot establish it reliably.
 
 ## Adapter and transport requirements
 
-- Every adapter registers a unique adapter ID, game ID, supported protocol
-  version and desktop-assigned trust class.
+- Every adapter registers a unique adapter ID, game ID and supported protocol
+  version. The desktop registration call supplies its trust class separately.
 - Each adapter maps native telemetry into the common event model and validates
   game-specific payload semantics before submission.
 - Each transport must define authentication, resource limits, timeouts and
