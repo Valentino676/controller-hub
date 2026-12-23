@@ -3,9 +3,9 @@ name: Windows 11 validation
 on:
   workflow_dispatch:
   push:
-    branches: [dev, main, feature/universal-learning-engine, feature/learning-host-lifecycle, feature/fivem-audio-telemetry-prototype, feature/fivem-enhanced-telemetry-haptics, feature/gta-legacy-vehicle-reference]
+    branches: [dev, main, feature/universal-learning-engine, feature/learning-host-lifecycle, feature/hid-output-completion, feature/fivem-audio-telemetry-prototype, feature/fivem-enhanced-telemetry-haptics, feature/gta-legacy-vehicle-reference]
   pull_request:
-    branches: [dev, main, feature/universal-learning-engine, feature/fivem-enhanced-telemetry-haptics, feature/gta-legacy-vehicle-reference]
+    branches: [dev, main, feature/universal-learning-engine, feature/learning-host-lifecycle, feature/fivem-enhanced-telemetry-haptics, feature/gta-legacy-vehicle-reference]
 
 permissions:
   contents: read
