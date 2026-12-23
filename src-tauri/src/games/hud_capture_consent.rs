@@ -57,7 +57,8 @@ mod tests {
     use super::*;
 
     fn test_dir() -> std::path::PathBuf {
-        let thread_name = std::thread::current().name().unwrap_or("test");
+        let current_thread = std::thread::current();
+        let thread_name = current_thread.name().unwrap_or("test");
         let safe_name: String = thread_name
             .chars()
             .map(|character| if character.is_ascii_alphanumeric() { character } else { '-' })
