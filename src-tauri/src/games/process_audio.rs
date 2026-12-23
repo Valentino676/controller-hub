@@ -12,36 +12,107 @@ pub struct CapturedAudioFeatures {
 #[cfg(target_os = "windows")]
 mod platform {
     use super::{AudioFeatureExtractor, AudioFeatures, CapturedAudioFeatures};
-    use std::sync::{atomic::{AtomicBool, Ordering}, mpsc::{self, Receiver, SyncSender, TrySendError}, Arc};
+    use std::collections::HashMap;
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, SyncSender, TrySendError},
+        Arc, Mutex, OnceLock, Weak,
+    };
     use std::thread::{self, JoinHandle};
     use std::time::{Duration, Instant};
 
-    pub struct ProcessAudioCapture {
+    type FeatureResult = Result<CapturedAudioFeatures, String>;
+    type Subscriber = SyncSender<FeatureResult>;
+
+    /// One physical WASAPI stream per process ID. Multiple consumers (for
+    /// example the generic session source and the FiveM adapter) subscribe to
+    /// this stream and receive independent bounded feature queues.
+    struct SharedCapture {
         stop: Arc<AtomicBool>,
-        worker: Option<JoinHandle<()>>,
-        receiver: Receiver<Result<CapturedAudioFeatures, String>>,
+        running: Arc<AtomicBool>,
+        subscribers: Arc<Mutex<Vec<Subscriber>>>,
+        worker: Mutex<Option<JoinHandle<()>>>,
     }
+
+    impl Drop for SharedCapture {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Release);
+            if let Ok(worker) = self.worker.get_mut() {
+                if let Some(worker) = worker.take() {
+                    let _ = worker.join();
+                }
+            }
+        }
+    }
+
+    static CAPTURES: OnceLock<Mutex<HashMap<u32, Weak<SharedCapture>>>> = OnceLock::new();
+
+    pub struct ProcessAudioCapture {
+        shared: Option<Arc<SharedCapture>>,
+        receiver: Option<Receiver<FeatureResult>>,
+    }
+
     impl ProcessAudioCapture {
         pub fn start(process_id: u32, session_started_at: Instant) -> Result<Self, String> {
-            if process_id == 0 { return Err("Ungültige Prozess-ID für Audioaufnahme.".into()); }
-            let stop = Arc::new(AtomicBool::new(false));
-            let worker_stop = Arc::clone(&stop);
-            let (sender, receiver) = mpsc::sync_channel(4);
-            let (startup_sender, startup_receiver) = mpsc::sync_channel(1);
-            let worker = thread::Builder::new().name("controller-hub-game-audio".into())
-                .spawn(move || {
-                    // Keep analysis below normal priority so controller input and the
-                    // game retain scheduling precedence. Failure is non-fatal.
-                    set_current_thread_below_normal_priority();
-                    capture_worker(process_id, session_started_at, worker_stop, sender, startup_sender)
-                })
-                .map_err(|error| format!("Audio-Worker konnte nicht gestartet werden: {error}"))?;
+            if process_id == 0 {
+                return Err("Ungültige Prozess-ID für Audioaufnahme.".into());
+            }
 
-            // Thread creation alone does not mean WASAPI capture is ready. Wait for
-            // the capture worker to finish device/client initialization and start
-            // the stream before reporting a successful session start.
+            let registry = CAPTURES.get_or_init(|| Mutex::new(HashMap::new()));
+            let mut captures = registry.lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let (sender, receiver) = mpsc::sync_channel(4);
+
+            if let Some(shared) = captures.get(&process_id).and_then(Weak::upgrade) {
+                if shared.running.load(Ordering::Acquire) {
+                    shared.subscribers.lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .push(sender);
+                    return Ok(Self { shared: Some(shared), receiver: Some(receiver) });
+                }
+            }
+            // Remove stale weak entries and entries whose capture worker has
+            // already terminated. A later process reusing this PID can start
+            // a fresh stream instead of attaching to a dead one.
+            captures.remove(&process_id);
+
+            let stop = Arc::new(AtomicBool::new(false));
+            let running = Arc::new(AtomicBool::new(true));
+            let subscribers = Arc::new(Mutex::new(vec![sender]));
+            let worker_stop = Arc::clone(&stop);
+            let worker_running = Arc::clone(&running);
+            let worker_subscribers = Arc::clone(&subscribers);
+            let (startup_sender, startup_receiver) = mpsc::sync_channel(1);
+
+            let worker = thread::Builder::new()
+                .name("controller-hub-game-audio".into())
+                .spawn(move || {
+                    set_current_thread_below_normal_priority();
+                    capture_worker(
+                        process_id,
+                        session_started_at,
+                        worker_stop,
+                        worker_running,
+                        worker_subscribers,
+                        startup_sender,
+                    )
+                })
+                .map_err(|error| {
+                    running.store(false, Ordering::Release);
+                    format!("Audio-Worker konnte nicht gestartet werden: {error}")
+                })?;
+
             match startup_receiver.recv_timeout(Duration::from_secs(5)) {
-                Ok(Ok(())) => Ok(Self { stop, worker: Some(worker), receiver }),
+                Ok(Ok(())) => {
+                    let shared = Arc::new(SharedCapture {
+                        stop,
+                        running,
+                        subscribers,
+                        worker: Mutex::new(Some(worker)),
+                    });
+                    captures.insert(process_id, Arc::downgrade(&shared));
+                    Ok(Self { shared: Some(shared), receiver: Some(receiver) })
+                }
                 Ok(Err(error)) => {
                     stop.store(true, Ordering::Release);
                     let _ = worker.join();
@@ -59,14 +130,25 @@ mod platform {
                 }
             }
         }
-        pub fn try_recv(&self) -> Result<Result<CapturedAudioFeatures, String>, mpsc::TryRecvError> { self.receiver.try_recv() }
+
+        pub fn try_recv(&self) -> Result<FeatureResult, mpsc::TryRecvError> {
+            self.receiver.as_ref()
+                .map_or(Err(mpsc::TryRecvError::Disconnected), Receiver::try_recv)
+        }
+
+        /// Releases this consumer. The physical WASAPI stream remains active
+        /// while another consumer still holds a subscription.
         pub fn stop(&mut self) {
-            self.stop.store(true, Ordering::Release);
-            if let Some(worker) = self.worker.take() { let _ = worker.join(); }
+            self.receiver.take();
+            self.shared.take();
         }
     }
-    impl Drop for ProcessAudioCapture { fn drop(&mut self) { self.stop(); } }
 
+    impl Drop for ProcessAudioCapture {
+        fn drop(&mut self) {
+            self.stop();
+        }
+    }
 
     fn set_current_thread_below_normal_priority() {
         use std::ffi::c_void;
@@ -83,75 +165,117 @@ mod platform {
         }
     }
 
-    fn send_error(sender: &SyncSender<Result<CapturedAudioFeatures, String>>, message: String) {
-        let _ = sender.try_send(Err(message));
+    fn broadcast(
+        subscribers: &Mutex<Vec<Subscriber>>,
+        value: FeatureResult,
+    ) {
+        let mut subscribers = subscribers.lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        subscribers.retain(|subscriber| match subscriber.try_send(value.clone()) {
+            Ok(()) | Err(TrySendError::Full(_)) => true,
+            Err(TrySendError::Disconnected(_)) => false,
+        });
     }
+
     fn capture_worker(
         pid: u32,
         session_started_at: Instant,
         stop: Arc<AtomicBool>,
-        sender: SyncSender<Result<CapturedAudioFeatures, String>>,
+        running: Arc<AtomicBool>,
+        subscribers: Arc<Mutex<Vec<Subscriber>>>,
         startup: SyncSender<Result<(), String>>,
     ) {
-        if let Err(error) = run_capture(pid, session_started_at, &stop, &sender, &startup) {
-            // Before readiness, report the initialization error synchronously to
-            // the session owner. After readiness, this send simply finds that the
-            // one-shot receiver has already been dropped; the runtime error still
-            // travels through the bounded feature channel.
+        let result = run_capture(pid, session_started_at, &stop, &subscribers, &startup);
+        running.store(false, Ordering::Release);
+        if let Err(error) = result {
+            // Before readiness, report the initialization error synchronously
+            // to the start caller. After readiness, it is delivered to every
+            // active subscriber through their bounded feature queues.
             let _ = startup.try_send(Err(error.clone()));
-            send_error(&sender, error);
+            broadcast(&subscribers, Err(error));
         }
     }
+
     fn run_capture(
         pid: u32,
         session_started_at: Instant,
         stop: &AtomicBool,
-        sender: &SyncSender<Result<CapturedAudioFeatures, String>>,
+        subscribers: &Mutex<Vec<Subscriber>>,
         startup: &SyncSender<Result<(), String>>,
     ) -> Result<(), String> {
         use wasapi::{initialize_mta, AudioClient, Direction, SampleType, StreamMode, WaveFormat};
-        initialize_mta().ok().map_err(|e| format!("WASAPI COM-Initialisierung fehlgeschlagen: {e}"))?;
+        initialize_mta().ok()
+            .map_err(|e| format!("WASAPI COM-Initialisierung fehlgeschlagen: {e}"))?;
         let mut client = AudioClient::new_application_loopback_client(pid, true)
             .map_err(|e| format!("Spielprozess-Audio konnte nicht geöffnet werden: {e}"))?;
         let format = WaveFormat::new(32, 32, &SampleType::Float, 48_000, 2, None);
-        let mode = StreamMode::PollingShared { autoconvert: true, buffer_duration_hns: 200_000 };
+        let mode = StreamMode::PollingShared {
+            autoconvert: true,
+            buffer_duration_hns: 200_000,
+        };
         client.initialize_client(&format, &Direction::Capture, &mode)
             .map_err(|e| format!("WASAPI-Capture konnte nicht initialisiert werden: {e}"))?;
-        let capture = client.get_audiocaptureclient().map_err(|e| format!("WASAPI-Capture-Schnittstelle fehlt: {e}"))?;
-        let extractor = AudioFeatureExtractor::new(48_000).map_err(|e| format!("Audioanalyse konnte nicht initialisiert werden: {e:?}"))?;
-        client.start_stream().map_err(|e| format!("WASAPI-Audioaufnahme konnte nicht gestartet werden: {e}"))?;
+        let capture = client.get_audiocaptureclient()
+            .map_err(|e| format!("WASAPI-Capture-Schnittstelle fehlt: {e}"))?;
+        let extractor = AudioFeatureExtractor::new(48_000)
+            .map_err(|e| format!("Audioanalyse konnte nicht initialisiert werden: {e:?}"))?;
+        client.start_stream()
+            .map_err(|e| format!("WASAPI-Audioaufnahme konnte nicht gestartet werden: {e}"))?;
         let _ = startup.send(Ok(()));
 
         let mut bytes = vec![0_u8; 8_192 * 2 * std::mem::size_of::<f32>()];
         let mut mono = Vec::with_capacity(8_192);
         while !stop.load(Ordering::Acquire) {
             let packet_frames = capture.get_next_packet_size()
-                .map_err(|e| format!("WASAPI-Paketstatus fehlgeschlagen: {e}"))?.unwrap_or(0);
-            if packet_frames == 0 { thread::sleep(Duration::from_millis(8)); continue; }
-            if packet_frames > 8_192 { return Err(format!("Ungewöhnlich großes Audio-Paket verworfen: {packet_frames} Frames.")); }
+                .map_err(|e| format!("WASAPI-Paketstatus fehlgeschlagen: {e}"))?
+                .unwrap_or(0);
+            if packet_frames == 0 {
+                thread::sleep(Duration::from_millis(8));
+                continue;
+            }
+            if packet_frames > 8_192 {
+                return Err(format!("Ungewöhnlich großes Audio-Paket verworfen: {packet_frames} Frames."));
+            }
             let required = packet_frames as usize * 2 * std::mem::size_of::<f32>();
             let (frames_read, _) = capture.read_from_device(&mut bytes[..required])
                 .map_err(|e| format!("WASAPI-Audio konnte nicht gelesen werden: {e}"))?;
-            if frames_read == 0 { continue; }
+            if frames_read == 0 {
+                continue;
+            }
             mono.clear();
             for frame in 0..frames_read as usize {
                 let offset = frame * 8;
-                let left = f32::from_ne_bytes(bytes[offset..offset + 4].try_into().map_err(|_| "Ungültiges linkes PCM-Sample")?);
-                let right = f32::from_ne_bytes(bytes[offset + 4..offset + 8].try_into().map_err(|_| "Ungültiges rechtes PCM-Sample")?);
-                if left.is_finite() && right.is_finite() { mono.push(((left + right) * 0.5).clamp(-1.0, 1.0)); }
+                let left = f32::from_ne_bytes(bytes[offset..offset + 4]
+                    .try_into().map_err(|_| "Ungültiges linkes PCM-Sample")?);
+                let right = f32::from_ne_bytes(bytes[offset + 4..offset + 8]
+                    .try_into().map_err(|_| "Ungültiges rechtes PCM-Sample")?);
+                if left.is_finite() && right.is_finite() {
+                    mono.push(((left + right) * 0.5).clamp(-1.0, 1.0));
+                }
             }
-            if mono.is_empty() { continue; }
-            let observed_at_ms = Instant::now().saturating_duration_since(session_started_at)
+            if mono.is_empty() {
+                continue;
+            }
+            let observed_at_ms = Instant::now()
+                .saturating_duration_since(session_started_at)
                 .as_millis().min(u64::MAX as u128) as u64;
-            let features = extractor.analyze(&mono).map_err(|e| format!("Audioanalyse fehlgeschlagen: {e:?}"))?;
-            match sender.try_send(Ok(CapturedAudioFeatures { features, observed_at_ms })) {
-                Ok(()) | Err(TrySendError::Full(_)) => {},
-                Err(TrySendError::Disconnected(_)) => break,
+            let features = extractor.analyze(&mono)
+                .map_err(|e| format!("Audioanalyse fehlgeschlagen: {e:?}"))?;
+            broadcast(
+                subscribers,
+                Ok(CapturedAudioFeatures { features, observed_at_ms }),
+            );
+            if subscribers.lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .is_empty()
+            {
+                break;
             }
         }
         let _ = client.stop_stream();
         Ok(())
     }
+
     pub use ProcessAudioCapture as Session;
 }
 #[cfg(not(target_os = "windows"))]
