@@ -20,6 +20,17 @@ Status: PR #47 core, PR #48 host lifecycle, and PR #49 HID completion / learning
 4. `GameEventRuntime` invokes the registered mapper only after Event Core acceptance and submits the mapped haptic intent through `ControllerService::submit_accepted_game_event`. The Haptic Engine continues to process haptic events on its existing worker. Learning must not run inside that worker, the USB input worker, the HID output worker, or a FiveM bridge callback.
 5. The learning path receives a bounded, non-blocking observation only after the haptic decision/outcome is known. Queue-full or busy results are dropped; they must never back-pressure haptic or controller work.
 
+## Universal process-audio feature source
+
+The universal audio adapter is now registered by native app startup as `windows.process.audio.features` with `SourceTrust::Unverified`. A caller that has explicitly selected a process/session can start `ProcessAudioFeatureMonitor` for that PID; the monitor reuses the existing per-process WASAPI capture implementation and publishes only the newest numeric feature block to Event Core.
+
+- Publication is capped at 10 Hz; the publisher polls its bounded capture queue every 25 ms and discards superseded blocks.
+- PCM remains in the capture worker and is never placed in Event Core payloads.
+- Events are `audio.scene.features` with `EntityScope::Scene`; they describe sound texture only, not a player, vehicle, weapon, damage, or other gameplay action.
+- The adapter is registered as `Unverified`, and its mapper always returns no haptic intent. These observations cannot trigger haptics or become Learning samples.
+- The monitor is an explicit native API, not an automatic always-on capture. The game/session owner decides when to start and stop it. It runs outside UI and HID workers and joins its worker on stop/drop.
+- This is a reusable universal source boundary, not a semantic audio classifier. Any future game adapter must supply its own independently validated attribution before treating audio as evidence about a specific entity or gameplay event.
+
 ## Technical outcome measurement gap
 
 The Haptic Worker now attaches a request ID, enqueue timestamp, 500 ms dispatch deadline, and bounded completion sender to each rumble command. The HID output worker acknowledges the actual `write_feedback` result, records dispatch latency, and marks completions that finish after the deadline. The completion callback uses `try_send`; a full or disconnected receiver drops the sample rather than blocking the HID output worker. The 500 ms budget is aligned with the existing Haptic Engine event freshness window, but remains a separate output-dispatch deadline.
