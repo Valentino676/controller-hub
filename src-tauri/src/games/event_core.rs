@@ -568,7 +568,7 @@ mod tests {
     #[test]
     fn pipeline_reports_inactive_source_streams() {
         let mut pipeline = GameEventPipeline::default();
-        pipeline.register_adapter(Arc::new(ExampleAdapter)).unwrap();
+        pipeline.register_adapter(Arc::new(ExampleAdapter), SourceTrust::GameAdapter).unwrap();
         pipeline.ingest("example.adapter", AdapterInput {
             event_id: Some("heartbeat-1".into()),
             source_id: "process-1".into(),
@@ -581,7 +581,7 @@ mod tests {
         }, 10_000).unwrap();
 
         let expired = pipeline.expire_inactive_sources(12_001, 2_000);
-        assert_eq!(expired, vec!["example.game:example.adapter:process-1".to_string()]);
+        assert_eq!(expired, vec!["example.game:example.adapter:process-1:".to_string()]);
     }
 
     #[test]
