@@ -146,6 +146,8 @@ impl FiveMTelemetryRuntime {
             session.audio_capture_ended = true;
             session.estimator.reset();
             session.latest_features = None;
+            session.engine_rev_samples.clear();
+            session.latest_engine_rev_ratio = None;
             session.audio_attributor.reset();
             session.scene.remove_source("fivem-process-audio-mix");
         }
