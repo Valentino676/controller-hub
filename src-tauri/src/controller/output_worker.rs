@@ -563,6 +563,30 @@ mod haptic_completion_tests {
     }
  
     #[test]
+    fn completion_preserves_exact_request_and_learning_context() {
+        use crate::haptics::HapticLearningContext;
+        let queued_at = Instant::now();
+        let deadline = queued_at + Duration::from_millis(500);
+        let context = HapticLearningContext {
+            event_type: "player.damage".into(),
+            effective_confidence: 0.91,
+        };
+        let completion = make_haptic_completion(
+            42,
+            queued_at,
+            deadline,
+            queued_at + Duration::from_millis(3),
+            Ok(()),
+            Some(context.clone()),
+            0.73,
+        );
+        assert_eq!(completion.request_id, 42);
+        assert_eq!(completion.learning_context, Some(context));
+        assert!((completion.applied_intensity - 0.73).abs() < f32::EPSILON);
+        assert!(completion.delivered);
+    }
+
+    #[test]
     fn completion_channel_full_or_disconnected_drops_without_waiting() {
         use super::{send_haptic_completion, HapticOutputCompletion, HapticWorkerCommand};
         use std::sync::mpsc;
@@ -575,6 +599,8 @@ mod haptic_completion_tests {
             deadline_missed: false,
             dispatch_latency_ms: 2.0,
             error: None,
+            learning_context: None,
+            applied_intensity: 0.0,
         };
         assert!(!send_haptic_completion(&sender, completion));
         drop(receiver);
@@ -584,6 +610,8 @@ mod haptic_completion_tests {
             deadline_missed: false,
             dispatch_latency_ms: 3.0,
             error: Some("disconnected".into()),
+            learning_context: None,
+            applied_intensity: 0.0,
         };
         assert!(!send_haptic_completion(&sender, disconnected));
     }
