@@ -261,11 +261,13 @@ impl HapticWorkerHandle {
                 let mut learning_ingress: Option<LearningIngress> = None;
                 while let Ok(command) = receiver.recv() {
                     match command {
-                        HapticWorkerCommand::OutputCompleted(completion) => record_haptic_completion(
-                            completion,
-                            learning_ingress.as_ref(),
-                            worker_learning_enabled.load(Ordering::Acquire),
-                        ),
+                        HapticWorkerCommand::OutputCompleted(completion) => {
+                            let _ = record_haptic_completion(
+                                completion,
+                                learning_ingress.as_ref(),
+                                worker_learning_enabled.load(Ordering::Acquire),
+                            );
+                        },
                         HapticWorkerCommand::SetLearningIngress(ingress) => learning_ingress = ingress,
                         HapticWorkerCommand::SetProfile(profile) => {
                             let disable = !profile.enabled;
@@ -299,11 +301,13 @@ impl HapticWorkerHandle {
                                         let at_ms = clock_origin.elapsed().as_millis().min(u64::MAX as u128) as u64;
                                         let _ = engine.push_correlated(next, context, at_ms);
                                     }
-                                    Ok(HapticWorkerCommand::OutputCompleted(completion)) => record_haptic_completion(
-                                        completion,
-                                        learning_ingress.as_ref(),
-                                        worker_learning_enabled.load(Ordering::Acquire),
-                                    ),
+                                    Ok(HapticWorkerCommand::OutputCompleted(completion)) => {
+                                        let _ = record_haptic_completion(
+                                            completion,
+                                            learning_ingress.as_ref(),
+                                            worker_learning_enabled.load(Ordering::Acquire),
+                                        );
+                                    },
                                     Ok(HapticWorkerCommand::SetLearningIngress(ingress)) => learning_ingress = ingress,
                                     Ok(HapticWorkerCommand::SetProfile(profile)) => {
                                         let disable = !profile.enabled;
