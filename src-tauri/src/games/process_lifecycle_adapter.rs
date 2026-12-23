@@ -295,7 +295,9 @@ mod windows_source {
         }
         let last_error = std::io::Error::last_os_error();
         unsafe { CloseHandle(snapshot); }
-        if processes.is_empty() && last_error.raw_os_error().unwrap_or(0) != 18 {
+        // ERROR_NO_MORE_FILES is the only normal end condition. Returning a
+        // partial snapshot would falsely report every omitted process as exited.
+        if last_error.raw_os_error().unwrap_or(0) != 18 {
             return Err(last_error.to_string());
         }
         Ok(processes)
@@ -315,27 +317,42 @@ mod windows_source {
         pub fn start(
             runtime: Arc<GameEventRuntime>,
             executable_names: impl IntoIterator<Item = String>,
-        ) -> Self {
+        ) -> Result<Self, String> {
             let tracked: HashSet<String> = executable_names.into_iter()
                 .map(|name| name.to_ascii_lowercase())
                 .filter(|name| !name.is_empty())
                 .collect();
             let stop = Arc::new(AtomicBool::new(false));
             if tracked.is_empty() {
-                return Self { stop, worker: None };
+                return Ok(Self { stop, worker: None });
             }
             let worker_stop = stop.clone();
             let worker = thread::Builder::new()
                 .name("process-lifecycle".into())
                 .spawn(move || {
                     let mut tracker = ProcessLifecycleTracker::default();
-                    // Establish a baseline so app startup does not emit a burst
-                    // of synthetic "started" events for already-running apps.
-                    if let Ok(snapshot) = enumerate_processes() {
-                        let baseline = snapshot.into_iter()
-                            .filter(|process| tracked.contains(&process.executable.to_ascii_lowercase()));
-                        let _ = tracker.update(baseline);
-                    }
+                    // Do not emit "started" events until a complete baseline
+                    // snapshot has succeeded. A transient Toolhelp failure must
+                    // never turn all already-running games into false starts.
+                    let baseline = loop {
+                        if worker_stop.load(Ordering::Acquire) {
+                            return;
+                        }
+                        match enumerate_processes() {
+                            Ok(snapshot) => break snapshot,
+                            Err(_) => {
+                                for _ in 0..20 {
+                                    if worker_stop.load(Ordering::Acquire) {
+                                        return;
+                                    }
+                                    thread::sleep(Duration::from_millis(100));
+                                }
+                            }
+                        }
+                    };
+                    let baseline = baseline.into_iter()
+                        .filter(|process| tracked.contains(&process.executable.to_ascii_lowercase()));
+                    let _ = tracker.update(baseline);
 
                     while !worker_stop.load(Ordering::Acquire) {
                         let mut waited = Duration::ZERO;
@@ -361,8 +378,8 @@ mod windows_source {
                         }
                     }
                 })
-                .expect("process lifecycle worker could not start");
-            Self { stop, worker: Some(worker) }
+                .map_err(|error| format!("process lifecycle worker could not start: {error}"))?;
+            Ok(Self { stop, worker: Some(worker) })
         }
     }
 
