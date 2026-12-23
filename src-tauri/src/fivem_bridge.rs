@@ -51,6 +51,30 @@ struct IncomingEvent {
     #[serde(default)]
     seated_vehicle: Option<bool>,
 }
+
+impl IncomingEvent {
+    fn damage_intensity(&self) -> Option<f32> {
+        if self.throttle.is_some() || self.brake.is_some()
+            || self.speed_kmh.is_some() || self.rpm.is_some() || self.gear.is_some()
+            || self.vehicle_model_hash.is_some() || self.engine_rev_ratio.is_some()
+            || self.is_driver.is_some() || self.driving_vehicle.is_some() || self.seated_vehicle.is_some() {
+            return None;
+        }
+        let intensity = self.intensity?;
+        (intensity.is_finite() && (0.0..=1.0).contains(&intensity)).then_some(intensity)
+    }
+
+    fn vehicle_controls(&self) -> Option<(f32, f32)> {
+        if self.intensity.is_some() { return None; }
+        let (throttle, brake) = (self.throttle?, self.brake?);
+        if !throttle.is_finite() || !brake.is_finite()
+            || !(0.0..=1.0).contains(&throttle) || !(0.0..=1.0).contains(&brake) {
+            return None;
+        }
+        Some((throttle, brake))
+    }
+}
+
 fn default_schema_version() -> u8 { 1 }
 fn default_source() -> String { "legacy-fivem".to_string() }
 
@@ -61,7 +85,6 @@ fn normalize_vehicle_model_hash(value: i64) -> Option<i32> {
     Some(value as u32 as i32)
 }
 
-#[derive(Default)]
 struct ConnectionSlot(Arc<AtomicUsize>);
 
 impl ConnectionSlot {
@@ -78,6 +101,7 @@ impl Drop for ConnectionSlot {
     }
 }
 
+#[derive(Default)]
 struct RateWindow { started_at: Option<Instant>, requests: u32 }
 
 struct BridgeState {
@@ -289,16 +313,10 @@ fn handle_connection(stream: TcpStream, service: &ControllerService, state: &Bri
 
     match event.event.as_str() {
         "vehicle.state" | "vehicle" => {
-            let (Some(throttle), Some(brake)) = (event.throttle, event.brake) else {
+            let Some((throttle, brake)) = event.vehicle_controls() else {
                 respond(reader.get_mut(), "400 Bad Request", origin.as_deref());
                 return;
             };
-            if event.intensity.is_some()
-                || !throttle.is_finite() || !brake.is_finite()
-                || !(0.0..=1.0).contains(&throttle) || !(0.0..=1.0).contains(&brake) {
-                respond(reader.get_mut(), "400 Bad Request", origin.as_deref());
-                return;
-            }
             if event.speed_kmh.is_some_and(|v| !v.is_finite() || !(0.0..=600.0).contains(&v))
                 || event.rpm.is_some_and(|v| !v.is_finite() || !(0.0..=30_000.0).contains(&v))
                 || event.engine_rev_ratio.is_some_and(|v| !v.is_finite() || !(0.0..=1.0).contains(&v))
@@ -349,18 +367,10 @@ fn handle_connection(stream: TcpStream, service: &ControllerService, state: &Bri
                 respond(reader.get_mut(), "403 Forbidden", origin.as_deref());
                 return;
             }
-            let Some(intensity) = event.intensity else {
+            let Some(intensity) = event.damage_intensity() else {
                 respond(reader.get_mut(), "400 Bad Request", origin.as_deref());
                 return;
             };
-            if event.throttle.is_some() || event.brake.is_some()
-                || event.speed_kmh.is_some() || event.rpm.is_some() || event.gear.is_some()
-                || event.vehicle_model_hash.is_some() || event.engine_rev_ratio.is_some()
-                || event.is_driver.is_some() || event.driving_vehicle.is_some() || event.seated_vehicle.is_some()
-                || !intensity.is_finite() || !(0.0..=1.0).contains(&intensity) {
-                respond(reader.get_mut(), "400 Bad Request", origin.as_deref());
-                return;
-            }
             match service.submit_haptic_event(HapticEventKind::Damage, intensity) {
                 Ok(()) => {
                     crate::diagnostics::record("game_bridge", &format!("event_accepted source={} type=player.damage peer={}", event.source, peer.ip()));
@@ -401,6 +411,42 @@ fn respond(stream: &mut TcpStream, status: &str, origin: Option<&str>) {
     let _ = stream.write_all(response.as_bytes());
 }
 
+
+#[cfg(test)]
+mod event_payload_tests {
+    use super::IncomingEvent;
+
+    fn parse(raw: &str) -> IncomingEvent {
+        serde_json::from_str(raw).expect("event JSON should deserialize")
+    }
+
+    #[test]
+    fn damage_requires_intensity_and_rejects_vehicle_fields() {
+        assert_eq!(
+            parse(r#"{"event":"player.damage","intensity":0.65}"#).damage_intensity(),
+            Some(0.65)
+        );
+        assert!(parse(r#"{"event":"player.damage"}"#).damage_intensity().is_none());
+        assert!(parse(r#"{"event":"player.damage","intensity":0.65,"throttle":0.2}"#)
+            .damage_intensity().is_none());
+        assert!(parse(r#"{"event":"player.damage","intensity":1.1}"#)
+            .damage_intensity().is_none());
+    }
+
+    #[test]
+    fn vehicle_requires_both_pedals_and_rejects_damage_intensity() {
+        assert_eq!(
+            parse(r#"{"event":"vehicle.state","throttle":0.4,"brake":0.1}"#).vehicle_controls(),
+            Some((0.4, 0.1))
+        );
+        assert!(parse(r#"{"event":"vehicle.state","throttle":0.4}"#)
+            .vehicle_controls().is_none());
+        assert!(parse(r#"{"event":"vehicle.state","throttle":0.4,"brake":0.1,"intensity":0.5}"#)
+            .vehicle_controls().is_none());
+        assert!(parse(r#"{"event":"vehicle.state","throttle":-0.1,"brake":0.1}"#)
+            .vehicle_controls().is_none());
+    }
+}
 
 #[cfg(test)]
 mod connection_limit_tests {
