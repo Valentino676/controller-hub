@@ -1,7 +1,6 @@
 // Keep updater shutdown and helper lifecycle changes in the signed development release path.
 // Installer hook updates are included in the development release workflow path filter.
 mod controller;
-mod game_event_runtime;
 mod diagnostics;
 mod games;
 mod learning_engine;
@@ -572,6 +571,9 @@ pub fn run() {
     diagnostics::record("native", "run_entered");
     let controller_service = controller::ControllerService::new()
         .expect("HID-Controller-Dienst konnte nicht initialisiert werden");
+    let game_event_runtime = controller::game_event_runtime::GameEventRuntime::new(
+        controller_service.clone(),
+    );
 
     // Shared local telemetry runtime: bridge events and UI snapshots must use
     // the same session state. Both handles share the same bounded mutex state.
@@ -583,9 +585,7 @@ pub fn run() {
     diagnostics::record("native", "controller_service_created");
     let builder = tauri::Builder::default()
         .manage(controller_service)
-        .manage(controller::game_event_runtime::GameEventRuntime::new(
-            controller_service.clone(),
-        ))
+        .manage(game_event_runtime)
         .manage(telemetry_runtime.clone())
         .manage(learning_host::LearningHost::default())
         .plugin(tauri_plugin_updater::Builder::new().build())
