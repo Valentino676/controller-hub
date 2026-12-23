@@ -53,6 +53,7 @@ type GameProfile = {
   id: string; displayName: string; executableNames: string[];
   preferredStrategy: string; deadzoneLeft: number; deadzoneRight: number;
   invertX: boolean; invertY: boolean;
+  audioCaptureEnabled: boolean;
 };
 type LearningHostStatus = { state: "disabled" | "enabled" | "paused" | "error"; error: string | null };
 
@@ -189,6 +190,7 @@ export default function App() {
   const [learningStatus, setLearningStatus] = useState<LearningHostStatus | null>(null);
   const [learningMessage, setLearningMessage] = useState("");
   const [profileError, setProfileError] = useState("");
+  const [audioConsentBusy, setAudioConsentBusy] = useState(false);
   const [availableUpdate, setAvailableUpdate] = useState<Awaited<ReturnType<typeof check>>>(null);
   const [updateState, setUpdateState] = useState<"idle" | "disabled" | "checking" | "current" | "available" | "installing" | "restarting" | "error">("idle");
   const [updateMessage, setUpdateMessage] = useState("");
@@ -548,6 +550,28 @@ export default function App() {
       setHardwareMessage("Befehl gesendet. Hardware-Verhalten muss noch am Controller geprüft werden.");
     } catch (e) {
       setHardwareMessage(String(e));
+    }
+  };
+
+  const updateAudioCaptureConsent = async (enabled: boolean) => {
+    if (!editingProfile || audioConsentBusy) return;
+    setAudioConsentBusy(true);
+    setProfileError("");
+    try {
+      await invoke("set_game_audio_capture_consent", {
+        profileId: editingProfile.id,
+        enabled,
+      });
+      setEditingProfile((current) => current && current.id === editingProfile.id
+        ? { ...current, audioCaptureEnabled: enabled }
+        : current);
+      setProfiles((current) => current.map((profile) =>
+        profile.id === editingProfile.id ? { ...profile, audioCaptureEnabled: enabled } : profile
+      ));
+    } catch (error) {
+      setProfileError("Audio-Freigabe konnte nicht geändert werden: " + String(error));
+    } finally {
+      setAudioConsentBusy(false);
     }
   };
 
@@ -1182,6 +1206,20 @@ export default function App() {
                 <div className="profile-toggle-row">
                   <label><input type="checkbox" checked={editingProfile.invertX} onChange={(event) => setEditingProfile({ ...editingProfile, invertX: event.target.checked })} /> X-Achse invertieren</label>
                   <label><input type="checkbox" checked={editingProfile.invertY} onChange={(event) => setEditingProfile({ ...editingProfile, invertY: event.target.checked })} /> Y-Achse invertieren</label>
+                </div>
+                <div className="profile-toggle-row">
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={editingProfile.audioCaptureEnabled ?? false}
+                      disabled={audioConsentBusy}
+                      onChange={(event) => void updateAudioCaptureConsent(event.target.checked)}
+                    />
+                    Audio-Analyse für dieses Spiel erlauben
+                  </label>
+                  <span className="tester-footnote">
+                    {audioConsentBusy ? "Audio-Freigabe wird gespeichert …" : "Standardmäßig deaktiviert. Erfasst nur numerische Audio-Merkmale; keine Audioaufnahme wird ohne deine Freigabe gestartet."}
+                  </span>
                 </div>
                 <button className="console-primary-button" onClick={() => void saveProfile()}>Profil speichern</button>
               </section>
