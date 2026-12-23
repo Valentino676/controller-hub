@@ -20,6 +20,7 @@ struct ActiveSession {
     process_id: u32,
     started_at: Instant,
     capture: Option<ProcessAudioCapture>,
+    audio_capture_allowed: bool,
     estimator: VehicleStateEstimator,
     scene: VehicleSceneRegistry,
     latest_features: Option<AudioFeatures>,
@@ -88,68 +89,96 @@ impl FiveMTelemetryRuntime {
             drop(slot);
             return self.set_audio_capture_consent(audio_capture_allowed);
         }
-        *slot = None;
-        let started_at = Instant::now();
-        let (capture, audio_capture_ended, last_error) = if audio_capture_allowed {
-            match ProcessAudioCapture::start(process_id, started_at) {
-                Ok(capture) => (Some(capture), false, None),
-                Err(error) => (None, true, Some(format!("Optionale FiveM-Audioanalyse konnte nicht gestartet werden: {error}"))),
-            }
-        } else {
-            (None, true, None)
-        };
         *slot = Some(ActiveSession {
             process_id,
-            started_at,
-            capture,
+            started_at: Instant::now(),
+            capture: None,
+            audio_capture_allowed: false,
             estimator: VehicleStateEstimator::default(),
             scene: VehicleSceneRegistry::default(),
             latest_features: None,
             native_samples: std::collections::VecDeque::with_capacity(16),
             latest_vehicle_model_hash: None,
-            latest_engine_rev_ratio: None,
             engine_rev_samples: std::collections::VecDeque::with_capacity(16),
+            latest_engine_rev_ratio: None,
             audio_attributor: VehicleAudioAttributor::default(),
-            audio_capture_ended,
-            last_error,
+            audio_capture_ended: true,
+            last_error: None,
         });
+        drop(slot);
+
+        if audio_capture_allowed {
+            self.set_audio_capture_consent(true)?;
+        }
         Ok(())
     }
 
     /// Apply the explicit per-profile audio consent to an active FiveM session.
-    /// The process capture registry shares the physical WASAPI stream with the
-    /// generic session source when both consumers are authorized.
+    /// Capture startup and shutdown happen outside the telemetry-session lock,
+    /// so native bridge events never wait for WASAPI initialization or teardown.
     pub fn set_audio_capture_consent(&self, enabled: bool) -> Result<(), String> {
-        let mut slot = self.session.lock().map_err(|_| "FiveM-Telemetrie-Sperre beschädigt.".to_owned())?;
-        let Some(session) = slot.as_mut() else { return Ok(()); };
+        if !enabled {
+            let capture_to_drop = {
+                let mut slot = self.session.lock()
+                    .map_err(|_| "FiveM-Telemetrie-Sperre beschädigt.".to_owned())?;
+                let Some(session) = slot.as_mut() else { return Ok(()); };
+                session.audio_capture_allowed = false;
+                session.audio_capture_ended = true;
+                session.estimator.reset();
+                session.latest_features = None;
+                session.engine_rev_samples.clear();
+                session.latest_engine_rev_ratio = None;
+                session.audio_attributor.reset();
+                session.scene.remove_source("fivem-process-audio-mix");
+                session.capture.take()
+            };
+            drop(capture_to_drop);
+            return Ok(());
+        }
 
-        if enabled {
-            if session.capture.is_none() {
-                match ProcessAudioCapture::start(session.process_id, session.started_at) {
-                    Ok(capture) => {
-                        session.capture = Some(capture);
-                        session.audio_capture_ended = false;
-                        session.last_error = None;
-                    }
-                    Err(error) => {
-                        session.audio_capture_ended = true;
-                        session.last_error = Some(format!("Optionale FiveM-Audioanalyse konnte nicht gestartet werden: {error}"));
-                        crate::diagnostics::record(
-                            "fivem_telemetry",
-                            &format!("audio_capture_start_failed:{}", error),
-                        );
-                    }
-                }
-            }
-        } else {
-            session.capture = None;
+        let (process_id, started_at) = {
+            let mut slot = self.session.lock()
+                .map_err(|_| "FiveM-Telemetrie-Sperre beschädigt.".to_owned())?;
+            let Some(session) = slot.as_mut() else { return Ok(()); };
+            session.audio_capture_allowed = true;
+            if session.capture.is_some() { return Ok(()); }
             session.audio_capture_ended = true;
-            session.estimator.reset();
-            session.latest_features = None;
-            session.engine_rev_samples.clear();
-            session.latest_engine_rev_ratio = None;
-            session.audio_attributor.reset();
-            session.scene.remove_source("fivem-process-audio-mix");
+            (session.process_id, session.started_at)
+        };
+
+        match ProcessAudioCapture::start(process_id, started_at) {
+            Ok(capture) => {
+                let mut slot = self.session.lock()
+                    .map_err(|_| "FiveM-Telemetrie-Sperre beschädigt.".to_owned())?;
+                if let Some(session) = slot.as_mut().filter(|session|
+                    session.process_id == process_id
+                        && session.started_at == started_at
+                        && session.audio_capture_allowed
+                        && session.capture.is_none()
+                ) {
+                    session.capture = Some(capture);
+                    session.audio_capture_ended = false;
+                    session.last_error = None;
+                }
+                // If consent was revoked or the session changed while WASAPI
+                // initialized, dropping this handle releases the unused subscription.
+            }
+            Err(error) => {
+                let mut slot = self.session.lock()
+                    .map_err(|_| "FiveM-Telemetrie-Sperre beschädigt.".to_owned())?;
+                if let Some(session) = slot.as_mut().filter(|session|
+                    session.process_id == process_id
+                        && session.started_at == started_at
+                        && session.audio_capture_allowed
+                ) {
+                    session.audio_capture_ended = true;
+                    session.last_error = Some(format!("Optionale FiveM-Audioanalyse konnte nicht gestartet werden: {error}"));
+                }
+                crate::diagnostics::record(
+                    "fivem_telemetry",
+                    &format!("audio_capture_start_failed:{}", error),
+                );
+            }
         }
         Ok(())
     }
