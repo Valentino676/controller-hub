@@ -355,12 +355,19 @@ impl EventProcessor {
     }
 
     fn prune_ids(&mut self, now_ms: u64) {
-        while self.recent_ids.front().is_some_and(|(_, seen_at)| {
-            now_ms.saturating_sub(*seen_at) > DEDUPLICATION_WINDOW_MS
-        }) {
-            if let Some((expired, _)) = self.recent_ids.pop_front() {
-                self.seen_ids.remove(&expired);
+        // Receipt timestamps can arrive out of order when concurrent callers
+        // capture them before taking the processor lock. Scan the bounded cache
+        // rather than assuming the deque is timestamp-sorted.
+        let mut expired_ids = Vec::new();
+        self.recent_ids.retain(|(key, seen_at)| {
+            let keep = now_ms.saturating_sub(*seen_at) <= DEDUPLICATION_WINDOW_MS;
+            if !keep {
+                expired_ids.push(key.clone());
             }
+            keep
+        });
+        for key in expired_ids {
+            self.seen_ids.remove(&key);
         }
     }
 }
@@ -684,6 +691,23 @@ mod tests {
             Arc::new(NamedAdapter("adapter-overflow".into())),
             SourceTrust::Unverified
         ).is_err());
+    }
+
+    #[test]
+    fn deduplication_prunes_expired_ids_even_when_receipt_times_arrive_out_of_order() {
+        let mut processor = EventProcessor::default();
+        assert!(processor.ingest(event("newer-first", 1, 20_000), 20_000).is_ok());
+        assert!(processor.ingest(event("older-second", 2, 5_000), 5_000).is_ok());
+
+        let mut retry = event("older-second", 3, 16_000);
+        assert!(processor.ingest(retry.clone(), 16_000).is_ok());
+        retry.event_id = Some("newer-first".into());
+        retry.sequence = Some(4);
+        retry.occurred_at_unix_ms = Some(16_001);
+        assert_eq!(
+            processor.ingest(retry, 16_001),
+            Err(EventRejectReason::Duplicate)
+        );
     }
 
 }
