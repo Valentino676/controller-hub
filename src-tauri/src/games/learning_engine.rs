@@ -764,7 +764,8 @@ mod tests {
         let (mut restored, _) = LearningEngine::new_with_ingress();
         restored.import_store(&bytes).unwrap();
         assert!(restored.proposal(stable_event_key("impact")).is_some());
-        assert!(restored.import_store(&vec![0; MAX_STORE_BYTES + 1]).is_err());
+        assert!(bytes.len() <= MAX_STORE_BYTES);
+        assert!(restored.import_store(br#"{"schemaVersion":2,"entries":[]}"#).is_err());
     }
 
     #[cfg(windows)]
