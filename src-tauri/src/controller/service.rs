@@ -190,27 +190,36 @@ fn record_haptic_completion(
     completion: HapticOutputCompletion,
     learning_ingress: Option<&LearningIngress>,
     learning_enabled: bool,
-) {
-    if learning_enabled {
+) -> Option<SubmitResult> {
+    let submit_result = if learning_enabled {
         if let (Some(ingress), Some(context)) = (learning_ingress, completion.learning_context.as_ref()) {
-        let result = ingress.submit(
-            &context.event_type,
-            context.effective_confidence,
-            HapticOutcome {
-                applied_intensity: completion.applied_intensity,
-                technical: HapticTechnicalMetrics {
-                    delivered: completion.delivered,
-                    deadline_missed: completion.deadline_missed,
-                    dispatch_latency_ms: completion.dispatch_latency_ms,
+            Some(ingress.submit(
+                &context.event_type,
+                context.effective_confidence,
+                HapticOutcome {
+                    applied_intensity: completion.applied_intensity,
+                    technical: HapticTechnicalMetrics {
+                        delivered: completion.delivered,
+                        deadline_missed: completion.deadline_missed,
+                        dispatch_latency_ms: completion.dispatch_latency_ms,
+                    },
+                    user_feedback: None,
                 },
-                user_feedback: None,
-            },
-        );
-            if !matches!(result, SubmitResult::Queued | SubmitResult::Disabled | SubmitResult::Paused | SubmitResult::LowConfidence) {
-                LEARNING_OBSERVATION_DROPS.fetch_add(1, Ordering::Relaxed);
-            }
+            ))
+        } else {
+            None
         }
+    } else {
+        None
+    };
+
+    if submit_result.is_some_and(|result| !matches!(
+        result,
+        SubmitResult::Queued | SubmitResult::Disabled | SubmitResult::Paused | SubmitResult::LowConfidence
+    )) {
+        LEARNING_OBSERVATION_DROPS.fetch_add(1, Ordering::Relaxed);
     }
+
     // Successful rumble completions are the normal hot path. Do not perform
     // synchronous file I/O for every pulse on the Haptic Worker; retain
     // diagnostics only for exceptional delivery outcomes.
@@ -227,6 +236,7 @@ fn record_haptic_completion(
             ),
         );
     }
+    submit_result
 }
 
 struct HapticWorkerHandle {
@@ -1024,6 +1034,89 @@ fn parse_input_report(data: &[u8], bus: hidapi::BusType) -> Option<ControllerInp
 mod tests {
     use super::{ControllerService, LatencyAccumulator};
     use std::thread;
+
+    fn completion(delivered: bool, context: Option<crate::haptics::HapticLearningContext>) -> super::HapticOutputCompletion {
+        super::HapticOutputCompletion {
+            request_id: 17,
+            delivered,
+            deadline_missed: false,
+            dispatch_latency_ms: 2.5,
+            error: (!delivered).then(|| "simulated HID write failure".to_string()),
+            learning_context: context,
+            applied_intensity: 0.72,
+        }
+    }
+
+    fn enabled_learning() -> (crate::learning_engine::LearningEngine, crate::learning_engine::LearningIngress) {
+        let (mut engine, ingress, receiver) = crate::learning_engine::LearningEngine::new_with_worker_wake();
+        engine.set_enabled(true);
+        drop(receiver);
+        (engine, ingress)
+    }
+
+    fn damage_context() -> crate::haptics::HapticLearningContext {
+        crate::haptics::HapticLearningContext {
+            event_type: "player.damage".into(),
+            effective_confidence: 0.9,
+        }
+    }
+
+    #[test]
+    fn successful_hid_completion_is_queued_as_learning_observation() {
+        let (_engine, ingress) = enabled_learning();
+        assert_eq!(
+            super::record_haptic_completion(completion(true, Some(damage_context())), Some(&ingress), true),
+            Some(crate::learning_engine::SubmitResult::Queued),
+        );
+    }
+
+    #[test]
+    fn failed_hid_write_is_queued_as_failed_technical_observation() {
+        let (_engine, ingress) = enabled_learning();
+        assert_eq!(
+            super::record_haptic_completion(completion(false, Some(damage_context())), Some(&ingress), true),
+            Some(crate::learning_engine::SubmitResult::Queued),
+        );
+    }
+
+    #[test]
+    fn disabled_learning_does_not_submit_a_completion_observation() {
+        let (_engine, ingress) = enabled_learning();
+        assert_eq!(
+            super::record_haptic_completion(completion(true, Some(damage_context())), Some(&ingress), false),
+            None,
+        );
+    }
+
+    #[test]
+    fn missing_event_context_never_creates_a_learning_observation() {
+        let (_engine, ingress) = enabled_learning();
+        assert_eq!(
+            super::record_haptic_completion(completion(true, None), Some(&ingress), true),
+            None,
+        );
+    }
+
+    #[test]
+    fn full_learning_queue_drops_observation_without_waiting_for_worker() {
+        let (_engine, ingress) = enabled_learning();
+        let outcome = crate::learning_engine::HapticOutcome {
+            applied_intensity: 0.5,
+            technical: crate::learning_engine::HapticTechnicalMetrics {
+                delivered: true,
+                deadline_missed: false,
+                dispatch_latency_ms: 1.0,
+            },
+            user_feedback: None,
+        };
+        for _ in 0..crate::learning_engine::MAX_PENDING_OBSERVATIONS {
+            assert_eq!(ingress.submit("player.damage", 0.9, outcome), crate::learning_engine::SubmitResult::Queued);
+        }
+        assert_eq!(
+            super::record_haptic_completion(completion(true, Some(damage_context())), Some(&ingress), true),
+            Some(crate::learning_engine::SubmitResult::QueueFull),
+        );
+    }
 
     #[test]
     fn one_worker_services_parallel_status_requests() {
