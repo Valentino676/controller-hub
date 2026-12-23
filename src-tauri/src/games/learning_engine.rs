@@ -686,7 +686,7 @@ mod tests {
         assert_eq!(ingress.submit(&accepted_event(), HapticOutcome {
             applied_intensity: 0.5, quality_score: 0.9,
         }), SubmitResult::Paused);
-        assert_eq!(engine.process_pending(safe_snapshot(), 8), ProcessResult::Paused);
+        assert_eq!(engine.process_pending_with_snapshot(safe_snapshot(), 8), ProcessResult::Paused);
         engine.resume_with_snapshot(safe_snapshot()).unwrap();
         assert_eq!(engine.state(), LearningState::Enabled);
     }
@@ -699,7 +699,7 @@ mod tests {
         ] {
             let (mut engine, _) = LearningEngine::new_with_ingress();
             engine.set_enabled(true);
-            assert_eq!(engine.process_pending(overloaded, 8), ProcessResult::ResourceLimitReached);
+            assert_eq!(engine.process_pending_with_snapshot(overloaded, 8), ProcessResult::ResourceLimitReached);
             assert_eq!(engine.state(), LearningState::PausedByBudget);
         }
     }
@@ -713,8 +713,8 @@ mod tests {
             ingress.submit(&event, HapticOutcome { applied_intensity: 0.7, quality_score: 0.9 });
         }
         assert_eq!(engine.process_pending_with_snapshot(safe_snapshot(), MAX_BATCH_SIZE), ProcessResult::Processed(8));
-        assert_eq!(engine.process_pending(safe_snapshot(), MAX_BATCH_SIZE), ProcessResult::Processed(8));
-        assert_eq!(engine.process_pending(safe_snapshot(), MAX_BATCH_SIZE), ProcessResult::Processed(4));
+        assert_eq!(engine.process_pending_with_snapshot(safe_snapshot(), MAX_BATCH_SIZE), ProcessResult::Processed(8));
+        assert_eq!(engine.process_pending_with_snapshot(safe_snapshot(), MAX_BATCH_SIZE), ProcessResult::Processed(4));
         let before = engine.proposal(stable_event_key("impact")).unwrap();
         engine.set_enabled(false);
         assert_eq!(engine.state(), LearningState::Disabled);
@@ -741,11 +741,11 @@ mod tests {
                 applied_intensity: 0.7, quality_score: 0.9,
             }), SubmitResult::Queued);
         }
-        assert_eq!(engine.process_pending(safe_snapshot(), MAX_BATCH_SIZE), ProcessResult::Processed(MAX_BATCH_SIZE));
+        assert_eq!(engine.process_pending_with_snapshot(safe_snapshot(), MAX_BATCH_SIZE), ProcessResult::Processed(MAX_BATCH_SIZE));
         assert!(engine.proposal(stable_event_key("impact")).is_none());
-        assert_eq!(engine.process_pending(safe_snapshot(), MAX_BATCH_SIZE), ProcessResult::Processed(MAX_BATCH_SIZE));
+        assert_eq!(engine.process_pending_with_snapshot(safe_snapshot(), MAX_BATCH_SIZE), ProcessResult::Processed(MAX_BATCH_SIZE));
         assert!(engine.proposal(stable_event_key("impact")).is_none());
-        assert_eq!(engine.process_pending(safe_snapshot(), MAX_BATCH_SIZE), ProcessResult::Processed(4));
+        assert_eq!(engine.process_pending_with_snapshot(safe_snapshot(), MAX_BATCH_SIZE), ProcessResult::Processed(4));
         let proposal = engine.proposal(stable_event_key("impact")).unwrap();
         assert_eq!(proposal.successful_samples, MIN_SUCCESSFUL_SAMPLES);
         assert!((proposal.suggested_intensity - 0.7).abs() < 0.001);
@@ -759,7 +759,7 @@ mod tests {
         for _ in 0..MIN_SUCCESSFUL_SAMPLES {
             ingress.submit(&event, HapticOutcome { applied_intensity: 0.6, quality_score: 0.9 });
         }
-        while engine.process_pending(safe_snapshot(), MAX_BATCH_SIZE) == ProcessResult::Processed(MAX_BATCH_SIZE) {}
+        while engine.process_pending_with_snapshot(safe_snapshot(), MAX_BATCH_SIZE) == ProcessResult::Processed(MAX_BATCH_SIZE) {}
         let bytes = engine.export_store().unwrap();
         let (mut restored, _) = LearningEngine::new_with_ingress();
         restored.import_store(&bytes).unwrap();
