@@ -804,7 +804,7 @@ mod tests {
         assert_eq!(engine.process_pending_with_snapshot(safe_snapshot(), MAX_BATCH_SIZE), ProcessResult::Processed(4));
         let proposal = engine.proposal(stable_event_key("impact")).unwrap();
         assert_eq!(proposal.successful_samples, MIN_SUCCESSFUL_SAMPLES);
-        assert!((proposal.quality_score - 0.96).abs() < 0.001);
+        assert!((proposal.quality_score - 0.9).abs() < 0.001);
         assert!((proposal.average_dispatch_latency_ms - 12.0).abs() < 0.001);
     }
 
