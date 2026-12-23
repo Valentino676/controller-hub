@@ -11,6 +11,7 @@ use std::mem::size_of;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, TryLockError};
+use std::time::Instant;
 
 pub const MAX_PENDING_OBSERVATIONS: usize = 64;
 pub const MAX_MODEL_ENTRIES: usize = 64;
@@ -21,6 +22,8 @@ pub const CPU_AVERAGE_LIMIT_PERCENT: f32 = 1.0;
 pub const CPU_PEAK_LIMIT_PERCENT: f32 = 5.0;
 pub const CPU_AVERAGE_WINDOW_MS: u32 = 60_000;
 pub const CPU_PEAK_WINDOW_MS: u32 = 2_000;
+const CPU_AVERAGE_WINDOW_TICKS: u64 = 600_000_000;
+const CPU_PEAK_WINDOW_TICKS: u64 = 20_000_000;
 pub const MIN_SUCCESSFUL_SAMPLES: u32 = 20;
 const MIN_EVENT_CONFIDENCE: f32 = 0.65;
 const MIN_POSITIVE_FEEDBACK: f32 = 0.65;
@@ -149,6 +152,115 @@ struct Observation {
 }
 
 #[derive(Clone)]
+
+/// Fixed-size CPU accounting for the dedicated learning worker. Windows thread
+/// CPU time is used instead of total machine load; no polling thread is created.
+#[derive(Default)]
+struct WorkerCpuMonitor {
+    origin: Option<Instant>,
+    current_second: u64,
+    last_cpu_ticks: Option<u64>,
+    thread_id: Option<u32>,
+    buckets: [u64; 60],
+}
+
+impl WorkerCpuMonitor {
+    fn snapshot(&mut self, engine_memory_bytes: usize) -> Option<ResourceSnapshot> {
+        let (thread_id, cpu_ticks) = current_thread_cpu_usage()?;
+        if self.thread_id.is_some_and(|known| known != thread_id) {
+            return None;
+        }
+        self.thread_id = Some(thread_id);
+        let now = Instant::now();
+        let origin = *self.origin.get_or_insert(now);
+        let second = now.duration_since(origin).as_secs();
+
+        let Some(previous_ticks) = self.last_cpu_ticks.replace(cpu_ticks) else {
+            self.current_second = second;
+            return Some(ResourceSnapshot {
+                sample_age_ms: 0,
+                average_window_ms: CPU_AVERAGE_WINDOW_MS,
+                peak_window_ms: CPU_PEAK_WINDOW_MS,
+                cpu_average_percent: 0.0,
+                cpu_peak_percent: 0.0,
+                engine_memory_bytes,
+            });
+        };
+
+        let elapsed_seconds = second.saturating_sub(self.current_second);
+        if elapsed_seconds >= 60 {
+            self.buckets.fill(0);
+        } else {
+            for step in 1..=elapsed_seconds {
+                let expired = ((self.current_second + step) % 60) as usize;
+                self.buckets[expired] = 0;
+            }
+        }
+        self.current_second = second;
+        let current_bucket = (second % 60) as usize;
+        self.buckets[current_bucket] =
+            self.buckets[current_bucket].saturating_add(cpu_ticks.saturating_sub(previous_ticks));
+
+        let total_ticks = self.buckets.iter().copied().fold(0u64, u64::saturating_add);
+        let previous_bucket = ((second + 59) % 60) as usize;
+        let peak_ticks = self.buckets[current_bucket].saturating_add(self.buckets[previous_bucket]);
+        Some(ResourceSnapshot {
+            sample_age_ms: 0,
+            average_window_ms: CPU_AVERAGE_WINDOW_MS,
+            peak_window_ms: CPU_PEAK_WINDOW_MS,
+            cpu_average_percent: (total_ticks as f64 / CPU_AVERAGE_WINDOW_TICKS as f64 * 100.0) as f32,
+            cpu_peak_percent: (peak_ticks as f64 / CPU_PEAK_WINDOW_TICKS as f64 * 100.0) as f32,
+            engine_memory_bytes,
+        })
+    }
+}
+
+#[cfg(windows)]
+fn current_thread_cpu_usage() -> Option<(u32, u64)> {
+    #[repr(C)]
+    struct FileTime {
+        low: u32,
+        high: u32,
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentThread() -> isize;
+        fn GetCurrentThreadId() -> u32;
+        fn GetThreadTimes(
+            thread: isize,
+            creation: *mut FileTime,
+            exit: *mut FileTime,
+            kernel: *mut FileTime,
+            user: *mut FileTime,
+        ) -> i32;
+    }
+
+    let mut creation = FileTime { low: 0, high: 0 };
+    let mut exit = FileTime { low: 0, high: 0 };
+    let mut kernel = FileTime { low: 0, high: 0 };
+    let mut user = FileTime { low: 0, high: 0 };
+    let success = unsafe {
+        GetThreadTimes(
+            GetCurrentThread(),
+            &mut creation,
+            &mut exit,
+            &mut kernel,
+            &mut user,
+        )
+    };
+    if success == 0 {
+        return None;
+    }
+    let kernel_ticks = ((kernel.high as u64) << 32) | kernel.low as u64;
+    let user_ticks = ((user.high as u64) << 32) | user.low as u64;
+    Some((unsafe { GetCurrentThreadId() }, kernel_ticks.saturating_add(user_ticks)))
+}
+
+#[cfg(not(windows))]
+fn current_thread_cpu_usage() -> Option<(u32, u64)> {
+    None
+}
+
 pub struct LearningIngress {
     queue: Arc<Mutex<VecDeque<Observation>>>,
     state: Arc<AtomicU8>,
@@ -210,6 +322,7 @@ pub struct LearningEngine {
     ingress: LearningIngress,
     state: Arc<AtomicU8>,
     store: LearningStore,
+    resource_monitor: WorkerCpuMonitor,
 }
 
 impl Default for LearningEngine {
@@ -223,7 +336,7 @@ impl LearningEngine {
         let queue = Arc::new(Mutex::new(VecDeque::with_capacity(MAX_PENDING_OBSERVATIONS)));
         let state = Arc::new(AtomicU8::new(STATE_DISABLED));
         let ingress = LearningIngress { queue: Arc::clone(&queue), state: Arc::clone(&state) };
-        Self { queue, ingress, state, store: LearningStore::default() }
+        Self { queue, ingress, state, store: LearningStore::default(), resource_monitor: WorkerCpuMonitor::default() }
     }
 
     /// Returns a cloneable ingress handle for accepted-event consumers.
@@ -256,7 +369,16 @@ impl LearningEngine {
 
     /// Resume after a resource-triggered pause only after a fresh sample is safe.
     /// This is intentionally explicit; the engine never self-reactivates.
-    pub fn resume(&mut self, snapshot: ResourceSnapshot) -> Result<(), ProcessResult> {
+    pub fn resume(&mut self) -> Result<(), ProcessResult> {
+        if self.state() != LearningState::PausedByBudget {
+            return Err(ProcessResult::Disabled);
+        }
+        let snapshot = self.resource_monitor.snapshot(self.estimated_memory_bytes())
+            .ok_or(ProcessResult::InvalidResourceSample)?;
+        self.resume_with_snapshot(snapshot)
+    }
+
+    fn resume_with_snapshot(&mut self, snapshot: ResourceSnapshot) -> Result<(), ProcessResult> {
         if self.state() != LearningState::PausedByBudget {
             return Err(ProcessResult::Disabled);
         }
@@ -272,7 +394,7 @@ impl LearningEngine {
 
     /// Process at most eight compact observations. The caller must schedule this
     /// only when spare resources are available and must measure the worker itself.
-    pub fn process_pending(
+    fn process_pending_with_snapshot(
         &mut self,
         snapshot: ResourceSnapshot,
         max_items: usize,
@@ -303,6 +425,41 @@ impl LearningEngine {
             let Some(observation) = queue.pop_front() else { break; };
             self.update_model(observation);
             processed += 1;
+        }
+        ProcessResult::Processed(processed)
+    }
+
+    /// Measure this worker's own CPU time and process a small batch. Must be called
+    /// repeatedly from one dedicated low-priority worker thread on Windows.
+    /// Thread migration or unavailable measurements fail closed.
+    pub fn process_pending_measured(&mut self, max_items: usize) -> ProcessResult {
+        if self.state() == LearningState::Disabled {
+            return ProcessResult::Disabled;
+        }
+        if self.state() == LearningState::PausedByBudget {
+            return ProcessResult::Paused;
+        }
+        let limit = max_items.min(MAX_BATCH_SIZE);
+        let mut processed = 0;
+        while processed < limit {
+            let Some(snapshot) = self.resource_monitor.snapshot(self.estimated_memory_bytes()) else {
+                self.pause_and_clear();
+                return ProcessResult::InvalidResourceSample;
+            };
+            let result = self.process_pending_with_snapshot(snapshot, 1);
+            match result {
+                ProcessResult::Processed(0) => break,
+                ProcessResult::Processed(count) => processed += count,
+                other => return other,
+            }
+            let Some(after_work) = self.resource_monitor.snapshot(self.estimated_memory_bytes()) else {
+                self.pause_and_clear();
+                return ProcessResult::InvalidResourceSample;
+            };
+            if !after_work.within_limits() {
+                self.pause_and_clear();
+                return ProcessResult::ResourceLimitReached;
+            }
         }
         ProcessResult::Processed(processed)
     }
@@ -361,6 +518,7 @@ impl LearningEngine {
     pub fn estimated_memory_bytes(&self) -> usize {
         MAX_PENDING_OBSERVATIONS * size_of::<Observation>()
             + MAX_MODEL_ENTRIES * size_of::<ModelEntry>()
+            + size_of::<WorkerCpuMonitor>()
             + size_of::<Self>()
     }
 
@@ -471,7 +629,7 @@ mod tests {
         assert_eq!(ingress.submit(&accepted_event(), HapticOutcome {
             applied_intensity: 0.5, quality_score: 0.9,
         }), SubmitResult::Disabled);
-        assert_eq!(engine.process_pending(safe_snapshot(), 8), ProcessResult::Disabled);
+        assert_eq!(engine.process_pending_with_snapshot(safe_snapshot(), 8), ProcessResult::Disabled);
     }
 
     #[test]
@@ -521,7 +679,7 @@ mod tests {
         engine.set_enabled(true);
         let mut overloaded = safe_snapshot();
         overloaded.cpu_average_percent = CPU_AVERAGE_LIMIT_PERCENT + 0.1;
-        assert_eq!(engine.process_pending(overloaded, 8), ProcessResult::ResourceLimitReached);
+        assert_eq!(engine.process_pending_with_snapshot(overloaded, 8), ProcessResult::ResourceLimitReached);
         assert_eq!(engine.state(), LearningState::PausedByBudget);
         engine.set_enabled(true);
         assert_eq!(engine.state(), LearningState::PausedByBudget);
@@ -529,7 +687,7 @@ mod tests {
             applied_intensity: 0.5, quality_score: 0.9,
         }), SubmitResult::Paused);
         assert_eq!(engine.process_pending(safe_snapshot(), 8), ProcessResult::Paused);
-        engine.resume(safe_snapshot()).unwrap();
+        engine.resume_with_snapshot(safe_snapshot()).unwrap();
         assert_eq!(engine.state(), LearningState::Enabled);
     }
 
@@ -554,7 +712,7 @@ mod tests {
         for _ in 0..MIN_SUCCESSFUL_SAMPLES {
             ingress.submit(&event, HapticOutcome { applied_intensity: 0.7, quality_score: 0.9 });
         }
-        assert_eq!(engine.process_pending(safe_snapshot(), MAX_BATCH_SIZE), ProcessResult::Processed(8));
+        assert_eq!(engine.process_pending_with_snapshot(safe_snapshot(), MAX_BATCH_SIZE), ProcessResult::Processed(8));
         assert_eq!(engine.process_pending(safe_snapshot(), MAX_BATCH_SIZE), ProcessResult::Processed(8));
         assert_eq!(engine.process_pending(safe_snapshot(), MAX_BATCH_SIZE), ProcessResult::Processed(4));
         let before = engine.proposal(stable_event_key("impact")).unwrap();
@@ -569,7 +727,7 @@ mod tests {
         engine.set_enabled(true);
         let mut stale = safe_snapshot();
         stale.sample_age_ms = 1_001;
-        assert_eq!(engine.process_pending(stale, 8), ProcessResult::InvalidResourceSample);
+        assert_eq!(engine.process_pending_with_snapshot(stale, 8), ProcessResult::InvalidResourceSample);
         assert_eq!(engine.state(), LearningState::PausedByBudget);
     }
 
