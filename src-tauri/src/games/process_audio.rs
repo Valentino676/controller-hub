@@ -90,6 +90,9 @@ mod platform {
             let registry = CAPTURES.get_or_init(|| Mutex::new(HashMap::new()));
             let mut captures = registry.lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
+            // Prune dead weak entries so the registry stays bounded across
+            // many short-lived game processes with different PIDs.
+            captures.retain(|_, capture| capture.strong_count() > 0);
             let (sender, receiver) = mpsc::sync_channel(4);
 
             if let Some(shared) = subscribe_existing(&mut captures, process_id, sender.clone()) {
