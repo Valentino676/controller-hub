@@ -1,0 +1,194 @@
+//! Game-independent process-to-session lifecycle coordination.
+//!
+//! Process discovery updates session state. Audio capture is started only when
+//! the matching profile explicitly opts in; it is stopped when the process exits
+//! or consent is revoked. This worker is separate from process polling and HID.
+use crate::controller::game_event_runtime::GameEventRuntime;
+use crate::games::process_audio_adapter::ProcessAudioFeatureMonitor;
+use crate::games::process_lifecycle_adapter::{ProcessIdentity, ProcessLifecycleChange};
+use crate::games::profile::GameProfile;
+use std::collections::HashMap;
+use std::sync::mpsc::{self, SyncSender};
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
+
+enum CoordinatorMessage {
+    ProcessChanged(ProcessLifecycleChange),
+    ProfilesUpdated(Vec<GameProfile>),
+    Shutdown,
+}
+
+pub struct GameSessionCoordinator {
+    sender: SyncSender<CoordinatorMessage>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl GameSessionCoordinator {
+    pub fn new(
+        runtime: Arc<GameEventRuntime>,
+        profiles: Vec<GameProfile>,
+    ) -> Result<Self, String> {
+        let (sender, receiver) = mpsc::sync_channel::<CoordinatorMessage>(64);
+        let worker = thread::Builder::new()
+            .name("game-session-coordinator".into())
+            .spawn(move || {
+                let mut profiles = profiles;
+                let mut active: HashMap<u32, ProcessIdentity> = HashMap::new();
+                let mut audio_sessions: HashMap<u32, ProcessAudioFeatureMonitor> = HashMap::new();
+
+                while let Ok(message) = receiver.recv() {
+                    match message {
+                        CoordinatorMessage::ProcessChanged(ProcessLifecycleChange::Started(process)) => {
+                            let duplicate = active.get(&process.pid)
+                                .is_some_and(|existing| existing.executable.eq_ignore_ascii_case(&process.executable));
+                            if duplicate { continue; }
+                            if active.insert(process.pid, process.clone()).is_some() {
+                                audio_sessions.remove(&process.pid);
+                            }
+                            if profile_for_process(&profiles, &process).is_some_and(|profile| profile.audio_capture_enabled) {
+                                start_audio_session(process.pid, &runtime, &mut audio_sessions);
+                            }
+                        }
+                        CoordinatorMessage::ProcessChanged(ProcessLifecycleChange::Exited(process)) => {
+                            if active.get(&process.pid).is_some_and(|existing| {
+                                existing.executable.eq_ignore_ascii_case(&process.executable)
+                            }) {
+                                active.remove(&process.pid);
+                                audio_sessions.remove(&process.pid);
+                            }
+                        }
+                        CoordinatorMessage::ProfilesUpdated(updated) => {
+                            profiles = updated;
+                            // Reconcile active sessions immediately when consent changes.
+                            let active_processes = active.values().cloned().collect::<Vec<_>>();
+                            for process in active_processes {
+                                let allowed = profile_for_process(&profiles, &process)
+                                    .is_some_and(|profile| profile.audio_capture_enabled);
+                                if allowed {
+                                    if !audio_sessions.contains_key(&process.pid) {
+                                        start_audio_session(process.pid, &runtime, &mut audio_sessions);
+                                    }
+                                } else {
+                                    audio_sessions.remove(&process.pid);
+                                }
+                            }
+                        }
+                        CoordinatorMessage::Shutdown => break,
+                    }
+                }
+                // Dropping the map stops and joins every capture/publisher worker.
+                drop(audio_sessions);
+            })
+            .map_err(|error| format!("Game-session coordinator could not start: {error}"))?;
+
+        Ok(Self { sender, worker: Some(worker) })
+    }
+
+    /// Observer callback consumed by the process lifecycle monitor. The
+    /// bounded queue prevents unbounded growth; send is off the HID path.
+    pub fn observer(&self) -> Arc<dyn Fn(ProcessLifecycleChange) + Send + Sync> {
+        let sender = self.sender.clone();
+        Arc::new(move |change| {
+            if sender.send(CoordinatorMessage::ProcessChanged(change)).is_err() {
+                crate::diagnostics::record("game_sessions", "coordinator_channel_closed");
+            }
+        })
+    }
+
+    pub fn update_profiles(&self, profiles: Vec<GameProfile>) -> Result<(), String> {
+        self.sender.try_send(CoordinatorMessage::ProfilesUpdated(profiles))
+            .map_err(|error| format!("Game-session profile update queue unavailable: {error}"))
+    }
+}
+
+impl Drop for GameSessionCoordinator {
+    fn drop(&mut self) {
+        let _ = self.sender.send(CoordinatorMessage::Shutdown);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+fn profile_for_process<'a>(profiles: &'a [GameProfile], process: &ProcessIdentity) -> Option<&'a GameProfile> {
+    profiles.iter().find(|profile| {
+        profile.executable_names.iter().any(|name| name.eq_ignore_ascii_case(&process.executable))
+    })
+}
+
+fn start_audio_session(
+    process_id: u32,
+    runtime: &Arc<GameEventRuntime>,
+    sessions: &mut HashMap<u32, ProcessAudioFeatureMonitor>,
+) {
+    match ProcessAudioFeatureMonitor::start(process_id, Arc::clone(runtime)) {
+        Ok(session) => {
+            sessions.insert(process_id, session);
+            crate::diagnostics::record("game_sessions", &format!("audio_capture_started:{process_id}"));
+        }
+        Err(error) => {
+            crate::diagnostics::record(
+                "game_sessions",
+                &format!("audio_capture_start_failed:{process_id}:{error}"),
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::controller::ControllerService;
+
+    fn profile(audio_capture_enabled: bool) -> GameProfile {
+        GameProfile {
+            id: "sample-game".into(),
+            display_name: "Sample Game".into(),
+            executable_names: vec!["sample.exe".into()],
+            preferred_strategy: "native_first".into(),
+            deadzone_left: 0.05,
+            deadzone_right: 0.05,
+            invert_x: false,
+            invert_y: false,
+            audio_capture_enabled,
+        }
+    }
+
+    #[test]
+    fn audio_capture_is_disabled_by_default_for_legacy_profile_json() {
+        let raw = r#"{
+            "id":"sample-game",
+            "displayName":"Sample Game",
+            "executableNames":["sample.exe"],
+            "preferredStrategy":"native_first",
+            "deadzoneLeft":0.05,
+            "deadzoneRight":0.05,
+            "invertX":false,
+            "invertY":false
+        }"#;
+        let parsed: GameProfile = serde_json::from_str(raw).expect("legacy profile should load");
+        assert!(!parsed.audio_capture_enabled);
+    }
+
+    #[test]
+    fn matching_is_case_insensitive_and_requires_exact_executable_name() {
+        let profiles = vec![profile(true)];
+        assert!(profile_for_process(&profiles, &ProcessIdentity {
+            pid: 44, executable: "SAMPLE.EXE".into(),
+        }).is_some());
+        assert!(profile_for_process(&profiles, &ProcessIdentity {
+            pid: 44, executable: "sample-helper.exe".into(),
+        }).is_none());
+    }
+
+    #[test]
+    fn coordinator_accepts_profile_updates_without_starting_capture_by_default() {
+        let service = ControllerService::new().expect("controller service should initialize");
+        let runtime = Arc::new(GameEventRuntime::new(service));
+        let coordinator = GameSessionCoordinator::new(runtime, vec![profile(false)])
+            .expect("coordinator should start");
+        coordinator.update_profiles(vec![profile(false)])
+            .expect("profile update should enqueue");
+        drop(coordinator);
+    }
+}
