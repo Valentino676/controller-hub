@@ -540,7 +540,7 @@ mod haptic_completion_tests {
         let queued_at = Instant::now();
         let deadline = queued_at + Duration::from_millis(500);
         let completed_at = deadline + Duration::from_millis(1);
-        let completion = make_haptic_completion(7, queued_at, deadline, completed_at, Ok(()));
+        let completion = make_haptic_completion(7, queued_at, deadline, completed_at, Ok(()), None, 0.0);
         assert!(completion.delivered);
         assert!(completion.deadline_missed);
         assert!(completion.dispatch_latency_ms >= 501.0);
@@ -554,6 +554,8 @@ mod haptic_completion_tests {
         let completion = make_haptic_completion(
             8, queued_at, deadline, queued_at + Duration::from_millis(4),
             Err("simulated HID write failure".into()),
+            None,
+            0.0,
         );
         assert!(!completion.delivered);
         assert!(!completion.deadline_missed);
