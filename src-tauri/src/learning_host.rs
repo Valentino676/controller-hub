@@ -109,6 +109,16 @@ impl LearningHost {
         let worker = match thread::Builder::new()
             .name("controller-hub-learning".into())
             .spawn(move || {
+                // Keep background learning below normal application priority so it
+                // cannot compete aggressively with controller input or haptics.
+                if let Err(error) = set_worker_priority() {
+                    panic_ingress.disable_after_worker_failure();
+                    if let Ok(mut last) = panic_error.lock() {
+                        *last = Some(format!("Learning worker priority could not be lowered: {error}"));
+                    }
+                    panic_state.store(HOST_ERROR, Ordering::Release);
+                    return;
+                }
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     run_worker(engine, receiver, worker_stop, worker_path, state, last_error);
                 }));
@@ -177,6 +187,32 @@ impl Drop for LearningHostInner {
             let _ = worker.join();
         }
     }
+}
+
+#[cfg(windows)]
+fn set_worker_priority() -> std::io::Result<()> {
+    use std::ffi::c_void;
+    const THREAD_PRIORITY_BELOW_NORMAL: i32 = -1;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentThread() -> *mut c_void;
+        fn SetThreadPriority(thread: *mut c_void, priority: i32) -> i32;
+    }
+
+    let result = unsafe {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL)
+    };
+    if result == 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(not(windows))]
+fn set_worker_priority() -> std::io::Result<()> {
+    Ok(())
 }
 
 fn run_worker(
