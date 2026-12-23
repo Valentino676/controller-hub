@@ -24,6 +24,9 @@ pub struct LearningHost {
 struct LearningHostInner {
     state: Arc<AtomicU8>,
     last_error: Arc<Mutex<Option<String>>>,
+    // Serialize full enable/disable transitions, including joining the old worker.
+    // Without this guard, a concurrent enable could race the previous worker's final store write.
+    transition: Mutex<()>,
     lifecycle: Mutex<WorkerLifecycle>,
 }
 
@@ -40,6 +43,7 @@ impl Default for LearningHost {
             inner: Arc::new(LearningHostInner {
                 state: Arc::new(AtomicU8::new(HOST_DISABLED)),
                 last_error: Arc::new(Mutex::new(None)),
+                transition: Mutex::new(()),
                 lifecycle: Mutex::new(WorkerLifecycle::default()),
             }),
         }
@@ -77,6 +81,8 @@ impl LearningHost {
     }
 
     fn start(&self, store_path: PathBuf) -> Result<(), String> {
+        let _transition = self.inner.transition.lock()
+            .map_err(|_| "Learning transition lock is unavailable".to_string())?;
         let mut lifecycle = self.inner.lifecycle.lock()
             .map_err(|_| "Learning lifecycle lock is unavailable".to_string())?;
 
@@ -94,7 +100,13 @@ impl LearningHost {
         }
 
         let (mut engine, ingress, receiver) = LearningEngine::new_with_worker_wake();
-        load_store(&mut engine, &store_path)?;
+        if let Err(error) = load_store(&mut engine, &store_path) {
+            if let Ok(mut last) = self.inner.last_error.lock() {
+                *last = Some(error.clone());
+            }
+            self.inner.state.store(HOST_ERROR, Ordering::Release);
+            return Err(error);
+        }
         engine.set_enabled(true);
 
         let stop = Arc::new(AtomicBool::new(false));
@@ -133,8 +145,12 @@ impl LearningHost {
             }) {
             Ok(worker) => worker,
             Err(error) => {
-                self.inner.state.store(HOST_DISABLED, Ordering::Release);
-                return Err(format!("Learning worker could not be started: {error}"));
+                let message = format!("Learning worker could not be started: {error}");
+                if let Ok(mut last) = self.inner.last_error.lock() {
+                    *last = Some(message.clone());
+                }
+                self.inner.state.store(HOST_ERROR, Ordering::Release);
+                return Err(message);
             }
         };
 
@@ -145,6 +161,8 @@ impl LearningHost {
     }
 
     fn stop(&self) -> Result<(), String> {
+        let _transition = self.inner.transition.lock()
+            .map_err(|_| "Learning transition lock is unavailable".to_string())?;
         let worker = {
             let mut lifecycle = self.inner.lifecycle.lock()
                 .map_err(|_| "Learning lifecycle lock is unavailable".to_string())?;
@@ -378,6 +396,56 @@ mod tests {
         host.set_enabled(true, path.clone()).unwrap();
         assert_eq!(host.state_label(), "enabled");
         assert!(host.ingress().is_some());
+
+        host.set_enabled(false, path.clone()).unwrap();
+        assert_eq!(host.state_label(), "disabled");
+        assert!(host.ingress().is_none());
+        assert!(path.exists());
+
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn corrupt_store_reports_host_error_without_starting_a_worker() {
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let directory = std::env::temp_dir().join(format!(
+            "controller-hub-learning-invalid-{}-{nonce}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("learning_engine_v2.json");
+        std::fs::write(&path, b"not-json").unwrap();
+
+        let host = LearningHost::default();
+        assert!(host.set_enabled(true, path.clone()).is_err());
+        assert_eq!(host.state_label(), "error");
+        assert!(host.last_error().is_some());
+        assert!(host.ingress().is_none());
+
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn concurrent_enable_disable_requests_are_serialized() {
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let directory = std::env::temp_dir().join(format!(
+            "controller-hub-learning-race-{}-{nonce}",
+            std::process::id()
+        ));
+        let path = directory.join("learning_engine_v2.json");
+        let host = LearningHost::default();
+
+        let workers: Vec<_> = (0..6)
+            .map(|index| {
+                let host = host.clone();
+                let path = path.clone();
+                thread::spawn(move || host.set_enabled(index % 2 == 0, path))
+            })
+            .collect();
+        for worker in workers {
+            worker.join().unwrap().unwrap();
+        }
 
         host.set_enabled(false, path.clone()).unwrap();
         assert_eq!(host.state_label(), "disabled");
