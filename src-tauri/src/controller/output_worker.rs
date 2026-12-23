@@ -22,6 +22,13 @@ fn make_haptic_completion(
     }
 }
 
+fn send_haptic_completion(
+    sender: &mpsc::SyncSender<HapticWorkerCommand>,
+    completion: HapticOutputCompletion,
+) -> bool {
+    sender.try_send(HapticWorkerCommand::OutputCompleted(completion)).is_ok()
+}
+
 pub(super) enum OutputCommand {
     #[cfg(target_os = "windows")]
     Connect { path: CString, product_id: u16 },
@@ -291,7 +298,7 @@ impl OutputRuntime {
             #[cfg(target_os = "windows")]
             { self.rumble_stop_at = Some(completed_at + Duration::from_millis(u64::from(duration_ms.min(500)))); }
         }
-        if completion_sender.try_send(HapticWorkerCommand::OutputCompleted(completion)).is_err() {
+        if !send_haptic_completion(&completion_sender, completion) {
             crate::diagnostics::record("hid_output", "haptic_completion_dropped: completion channel full or closed");
         }
     }
@@ -529,5 +536,31 @@ mod haptic_completion_tests {
         assert!(!completion.delivered);
         assert!(!completion.deadline_missed);
         assert_eq!(completion.error.as_deref(), Some("simulated HID write failure"));
+    }
+ 
+    #[test]
+    fn completion_channel_full_or_disconnected_drops_without_waiting() {
+        use super::{send_haptic_completion, HapticOutputCompletion, HapticWorkerCommand};
+        use std::sync::mpsc;
+
+        let (sender, receiver) = mpsc::sync_channel(1);
+        sender.try_send(HapticWorkerCommand::Shutdown).unwrap();
+        let completion = HapticOutputCompletion {
+            request_id: 9,
+            delivered: true,
+            deadline_missed: false,
+            dispatch_latency_ms: 2.0,
+            error: None,
+        };
+        assert!(!send_haptic_completion(&sender, completion));
+        drop(receiver);
+        let disconnected = HapticOutputCompletion {
+            request_id: 10,
+            delivered: false,
+            deadline_missed: false,
+            dispatch_latency_ms: 3.0,
+            error: Some("disconnected".into()),
+        };
+        assert!(!send_haptic_completion(&sender, disconnected));
     }
 }
