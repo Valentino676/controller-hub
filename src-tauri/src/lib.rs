@@ -549,6 +549,9 @@ async fn save_game_profile(
             *existing = profile;
             existing.audio_capture_enabled = audio_capture_enabled;
         } else {
+            let mut profile = profile;
+            // New profiles never inherit audio consent from caller-supplied data.
+            profile.audio_capture_enabled = false;
             profiles.push(profile);
         }
         let raw = serde_json::to_string_pretty(&profiles).map_err(|e| e.to_string())?;
