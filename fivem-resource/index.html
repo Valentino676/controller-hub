@@ -8,6 +8,49 @@
 <body>
 <script>
   const endpoint = 'http://127.0.0.1:47831/event';
+  const adapterInstanceId = 'fivem-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+  const eventSequences = { vehicle: 0, damage: 0 };
+
+  function createEventEnvelope(payload, stream) {
+    eventSequences[stream] += 1;
+    const sourceId = adapterInstanceId + '-' + stream;
+    const sequence = eventSequences[stream];
+    return {
+      ...payload,
+      source_id: sourceId,
+      event_id: sourceId + ':' + sequence,
+      sequence,
+      occurred_at_unix_ms: Date.now()
+    };
+  }
+
+  let damagePostInFlight = false;
+  let pendingDamagePayload = null;
+
+  function queueDamagePayload(payload) {
+    if (damagePostInFlight) {
+      // Damage feedback is best-effort; retain only the newest pending sample.
+      pendingDamagePayload = payload;
+      return;
+    }
+    damagePostInFlight = true;
+    fetch(endpoint, {
+      method: 'POST',
+      mode: 'cors',
+      headers: { 'Content-Type': 'text/plain' },
+      body: JSON.stringify(payload),
+      cache: 'no-store'
+    }).catch(() => {
+      // Damage feedback is best-effort; vehicle safety uses its own watchdog.
+    }).finally(() => {
+      damagePostInFlight = false;
+      if (pendingDamagePayload !== null) {
+        const next = pendingDamagePayload;
+        pendingDamagePayload = null;
+        queueDamagePayload(next);
+      }
+    });
+  }
   const MIN_VEHICLE_INTERVAL_MS = 200;
   let lastVehiclePostAt = 0;
   let vehiclePostInFlight = false;
@@ -57,26 +100,18 @@
     if (!message) return;
 
     if (message.type === 'controller-hub:damage') {
-      const payload = {
+      const payload = createEventEnvelope({
         schema_version: 1,
         source: 'fivem',
         event: 'player.damage',
         intensity: Number(message.intensity)
-      };
-      fetch(endpoint, {
-        method: 'POST',
-        mode: 'cors',
-        headers: { 'Content-Type': 'text/plain' },
-        body: JSON.stringify(payload),
-        cache: 'no-store'
-      }).catch(() => {
-        // Damage feedback is best-effort; vehicle safety uses its own watchdog.
-      });
+      }, 'damage');
+      queueDamagePayload(payload);
       return;
     }
 
     if (message.type !== 'controller-hub:vehicle') return;
-    queueVehiclePayload({
+    queueVehiclePayload(createEventEnvelope({
       schema_version: 1,
       source: 'fivem',
       event: 'vehicle.state',
@@ -89,7 +124,7 @@
       is_driver: message.isDriver === true,
       driving_vehicle: message.drivingVehicle === true,
       seated_vehicle: message.seatedVehicle === true
-    });
+    }, 'vehicle'));
   });
 </script>
 </body>

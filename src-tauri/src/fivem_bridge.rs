@@ -3,6 +3,8 @@
 use crate::controller::ControllerService;
 use crate::haptics::HapticEventKind;
 use crate::games::telemetry_runtime::FiveMTelemetryRuntime;
+use crate::games::event_core::{AdapterInput, EventContext, GameEventPipeline};
+use crate::games::fivem_adapter::FiveMAdapter;
 use std::io::{BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -28,6 +30,14 @@ struct IncomingEvent {
     #[serde(default = "default_source")]
     source: String,
     event: String,
+    #[serde(default)]
+    event_id: Option<String>,
+    #[serde(default)]
+    source_id: Option<String>,
+    #[serde(default)]
+    sequence: Option<u64>,
+    #[serde(default)]
+    occurred_at_unix_ms: Option<u64>,
     #[serde(default)]
     intensity: Option<f32>,
     #[serde(default)]
@@ -107,10 +117,60 @@ struct RateWindow { started_at: Option<Instant>, requests: u32 }
 struct BridgeState {
     last_vehicle_heartbeat: Mutex<Option<Instant>>,
     rate_window: Mutex<RateWindow>,
+    event_pipeline: GameEventPipeline,
 }
 impl BridgeState {
     fn new() -> Self {
-        Self { last_vehicle_heartbeat: Mutex::new(None), rate_window: Mutex::new(RateWindow::default()) }
+        let mut event_pipeline = GameEventPipeline::default();
+        let _ = event_pipeline.register_adapter(Arc::new(FiveMAdapter));
+        Self {
+            last_vehicle_heartbeat: Mutex::new(None),
+            rate_window: Mutex::new(RateWindow::default()),
+            event_pipeline,
+        }
+    }
+    fn accept_normalized_event(&self, incoming: &IncomingEvent) -> Result<crate::games::event_core::AcceptedGameEvent, crate::games::event_core::EventRejectReason> {
+        let metadata_fields = [
+            incoming.event_id.is_some(),
+            incoming.source_id.is_some(),
+            incoming.sequence.is_some(),
+            incoming.occurred_at_unix_ms.is_some(),
+        ];
+        let metadata_count = metadata_fields.iter().filter(|present| **present).count();
+        if metadata_count != 0 && metadata_count != metadata_fields.len() {
+            return Err(crate::games::event_core::EventRejectReason::IncompleteOrderingMetadata);
+        }
+        let payload = match incoming.event.as_str() {
+            "player.damage" | "damage" => serde_json::json!({
+                "intensity": incoming.intensity,
+            }),
+            "vehicle.state" | "vehicle" => serde_json::json!({
+                "throttle": incoming.throttle,
+                "brake": incoming.brake,
+                "speed_kmh": incoming.speed_kmh,
+                "rpm": incoming.rpm,
+                "gear": incoming.gear,
+                "vehicle_model_hash": incoming.vehicle_model_hash,
+                "engine_rev_ratio": incoming.engine_rev_ratio,
+                "is_driver": incoming.is_driver,
+                "driving_vehicle": incoming.driving_vehicle,
+                "seated_vehicle": incoming.seated_vehicle,
+            }),
+            _ => return Err(crate::games::event_core::EventRejectReason::InvalidEventType),
+        };
+        let input = AdapterInput {
+            event_id: incoming.event_id.clone(),
+            source_id: incoming.source_id.clone().unwrap_or_else(|| incoming.source.clone()),
+            sequence: incoming.sequence,
+            occurred_at_unix_ms: incoming.occurred_at_unix_ms,
+            event_type: incoming.event.clone(),
+            confidence: 1.0,
+            context: EventContext::default(),
+            payload,
+        };
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default().as_millis().min(u64::MAX as u128) as u64;
+        self.event_pipeline.ingest("fivem", input, now)
     }
     fn allow_request(&self) -> bool {
         let now = Instant::now();
@@ -212,7 +272,7 @@ pub fn start(service: ControllerService, telemetry: Arc<FiveMTelemetryRuntime>) 
 }
 
 fn handle_connection(stream: TcpStream, service: &ControllerService, state: &BridgeState, telemetry: &FiveMTelemetryRuntime) {
-    let peer = match stream.peer_addr() {
+    let _peer = match stream.peer_addr() {
         Ok(peer) if peer.ip().is_loopback() => peer,
         _ => return,
     };
@@ -304,14 +364,46 @@ fn handle_connection(stream: TcpStream, service: &ControllerService, state: &Bri
         respond(reader.get_mut(), "400 Bad Request", origin.as_deref());
         return;
     }
-    // Previous adapter messages remain available for legacy damage feedback,
-    // but only the explicit current adapter schema may carry driving controls.
     if matches!(event.event.as_str(), "vehicle.state" | "vehicle") && event.source != "fivem" {
         respond(reader.get_mut(), "403 Forbidden", origin.as_deref());
         return;
     }
-
-    match event.event.as_str() {
+    let payload_valid = match event.event.as_str() {
+        "vehicle.state" | "vehicle" => {
+            if event.source != "fivem" { false }
+            else if let Some((_throttle, _brake)) = event.vehicle_controls() {
+                !event.speed_kmh.is_some_and(|v| !v.is_finite() || !(0.0..=600.0).contains(&v))
+                    && !event.rpm.is_some_and(|v| !v.is_finite() || !(0.0..=30_000.0).contains(&v))
+                    && !event.engine_rev_ratio.is_some_and(|v| !v.is_finite() || !(0.0..=1.0).contains(&v))
+                    && !event.gear.is_some_and(|v| !(-1..=16).contains(&v))
+                    && !event.vehicle_model_hash.is_some_and(|v| normalize_vehicle_model_hash(v).is_none())
+            } else { false }
+        }
+        "player.damage" | "damage" => event.damage_intensity().is_some(),
+        _ => {
+            respond(reader.get_mut(), "422 Unprocessable Entity", origin.as_deref());
+            return;
+        }
+    };
+    if !payload_valid {
+        respond(reader.get_mut(), "400 Bad Request", origin.as_deref());
+        return;
+    }
+    let accepted_event = match state.accept_normalized_event(&event) {
+        Ok(accepted) => accepted,
+        Err(reason) => {
+            let status = match reason {
+                crate::games::event_core::EventRejectReason::Duplicate
+                | crate::games::event_core::EventRejectReason::Stale
+                | crate::games::event_core::EventRejectReason::FutureTimestamp
+                | crate::games::event_core::EventRejectReason::OutOfOrder => "409 Conflict",
+                _ => "400 Bad Request",
+            };
+            respond(reader.get_mut(), status, origin.as_deref());
+            return;
+        }
+    };
+    match accepted_event.event.event_type.as_str() {
         "vehicle.state" | "vehicle" => {
             let Some((throttle, brake)) = event.vehicle_controls() else {
                 respond(reader.get_mut(), "400 Bad Request", origin.as_deref());
@@ -373,7 +465,7 @@ fn handle_connection(stream: TcpStream, service: &ControllerService, state: &Bri
             };
             match service.submit_haptic_event(HapticEventKind::Damage, intensity) {
                 Ok(()) => {
-                    crate::diagnostics::record("game_bridge", &format!("event_accepted source={} type=player.damage peer={}", event.source, peer.ip()));
+                    // Avoid synchronous file I/O for high-frequency accepted events.
                     respond(reader.get_mut(), "204 No Content", origin.as_deref());
                 }
                 Err(error) => {
@@ -414,7 +506,7 @@ fn respond(stream: &mut TcpStream, status: &str, origin: Option<&str>) {
 
 #[cfg(test)]
 mod event_payload_tests {
-    use super::IncomingEvent;
+    use super::{BridgeState, IncomingEvent};
 
     fn parse(raw: &str) -> IncomingEvent {
         serde_json::from_str(raw).expect("event JSON should deserialize")
@@ -452,6 +544,39 @@ mod event_payload_tests {
             .vehicle_controls().is_none());
         assert!(parse(r#"{"event":"vehicle.state","throttle":-0.1,"brake":0.1}"#)
             .vehicle_controls().is_none());
+    }
+
+    #[test]
+    fn bridge_rejects_partial_ordering_metadata() {
+        let state = BridgeState::new();
+        let event = parse(r#"{"source":"fivem","event":"player.damage","event_id":"only-one-field"}"#);
+        assert_eq!(
+            state.accept_normalized_event(&event),
+            Err(crate::games::event_core::EventRejectReason::IncompleteOrderingMetadata)
+        );
+    }
+
+    #[test]
+    fn bridge_deduplicates_a_normalized_event() {
+        let state = BridgeState::new();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default().as_millis() as u64;
+        let event: IncomingEvent = serde_json::from_value(serde_json::json!({
+            "schema_version": 1,
+            "source": "fivem",
+            "event": "player.damage",
+            "event_id": "fivem-test-damage:1",
+            "source_id": "fivem-test-damage",
+            "sequence": 1,
+            "occurred_at_unix_ms": now,
+            "intensity": 0.4
+        })).unwrap();
+
+        assert!(state.accept_normalized_event(&event).is_ok());
+        assert_eq!(
+            state.accept_normalized_event(&event),
+            Err(crate::games::event_core::EventRejectReason::Duplicate)
+        );
     }
 }
 
