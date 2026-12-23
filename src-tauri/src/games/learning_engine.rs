@@ -437,9 +437,8 @@ impl LearningEngine {
         let mut processed = 0;
         let mut queue = match self.queue.try_lock() {
             Ok(queue) => queue,
-            Err(TryLockError::WouldBlock) | Err(TryLockError::Poisoned(_)) => {
-                return ProcessResult::QueueBusy;
-            }
+            Err(TryLockError::WouldBlock) => return ProcessResult::QueueBusy,
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
         };
         while processed < limit {
             let Some(observation) = queue.pop_front() else { break; };
