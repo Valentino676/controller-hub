@@ -374,6 +374,11 @@ pub struct LearningIngress {
 }
 
 impl LearningIngress {
+    #[cfg(test)]
+    pub(crate) fn pending_observation_count(&self) -> usize {
+        self.queue.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).len()
+    }
+
     /// Wake the dedicated host worker after an explicit stop request.
     /// This is non-blocking and does not enqueue a learning observation.
     pub fn wake_worker(&self) {
