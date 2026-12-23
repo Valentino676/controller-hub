@@ -41,9 +41,10 @@ not copied into the learning queue or model.
 - A processing call handles at most eight observations and creates no thread,
   timer, filesystem watcher or network task.
 - On Windows, the engine sets its dedicated worker to the lowest normal thread
-  priority and measures that thread with `GetThreadTimes`. Fixed one-second
-  buckets provide the 60-second average and two-second peak; the worker must
-  remain on the same OS thread.
+  priority and measures that thread with `GetThreadTimes`. Fixed 100 ms
+  buckets provide the 60-second average and two-second peak; an extra oldest
+  bucket conservatively covers partial overlap at arbitrary sample times. The
+  worker must remain on the same OS thread.
 - The worker API checks CPU after each observation. Limits are 1% average CPU
   per logical core, 5% peak CPU per logical core, and 64 MiB of bounded
   engine-owned allocations. Startup measurements use only the elapsed time
