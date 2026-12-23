@@ -260,6 +260,30 @@ mod tests {
     }
 
     #[test]
+    fn audio_feature_observation_passes_event_core_without_haptic_submission() {
+        let service = crate::controller::ControllerService::new()
+            .expect("controller service should initialize");
+        let runtime = GameEventRuntime::new(service);
+        register_with_runtime(&runtime).expect("audio adapter should register");
+        let input = make_adapter_input(
+            42,
+            "audio-42-50000",
+            "process-42",
+            50_000,
+            1,
+            captured(250),
+        );
+        let result = runtime.ingest(PROCESS_AUDIO_ADAPTER_ID, input, 50_300)
+            .expect("audio scene event should pass Event Core");
+
+        assert_eq!(result.accepted.event.event_type, "audio.scene.features");
+        assert_eq!(result.accepted.event.quality.trust, SourceTrust::Unverified);
+        assert_eq!(result.accepted.effective_confidence, SourceTrust::Unverified.baseline_confidence());
+        assert!(!result.haptic_submitted);
+        assert!(result.haptic_error.is_none());
+    }
+
+    #[test]
     fn audio_adapter_is_registered_as_unverified_and_never_maps_haptics() {
         let service = crate::controller::ControllerService::new()
             .expect("controller service should initialize");
