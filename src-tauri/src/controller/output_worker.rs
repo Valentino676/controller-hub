@@ -544,7 +544,7 @@ mod haptic_completion_tests {
         use std::sync::mpsc;
 
         let (sender, receiver) = mpsc::sync_channel(1);
-        sender.try_send(HapticWorkerCommand::Shutdown).unwrap();
+        assert!(sender.try_send(HapticWorkerCommand::Shutdown).is_ok());
         let completion = HapticOutputCompletion {
             request_id: 9,
             delivered: true,
