@@ -523,12 +523,44 @@ mod tests {
         overloaded.cpu_average_percent = CPU_AVERAGE_LIMIT_PERCENT + 0.1;
         assert_eq!(engine.process_pending(overloaded, 8), ProcessResult::ResourceLimitReached);
         assert_eq!(engine.state(), LearningState::PausedByBudget);
+        engine.set_enabled(true);
+        assert_eq!(engine.state(), LearningState::PausedByBudget);
         assert_eq!(ingress.submit(&accepted_event(), HapticOutcome {
             applied_intensity: 0.5, quality_score: 0.9,
         }), SubmitResult::Paused);
         assert_eq!(engine.process_pending(safe_snapshot(), 8), ProcessResult::Paused);
         engine.resume(safe_snapshot()).unwrap();
         assert_eq!(engine.state(), LearningState::Enabled);
+    }
+
+    #[test]
+    fn peak_cpu_and_memory_limits_also_pause_learning() {
+        for overloaded in [
+            ResourceSnapshot { cpu_peak_percent: CPU_PEAK_LIMIT_PERCENT + 0.1, ..safe_snapshot() },
+            ResourceSnapshot { engine_memory_bytes: MAX_ENGINE_RAM_BYTES + 1, ..safe_snapshot() },
+        ] {
+            let (mut engine, _) = LearningEngine::new_with_ingress();
+            engine.set_enabled(true);
+            assert_eq!(engine.process_pending(overloaded, 8), ProcessResult::ResourceLimitReached);
+            assert_eq!(engine.state(), LearningState::PausedByBudget);
+        }
+    }
+
+    #[test]
+    fn explicit_disable_preserves_an_already_learned_model() {
+        let (mut engine, ingress) = LearningEngine::new_with_ingress();
+        engine.set_enabled(true);
+        let event = accepted_event();
+        for _ in 0..MIN_SUCCESSFUL_SAMPLES {
+            ingress.submit(&event, HapticOutcome { applied_intensity: 0.7, quality_score: 0.9 });
+        }
+        assert_eq!(engine.process_pending(safe_snapshot(), MAX_BATCH_SIZE), ProcessResult::Processed(8));
+        assert_eq!(engine.process_pending(safe_snapshot(), MAX_BATCH_SIZE), ProcessResult::Processed(8));
+        assert_eq!(engine.process_pending(safe_snapshot(), MAX_BATCH_SIZE), ProcessResult::Processed(4));
+        let before = engine.proposal(stable_event_key("impact")).unwrap();
+        engine.set_enabled(false);
+        assert_eq!(engine.state(), LearningState::Disabled);
+        assert_eq!(engine.proposal(stable_event_key("impact")), Some(before));
     }
 
     #[test]
