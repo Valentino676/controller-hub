@@ -102,17 +102,22 @@ impl LearningHost {
         let last_error = Arc::clone(&self.inner.last_error);
         let worker_path = store_path.clone();
 
-        let worker = thread::Builder::new()
+        self.inner.state.store(HOST_ENABLED, Ordering::Release);
+        let worker = match thread::Builder::new()
             .name("controller-hub-learning".into())
             .spawn(move || {
                 run_worker(engine, receiver, worker_stop, worker_path, state, last_error);
-            })
-            .map_err(|error| format!("Learning worker could not be started: {error}"))?;
+            }) {
+            Ok(worker) => worker,
+            Err(error) => {
+                self.inner.state.store(HOST_DISABLED, Ordering::Release);
+                return Err(format!("Learning worker could not be started: {error}"));
+            }
+        };
 
         lifecycle.worker = Some(worker);
         lifecycle.ingress = Some(ingress);
         lifecycle.stop = Some(stop);
-        self.inner.state.store(HOST_ENABLED, Ordering::Release);
         Ok(())
     }
 
@@ -191,10 +196,13 @@ fn run_worker(
             break;
         }
 
-        // The first measured call establishes the CPU baseline and intentionally
-        // processes zero observations. A second call may process the signalled work.
+        // A coalesced wake may arrive after the queue was already drained.
+        // Retry one zero-result once so a concurrent producer cannot strand work.
         let mut first_attempt = true;
         loop {
+            if stop.load(Ordering::Acquire) {
+                break 'worker;
+            }
             match engine.process_pending_measured(MAX_BATCH_SIZE) {
                 ProcessResult::Processed(count) if count == MAX_BATCH_SIZE => continue,
                 ProcessResult::Processed(0) if first_attempt => {
