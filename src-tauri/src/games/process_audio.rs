@@ -351,6 +351,7 @@ mod platform {
                 running: Arc::new(AtomicBool::new(false)),
                 subscribers: Arc::new(Mutex::new(Vec::new())),
                 worker: Mutex::new(None),
+                started_at: Instant::now(),
             });
             let mut captures = HashMap::new();
             captures.insert(process_id, Arc::downgrade(&shared));
