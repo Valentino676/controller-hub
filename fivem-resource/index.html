@@ -24,13 +24,18 @@
     };
   }
 
+  const MAX_PENDING_DAMAGE_EVENTS = 8;
   let damagePostInFlight = false;
-  let pendingDamagePayload = null;
+  const pendingDamagePayloads = [];
 
   function queueDamagePayload(payload) {
     if (damagePostInFlight) {
-      // Damage feedback is best-effort; retain only the newest pending sample.
-      pendingDamagePayload = payload;
+      // Preserve individual hits in a bounded FIFO; under overload, discard
+      // the oldest queued hit so recent feedback remains responsive.
+      if (pendingDamagePayloads.length >= MAX_PENDING_DAMAGE_EVENTS) {
+        pendingDamagePayloads.shift();
+      }
+      pendingDamagePayloads.push(payload);
       return;
     }
     damagePostInFlight = true;
@@ -44,11 +49,8 @@
       // Damage feedback is best-effort; vehicle safety uses its own watchdog.
     }).finally(() => {
       damagePostInFlight = false;
-      if (pendingDamagePayload !== null) {
-        const next = pendingDamagePayload;
-        pendingDamagePayload = null;
-        queueDamagePayload(next);
-      }
+      const next = pendingDamagePayloads.shift();
+      if (next !== undefined) queueDamagePayload(next);
     });
   }
   const MIN_VEHICLE_INTERVAL_MS = 200;
