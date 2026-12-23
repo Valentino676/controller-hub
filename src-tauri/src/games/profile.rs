@@ -115,6 +115,7 @@ pub fn default_profiles() -> Vec<GameProfile> {
             preferred_strategy: "native_first".into(),
             deadzone_left: 0.06, deadzone_right: 0.06,
             invert_x: false, invert_y: false,
+            audio_capture_enabled: false,
         },
     ]
 }
