@@ -23,6 +23,41 @@ struct RuntimeStatus {
 }
 
 #[tauri::command]
+async fn process_fivem_hud_frame(
+    runtime: State<'_, games::telemetry_runtime::FiveMTelemetryRuntime>,
+    width: u32,
+    height: u32,
+    pixels: Vec<u8>,
+) -> Result<Option<games::hud_ocr::HudReading>, String> {
+    // Validate the byte count before reserving an OCR slot or moving data to a worker.
+    let expected_len = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|pixel_count| pixel_count.checked_mul(4))
+        .ok_or("HUD-Bildgröße überschreitet den erlaubten Bereich.")?;
+    if width == 0 || height == 0 || expected_len != pixels.len() || expected_len > 8 * 1024 * 1024 {
+        return Err("HUD-Bilddaten sind ungültig oder überschreiten 8 MiB.".into());
+    }
+    let runtime = runtime.inner().clone();
+    if !runtime.begin_hud_ocr_frame() {
+        return Ok(None);
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let recognized_text = games::hud_ocr::recognize_bgra(width, height, &pixels)?;
+        let Some(reading) = games::hud_ocr::parse_hud_text(&recognized_text) else {
+            return Ok(None);
+        };
+        if !runtime.ingest_hud_vehicle_state(
+            reading.confidence, reading.speed_kmh, reading.rpm, reading.gear,
+        ) {
+            return Err("HUD-Ergebnis konnte keiner aktiven FiveM-Sitzung zugeordnet werden.".into());
+        }
+        Ok(Some(reading))
+    })
+    .await
+    .map_err(|error| format!("HUD-OCR-Arbeiter konnte nicht ausgeführt werden: {error}"))?
+}
+
+#[tauri::command]
 fn write_startup_diagnostic(component: String, message: String) {
     diagnostics::record(&component, &message);
 }
@@ -587,6 +622,7 @@ pub fn run() {
         start_fivem_telemetry,
         stop_fivem_telemetry,
         get_fivem_telemetry_snapshot,
+        process_fivem_hud_frame,
         import_gta_vehicle_reference,
         load_gta_vehicle_reference,
         label_fivem_vehicle,
@@ -615,6 +651,7 @@ pub fn run() {
         start_fivem_telemetry,
         stop_fivem_telemetry,
         get_fivem_telemetry_snapshot,
+        process_fivem_hud_frame,
         import_gta_vehicle_reference,
         load_gta_vehicle_reference,
         label_fivem_vehicle,
