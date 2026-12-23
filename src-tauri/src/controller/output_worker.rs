@@ -373,7 +373,7 @@ impl OutputRuntime {
                 Ok(api) => self.api = Some(api),
                 Err(error) => {
                     if self.open_attempts == 1 || self.open_attempts % 10 == 0 {
-                        crate::diagnostics::record(
+                        crate::diagnostics::record_async(
                             "hid_output",
                             &format!("hidapi_init_retry_{}: {error}", self.open_attempts),
                         );
@@ -393,16 +393,16 @@ impl OutputRuntime {
                 self.open_attempts = 0;
                 self.next_open_attempt = None;
                 self.vehicle_triggers = None;
-                crate::diagnostics::record("hid_output", "separate_output_handle_opened");
+                crate::diagnostics::record_async("hid_output", "separate_output_handle_opened");
                 if let Err(error) = self.initialize_default_leds() {
-                    crate::diagnostics::record("hid_output", &format!("output_init_failed: {error}"));
+                    crate::diagnostics::record_async("hid_output", &format!("output_init_failed: {error}"));
                     self.close_handle();
                     self.schedule_open_retry();
                 }
             }
             Err(error) => {
                 if self.open_attempts == 1 || self.open_attempts % 10 == 0 {
-                    crate::diagnostics::record(
+                    crate::diagnostics::record_async(
                         "hid_output",
                         &format!("separate_output_handle_retry_{}: {error}", self.open_attempts),
                     );
@@ -436,7 +436,7 @@ impl OutputRuntime {
             None => Err("Der separate DualSense-Ausgabehandle ist nicht geöffnet.".into()),
         };
         if let Err(error) = &result {
-            crate::diagnostics::record("hid_output", &format!("output_write_failed: {error}"));
+            crate::diagnostics::record_async("hid_output", &format!("output_write_failed: {error}"));
             self.close_handle();
             self.schedule_open_retry();
         }
@@ -451,7 +451,7 @@ impl OutputRuntime {
         let mut feedback = super::output::UsbFeedback::default();
         feedback.update_rumble = true;
         if let Err(error) = self.write_feedback(feedback) {
-            crate::diagnostics::record("hid_output", &format!("rumble_stop_failed: {error}"));
+            crate::diagnostics::record_async("hid_output", &format!("rumble_stop_failed: {error}"));
         }
     }
 
@@ -479,7 +479,7 @@ impl OutputRuntime {
             stop.update_right_trigger = trigger_reset.update_right_trigger;
             stop.update_left_trigger = trigger_reset.update_left_trigger;
             if let Err(error) = self.write_feedback(stop) {
-                crate::diagnostics::record("hid_output", &format!("disconnect_output_reset_failed: {error}"));
+                crate::diagnostics::record_async("hid_output", &format!("disconnect_output_reset_failed: {error}"));
             }
         }
         self.close_handle();
