@@ -57,11 +57,12 @@ mod tests {
     use super::*;
 
     fn test_dir() -> std::path::PathBuf {
-        let unique = format!(
-            "controller-hub-hud-consent-{}-{}",
-            std::process::id(),
-            std::thread::current().name().unwrap_or("test")
-        );
+        let thread_name = std::thread::current().name().unwrap_or("test");
+        let safe_name: String = thread_name
+            .chars()
+            .map(|character| if character.is_ascii_alphanumeric() { character } else { '-' })
+            .collect();
+        let unique = format!("controller-hub-hud-consent-{}-{}", std::process::id(), safe_name);
         std::env::temp_dir().join(unique)
     }
 
