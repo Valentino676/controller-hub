@@ -2,7 +2,8 @@
 //!
 //! This module accepts only an in-memory BGRA frame. It never writes screenshots
 //! to disk and deliberately extracts read-only dashboard values only.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct HudReading {
     pub confidence: f32,
     pub speed_kmh: Option<f32>,
@@ -36,7 +37,7 @@ pub fn parse_hud_text(text: &str) -> Option<HudReading> {
             }
         }
 
-        if token == "RPM" || token == "U/MIN" {
+        if token == "RPM" || token == "UMIN" {
             let value = next.and_then(parse_number).or_else(|| previous.and_then(parse_number));
             if let Some(value) = value.filter(|v| (0.0..=30_000.0).contains(v)) {
                 rpm = Some(value);
