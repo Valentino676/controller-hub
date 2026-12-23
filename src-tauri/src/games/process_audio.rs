@@ -27,15 +27,37 @@ mod platform {
             let stop = Arc::new(AtomicBool::new(false));
             let worker_stop = Arc::clone(&stop);
             let (sender, receiver) = mpsc::sync_channel(4);
+            let (startup_sender, startup_receiver) = mpsc::sync_channel(1);
             let worker = thread::Builder::new().name("controller-hub-game-audio".into())
                 .spawn(move || {
                     // Keep analysis below normal priority so controller input and the
                     // game retain scheduling precedence. Failure is non-fatal.
                     set_current_thread_below_normal_priority();
-                    capture_worker(process_id, session_started_at, worker_stop, sender)
+                    capture_worker(process_id, session_started_at, worker_stop, sender, startup_sender)
                 })
                 .map_err(|error| format!("Audio-Worker konnte nicht gestartet werden: {error}"))?;
-            Ok(Self { stop, worker: Some(worker), receiver })
+
+            // Thread creation alone does not mean WASAPI capture is ready. Wait for
+            // the capture worker to finish device/client initialization and start
+            // the stream before reporting a successful session start.
+            match startup_receiver.recv_timeout(Duration::from_secs(5)) {
+                Ok(Ok(())) => Ok(Self { stop, worker: Some(worker), receiver }),
+                Ok(Err(error)) => {
+                    stop.store(true, Ordering::Release);
+                    let _ = worker.join();
+                    Err(error)
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    stop.store(true, Ordering::Release);
+                    let _ = worker.join();
+                    Err("WASAPI-Audioaufnahme wurde innerhalb von fünf Sekunden nicht bereit.".into())
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    stop.store(true, Ordering::Release);
+                    let _ = worker.join();
+                    Err("Audio-Worker wurde vor erfolgreicher Initialisierung beendet.".into())
+                }
+            }
         }
         pub fn try_recv(&self) -> Result<Result<CapturedAudioFeatures, String>, mpsc::TryRecvError> { self.receiver.try_recv() }
         pub fn stop(&mut self) {
@@ -64,10 +86,29 @@ mod platform {
     fn send_error(sender: &SyncSender<Result<CapturedAudioFeatures, String>>, message: String) {
         let _ = sender.try_send(Err(message));
     }
-    fn capture_worker(pid: u32, session_started_at: Instant, stop: Arc<AtomicBool>, sender: SyncSender<Result<CapturedAudioFeatures, String>>) {
-        if let Err(error) = run_capture(pid, session_started_at, &stop, &sender) { send_error(&sender, error); }
+    fn capture_worker(
+        pid: u32,
+        session_started_at: Instant,
+        stop: Arc<AtomicBool>,
+        sender: SyncSender<Result<CapturedAudioFeatures, String>>,
+        startup: SyncSender<Result<(), String>>,
+    ) {
+        if let Err(error) = run_capture(pid, session_started_at, &stop, &sender, &startup) {
+            // Before readiness, report the initialization error synchronously to
+            // the session owner. After readiness, this send simply finds that the
+            // one-shot receiver has already been dropped; the runtime error still
+            // travels through the bounded feature channel.
+            let _ = startup.try_send(Err(error.clone()));
+            send_error(&sender, error);
+        }
     }
-    fn run_capture(pid: u32, session_started_at: Instant, stop: &AtomicBool, sender: &SyncSender<Result<CapturedAudioFeatures, String>>) -> Result<(), String> {
+    fn run_capture(
+        pid: u32,
+        session_started_at: Instant,
+        stop: &AtomicBool,
+        sender: &SyncSender<Result<CapturedAudioFeatures, String>>,
+        startup: &SyncSender<Result<(), String>>,
+    ) -> Result<(), String> {
         use wasapi::{initialize_mta, AudioClient, Direction, SampleType, StreamMode, WaveFormat};
         initialize_mta().ok().map_err(|e| format!("WASAPI COM-Initialisierung fehlgeschlagen: {e}"))?;
         let mut client = AudioClient::new_application_loopback_client(pid, true)
@@ -79,6 +120,7 @@ mod platform {
         let capture = client.get_audiocaptureclient().map_err(|e| format!("WASAPI-Capture-Schnittstelle fehlt: {e}"))?;
         let extractor = AudioFeatureExtractor::new(48_000).map_err(|e| format!("Audioanalyse konnte nicht initialisiert werden: {e:?}"))?;
         client.start_stream().map_err(|e| format!("WASAPI-Audioaufnahme konnte nicht gestartet werden: {e}"))?;
+        let _ = startup.send(Ok(()));
 
         let mut bytes = vec![0_u8; 8_192 * 2 * std::mem::size_of::<f32>()];
         let mut mono = Vec::with_capacity(8_192);
