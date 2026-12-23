@@ -2,6 +2,7 @@ use std::sync::{atomic::{AtomicU64, Ordering}, mpsc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use super::service::{HapticOutputCompletion, HapticWorkerCommand};
+use crate::haptics::HapticLearningContext;
 
 // Count dropped learning acknowledgements without doing file I/O on the HID worker.
 static DROPPED_HAPTIC_COMPLETIONS: AtomicU64 = AtomicU64::new(0);
@@ -15,6 +16,8 @@ fn make_haptic_completion(
     deadline: Instant,
     completed_at: Instant,
     result: Result<(), String>,
+    learning_context: Option<HapticLearningContext>,
+    applied_intensity: f32,
 ) -> HapticOutputCompletion {
     HapticOutputCompletion {
         request_id,
@@ -22,6 +25,8 @@ fn make_haptic_completion(
         deadline_missed: completed_at > deadline,
         dispatch_latency_ms: completed_at.duration_since(queued_at).as_secs_f32() * 1_000.0,
         error: result.err(),
+        learning_context,
+        applied_intensity,
     }
 }
 
@@ -49,9 +54,15 @@ pub(super) enum OutputCommand {
         queued_at: Instant,
         deadline: Instant,
         completion_sender: mpsc::SyncSender<HapticWorkerCommand>,
+        learning_context: Option<HapticLearningContext>,
+        applied_intensity: f32,
     },
     VehicleTriggers { throttle: u8, brake: u8 },
     Shutdown,
+}
+
+pub(super) fn dropped_haptic_completions() -> u64 {
+    DROPPED_HAPTIC_COMPLETIONS.load(Ordering::Relaxed)
 }
 
 pub(super) struct OutputWorkerHandle {
@@ -173,8 +184,12 @@ impl OutputRuntime {
             }
             OutputCommand::HapticRumble {
                 left, right, duration_ms, request_id, queued_at, deadline, completion_sender,
+                learning_context, applied_intensity,
             } => {
-                self.start_haptic_rumble(left, right, duration_ms, request_id, queued_at, deadline, completion_sender);
+                self.start_haptic_rumble(
+                    left, right, duration_ms, request_id, queued_at, deadline,
+                    completion_sender, learning_context, applied_intensity,
+                );
             }
             OutputCommand::VehicleTriggers { throttle, brake } => {
                 self.apply_vehicle_triggers(throttle, brake);
@@ -274,6 +289,7 @@ impl OutputRuntime {
     fn start_haptic_rumble(
         &mut self, left: u8, right: u8, duration_ms: u16, request_id: u64,
         queued_at: Instant, deadline: Instant, completion_sender: mpsc::SyncSender<HapticWorkerCommand>,
+        learning_context: Option<HapticLearningContext>, applied_intensity: f32,
     ) {
         let result = if duration_ms == 0 {
             Err("Leerer Haptikbefehl.".to_string())
@@ -296,7 +312,10 @@ impl OutputRuntime {
         };
         let completed_at = Instant::now();
         let delivered = result.is_ok();
-        let completion = make_haptic_completion(request_id, queued_at, deadline, completed_at, result);
+        let completion = make_haptic_completion(
+            request_id, queued_at, deadline, completed_at, result,
+            learning_context, applied_intensity,
+        );
         if delivered {
             #[cfg(target_os = "windows")]
             { self.rumble_stop_at = Some(completed_at + Duration::from_millis(u64::from(duration_ms.min(500)))); }
