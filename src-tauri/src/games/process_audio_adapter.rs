@@ -255,7 +255,8 @@ mod tests {
         assert_eq!(input.event_type, "audio.scene.features");
         assert_eq!(input.occurred_at_unix_ms, Some(50_250));
         assert_eq!(input.context.entity.as_ref().unwrap().scope, EntityScope::Scene);
-        assert_eq!(input.payload["rms"], 0.2);
+        let rms = input.payload["rms"].as_f64().expect("rms should be numeric");
+        assert!((rms - 0.2).abs() < 1e-6, "rms should preserve the captured feature value");
         assert!(input.payload.get("rawPcm").is_none());
     }
 
