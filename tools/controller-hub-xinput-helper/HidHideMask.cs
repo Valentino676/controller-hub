@@ -23,11 +23,30 @@ internal static class HidHideMask
 
     private sealed record MaskState(string[] AddedDevicePaths, string AppPath, bool AddedApp, bool EnabledCloak);
 
+    private static void EnsureRecoveryDirectoryIsNotReparsePoint(string directory)
+    {
+        if (Directory.Exists(directory) &&
+            (File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0)
+            throw new InvalidOperationException("HidHide-Recovery-Verzeichnis darf kein Junction- oder Symlink-Ziel sein.");
+    }
+
+    private static void EnsureRecoveryFileIsNotReparsePoint(string path)
+    {
+        if (File.Exists(path) &&
+            (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+            throw new InvalidOperationException("HidHide-Recovery-Datei darf kein Symlink sein.");
+    }
+
     public static string Enable(string appPath, string statePath)
     {
         if (string.IsNullOrWhiteSpace(appPath) || !Path.IsPathFullyQualified(appPath) ||
             !File.Exists(appPath))
             throw new InvalidOperationException("Der vollständige Pfad der Controller-Hub-Anwendung ist ungültig.");
+
+        var recoveryDirectory = Path.GetDirectoryName(Path.GetFullPath(statePath))!;
+        Directory.CreateDirectory(recoveryDirectory);
+        EnsureRecoveryDirectoryIsNotReparsePoint(recoveryDirectory);
+        EnsureRecoveryFileIsNotReparsePoint(statePath);
 
         // Recover a mask left behind by a previous abnormal process exit before
         // applying a new session. Cleanup only removes entries owned by us.
@@ -63,9 +82,22 @@ internal static class HidHideMask
         // Persist ownership atomically before touching the global HidHide
         // configuration. A crash must never leave hidden devices without a
         // complete recovery record.
-        var temporaryStatePath = statePath + ".tmp";
-        File.WriteAllText(temporaryStatePath, JsonSerializer.Serialize(state));
-        File.Move(temporaryStatePath, statePath, overwrite: true);
+        var temporaryStatePath = statePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(state);
+            using (var staged = new FileStream(temporaryStatePath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                staged.Write(bytes, 0, bytes.Length);
+                staged.Flush(true);
+            }
+            File.Move(temporaryStatePath, statePath, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(temporaryStatePath))
+                File.Delete(temporaryStatePath);
+        }
 
         try
         {
@@ -115,6 +147,10 @@ internal static class HidHideMask
 
     public static string Disable(string statePath)
     {
+        var recoveryDirectory = Path.GetDirectoryName(Path.GetFullPath(statePath))
+            ?? throw new InvalidOperationException("HidHide-Recovery-Pfad besitzt keinen Ordner.");
+        EnsureRecoveryDirectoryIsNotReparsePoint(recoveryDirectory);
+        EnsureRecoveryFileIsNotReparsePoint(statePath);
         if (!File.Exists(statePath)) return "NO_PENDING_RECOVERY";
         MaskState state;
         try
