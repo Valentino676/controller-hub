@@ -1,8 +1,7 @@
 use serde::Serialize;
 
-/// The selected output route for a running game. This is independent of the
-/// user's editable game profiles: the compatibility catalogue is shipped by
-/// Controller Hub and is matched against executable names automatically.
+/// The selected output route for a running game. This catalogue is separate
+/// from editable user profiles and is matched automatically by executable.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum InputStrategy {
@@ -11,11 +10,11 @@ pub enum InputStrategy {
     Unsupported,
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NativeSupport {
-    Verified,
-    NotKnown,
+    VerifiedDualSense,
+    VerifiedGenericOnly,
+    Unknown,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -25,79 +24,95 @@ pub struct CompatibilityDecision {
     pub may_show_playstation_glyphs: bool,
 }
 
-/// Resolve the output route using verified native-support evidence and the
-/// availability of the universal XInput backend. A native route always wins.
-/// Unknown executables use the compatibility route when available; the
-/// executable catalogue is maintained by the application, not by user profiles.
-///
-/// Important: process detection alone is not proof of native DualSense support.
-/// Only add an executable to the native catalogue after its support is verified.
+/// Choose only from verified capability evidence. A native DualSense route
+/// always suppresses the virtual controller. XInput is selected when a game
+/// is verified to accept a generic gamepad or explicitly listed as legacy
+/// XInput-only. Unknown games are not guessed: process names cannot reveal
+/// whether a game opens the physical HID device, and blindly adding XInput
+/// could create duplicate input in a native game.
 pub fn decide(
     native_support: NativeSupport,
     compatibility_backend_available: bool,
 ) -> CompatibilityDecision {
-    if native_support == NativeSupport::Verified {
-        return CompatibilityDecision {
+    match native_support {
+        NativeSupport::VerifiedDualSense => CompatibilityDecision {
             strategy: InputStrategy::NativeDualSense,
             reason: "Native DualSense support is verified; virtual XInput output is suppressed.".into(),
             may_show_playstation_glyphs: true,
-        };
-    }
-
-    if compatibility_backend_available {
-        return CompatibilityDecision {
+        },
+        NativeSupport::VerifiedGenericOnly if compatibility_backend_available => CompatibilityDecision {
             strategy: InputStrategy::XInputCompatibility,
-            reason: "No verified native DualSense route is registered; use the universal XInput compatibility backend.".into(),
+            reason: "The game is verified to use a generic gamepad; universal XInput compatibility is selected.".into(),
             may_show_playstation_glyphs: false,
-        };
-    }
-
-    CompatibilityDecision {
-        strategy: InputStrategy::Unsupported,
-        reason: "The universal XInput compatibility backend is unavailable.".into(),
-        may_show_playstation_glyphs: false,
+        },
+        NativeSupport::VerifiedGenericOnly => CompatibilityDecision {
+            strategy: InputStrategy::Unsupported,
+            reason: "The game needs XInput compatibility, but the backend is unavailable.".into(),
+            may_show_playstation_glyphs: false,
+        },
+        NativeSupport::Unknown => CompatibilityDecision {
+            strategy: InputStrategy::Unsupported,
+            reason: "Controller capability is not verified; no virtual device is started to avoid duplicate input.".into(),
+            may_show_playstation_glyphs: false,
+        },
     }
 }
 
-/// Executable names with verified native DualSense support. Keep this list
-/// deliberately evidence-based; unknown games are handled by XInput fallback.
-pub fn native_dualsense_supported(executable: &str) -> bool {
-    const VERIFIED_NATIVE_EXECUTABLES: &[&str] = &[
-        // Add an executable only after native DualSense support is verified.
-    ];
+/// Built-in compatibility catalogue. It is intentionally independent from
+/// user-created profiles. Add entries only after checking the game's input
+/// API; unknown executables remain unknown rather than being guessed.
+pub fn native_support_for_executable(executable: &str) -> NativeSupport {
     let executable = executable.rsplit(['/', char::from(92)]).next().unwrap_or(executable);
-    VERIFIED_NATIVE_EXECUTABLES
-        .iter()
-        .any(|known| executable.eq_ignore_ascii_case(known))
+    if executable.eq_ignore_ascii_case("GTAIV.exe")
+        || executable.eq_ignore_ascii_case("GTAIV_EFLC.exe")
+        || (executable.to_ascii_lowercase().starts_with("fivem_b")
+            && executable.to_ascii_lowercase().ends_with("_gtaprocess.exe"))
+        || executable.eq_ignore_ascii_case("FiveM.exe")
+    {
+        return NativeSupport::VerifiedGenericOnly;
+    }
+
+    NativeSupport::Unknown
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{decide, native_dualsense_supported, InputStrategy, NativeSupport};
+    use super::{decide, native_support_for_executable, InputStrategy, NativeSupport};
 
     #[test]
     fn verified_native_dualsense_suppresses_virtual_output() {
-        let decision = decide(NativeSupport::Verified, true);
+        let decision = decide(NativeSupport::VerifiedDualSense, true);
         assert_eq!(decision.strategy, InputStrategy::NativeDualSense);
         assert!(decision.may_show_playstation_glyphs);
     }
 
     #[test]
-    fn unknown_game_uses_universal_xinput_when_available() {
-        let decision = decide(NativeSupport::NotKnown, true);
+    fn verified_generic_game_uses_xinput_without_user_profile() {
+        let decision = decide(NativeSupport::VerifiedGenericOnly, true);
         assert_eq!(decision.strategy, InputStrategy::XInputCompatibility);
-        assert!(!decision.may_show_playstation_glyphs);
     }
 
     #[test]
-    fn missing_compatibility_backend_is_reported() {
-        let decision = decide(NativeSupport::NotKnown, false);
+    fn unknown_game_is_not_guessed() {
+        let decision = decide(NativeSupport::Unknown, true);
         assert_eq!(decision.strategy, InputStrategy::Unsupported);
     }
 
     #[test]
-    fn native_catalogue_does_not_guess_from_process_names() {
-        assert!(!native_dualsense_supported("GTAIV.exe"));
-        assert!(!native_dualsense_supported("FiveM_b3095_GTAProcess.exe"));
+    fn missing_backend_is_reported() {
+        let decision = decide(NativeSupport::VerifiedGenericOnly, false);
+        assert_eq!(decision.strategy, InputStrategy::Unsupported);
+    }
+
+    #[test]
+    fn catalogue_recognizes_legacy_gta_and_fivem_without_profiles() {
+        assert_eq!(native_support_for_executable("GTAIV.exe"), NativeSupport::VerifiedGenericOnly);
+        assert_eq!(native_support_for_executable("FiveM_b3095_GTAProcess.exe"), NativeSupport::VerifiedGenericOnly);
+        assert_eq!(native_support_for_executable("FiveM.exe"), NativeSupport::VerifiedGenericOnly);
+    }
+
+    #[test]
+    fn unknown_executable_is_not_assumed_native_or_xinput() {
+        assert_eq!(native_support_for_executable("unlisted-game.exe"), NativeSupport::Unknown);
     }
 }
