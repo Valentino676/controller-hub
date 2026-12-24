@@ -545,6 +545,13 @@ impl OutputRuntime {
 }
 
 
+pub(super) fn replace_pending_output_command(
+    state: &Mutex<Option<OutputCommand>>,
+    command: OutputCommand,
+) {
+    *state.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(command);
+}
+
 fn replace_vehicle_trigger_state(
     state: &Mutex<Option<(u8, u8)>>,
     throttle: u8,
@@ -615,6 +622,14 @@ mod haptic_completion_tests {
         super::replace_vehicle_trigger_state(&state, 30, 40);
         assert_eq!(state.lock().unwrap().take(), Some((30, 40)));
         assert_eq!(state.lock().unwrap().take(), None);
+    }
+
+    #[test]
+    fn pending_connection_command_is_replaced_by_latest_state() {
+        let state = std::sync::Mutex::new(None);
+        super::replace_pending_output_command(&state, super::OutputCommand::Wake);
+        super::replace_pending_output_command(&state, super::OutputCommand::Disconnect);
+        assert!(matches!(state.lock().unwrap().take(), Some(super::OutputCommand::Disconnect)));
     }
 
     #[test]
