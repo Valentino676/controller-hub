@@ -175,7 +175,7 @@ export default function App() {
   const [hardwareMessage, setHardwareMessage] = useState("");
   const [fivemRunning, setFivemRunning] = useState(false);
   const [compatibilityRunning, setCompatibilityRunning] = useState(false);
-  const [universalXInputEnabled, setUniversalXInputEnabled] = useState(true);
+  const [universalXInputEnabled, setUniversalXInputEnabled] = useState(false);
   const [compatibilitySettingsLoading, setCompatibilitySettingsLoading] = useState(true);
   const [compatibilitySettingsBusy, setCompatibilitySettingsBusy] = useState(false);
   const [compatibilityGame, setCompatibilityGame] = useState<string | null>(null);
@@ -408,6 +408,7 @@ export default function App() {
     try {
       await invoke("save_controller_compatibility_settings", { settings: { universalXInputEnabled: enabled } });
       universalXInputEnabledRef.current = enabled;
+      compatibilitySettingsLoadedRef.current = true;
       setUniversalXInputEnabled(enabled);
       if (!enabled) {
         autoStartBlockedRef.current = false;
@@ -447,7 +448,6 @@ export default function App() {
         if (mounted) setCompatibilityMessage("Kompatibilitätseinstellung konnte nicht geladen werden: " + String(error));
       })
       .finally(() => {
-        compatibilitySettingsLoadedRef.current = true;
         if (mounted) setCompatibilitySettingsLoading(false);
       });
     return () => { mounted = false; };
@@ -592,7 +592,7 @@ export default function App() {
           device.vendorId === 0x054c && (device.productId === 0x0ce6 || device.productId === 0x0df2)
           && device.connection === "usb"
         );
-        if (universalMode && usbDualSenseConnected) {
+        if (compatibilitySettingsLoadedRef.current && universalMode && usbDualSenseConnected) {
           if (!autoStartedSessionRef.current && !autoStartBusyRef.current && !autoStartBlockedRef.current) {
             autoStartBusyRef.current = true;
             autoStartedSessionRef.current = true;
