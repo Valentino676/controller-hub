@@ -165,8 +165,9 @@ fn handle_connection(stream: TcpStream, service: &ControllerService, state: &Bri
     let _ = stream.set_read_timeout(Some(Duration::from_millis(300)));
     let _ = stream.set_write_timeout(Some(Duration::from_millis(300)));
     let mut reader = BufReader::new(stream);
+    let request_deadline = Instant::now() + REQUEST_DEADLINE;
     let mut request_line = Vec::new();
-    if read_bounded_line(&mut reader, &mut request_line, MAX_REQUEST_LINE_BYTES).is_err() { return; }
+    if read_bounded_line(&mut reader, &mut request_line, MAX_REQUEST_LINE_BYTES, request_deadline).is_err() { return; }
     let request = match std::str::from_utf8(&request_line) {
         Ok(line) => line.trim_end_matches(&['\r', '\n'][..]),
         Err(_) => { respond(reader.get_mut(), "400 Bad Request", None); return; }
@@ -185,7 +186,7 @@ fn handle_connection(stream: TcpStream, service: &ControllerService, state: &Bri
     let mut header = Vec::new();
     loop {
         header.clear();
-        if read_bounded_line(&mut reader, &mut header, MAX_HEADER_BYTES).is_err() { return; }
+        if read_bounded_line(&mut reader, &mut header, MAX_HEADER_BYTES, request_deadline).is_err() { return; }
         total_header_bytes = total_header_bytes.saturating_add(header.len());
         header_count += 1;
         if total_header_bytes > MAX_HEADER_BYTES || header_count > MAX_HEADER_COUNT {
@@ -237,7 +238,7 @@ fn handle_connection(stream: TcpStream, service: &ControllerService, state: &Bri
         return;
     }
     let mut body = vec![0u8; length];
-    if reader.read_exact(&mut body).is_err() {
+    if read_exact_bounded(&mut reader, &mut body, request_deadline).is_err() {
         respond(reader.get_mut(), "400 Bad Request", origin.as_deref());
         return;
     }
@@ -331,14 +332,49 @@ fn handle_connection(stream: TcpStream, service: &ControllerService, state: &Bri
     }
 }
 
-fn read_bounded_line<R: Read>(reader: &mut R, line: &mut Vec<u8>, limit: usize) -> std::io::Result<()> {
+fn read_bounded_line<R: Read>(
+    reader: &mut R,
+    line: &mut Vec<u8>,
+    limit: usize,
+    deadline: Instant,
+) -> std::io::Result<()> {
     let mut byte = [0u8; 1];
     loop {
+        if Instant::now() >= deadline {
+            return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "request deadline exceeded"));
+        }
         reader.read_exact(&mut byte)?;
+        if Instant::now() >= deadline {
+            return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "request deadline exceeded"));
+        }
         line.push(byte[0]);
-        if line.len() > limit { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "line too long")); }
+        if line.len() > limit {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "line too long"));
+        }
         if byte[0] == b'\n' { return Ok(()); }
     }
+}
+
+fn read_exact_bounded<R: Read>(
+    reader: &mut R,
+    buffer: &mut [u8],
+    deadline: Instant,
+) -> std::io::Result<()> {
+    let mut offset = 0;
+    while offset < buffer.len() {
+        if Instant::now() >= deadline {
+            return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "request deadline exceeded"));
+        }
+        let count = reader.read(&mut buffer[offset..])?;
+        if count == 0 {
+            return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "request body ended early"));
+        }
+        offset += count;
+        if Instant::now() >= deadline && offset < buffer.len() {
+            return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "request deadline exceeded"));
+        }
+    }
+    Ok(())
 }
 
 fn is_allowed_nui_origin(origin: &str) -> bool {
@@ -371,6 +407,27 @@ mod origin_tests {
         assert!(!should_reset_vehicle_watchdog(Some(now - VEHICLE_WATCHDOG - Duration::from_millis(1)), false, now, now + Duration::from_secs(1)));
         assert!(should_reset_vehicle_watchdog(Some(now - VEHICLE_WATCHDOG - Duration::from_millis(1)), false, now, now));
         assert!(!should_reset_vehicle_watchdog(None, false, now, now));
+    }
+
+    #[test]
+    fn bridge_readers_reject_an_expired_total_request_deadline() {
+        let deadline = Instant::now() - Duration::from_millis(1);
+        let mut line = Vec::new();
+        let line_error = super::read_bounded_line(
+            &mut std::io::Cursor::new(b"POST /event HTTP/1.1\\r\\n"),
+            &mut line,
+            128,
+            deadline,
+        ).unwrap_err();
+        assert_eq!(line_error.kind(), std::io::ErrorKind::TimedOut);
+
+        let mut body = [0u8; 4];
+        let body_error = super::read_exact_bounded(
+            &mut std::io::Cursor::new(b"data"),
+            &mut body,
+            deadline,
+        ).unwrap_err();
+        assert_eq!(body_error.kind(), std::io::ErrorKind::TimedOut);
     }
 
     #[test]
