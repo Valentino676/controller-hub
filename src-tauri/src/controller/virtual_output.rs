@@ -300,6 +300,7 @@ pub fn start(
                 retain_helper_session(state, launched_pid, &mask_state);
                 return Err(format!("Keine Prozessbestätigung vom XInput-Helfer: {error}. Helper-Ende nicht bestätigt: {cleanup_error}"));
             }
+            if mask_state.exists() { retain_helper_session(state, launched_pid, &mask_state); }
             return Err(format!("Keine Prozessbestätigung vom XInput-Helfer: {error}"));
         }
     };
@@ -313,6 +314,7 @@ pub fn start(
                     retain_helper_session(state, launched_pid, &mask_state);
                     return Err(format!("Ungültige Prozessbestätigung vom XInput-Helfer: {hello}. Helper-Ende nicht bestätigt: {cleanup_error}"));
                 }
+                if mask_state.exists() { retain_helper_session(state, launched_pid, &mask_state); }
                 return Err(format!("Ungültige Prozessbestätigung vom XInput-Helfer: {hello}"));
             }
         };
@@ -323,6 +325,7 @@ pub fn start(
             retain_helper_session(state, launched_pid, &mask_state);
             return Err(format!("Die Prozess-ID des Helper-Pipes stimmt nicht mit dem gestarteten Prozess überein. Verbindung wurde verworfen. Helper-Ende nicht bestätigt: {cleanup_error}"));
         }
+        if mask_state.exists() { retain_helper_session(state, launched_pid, &mask_state); }
         return Err("Die Prozess-ID des Helper-Pipes stimmt nicht mit dem gestarteten Prozess überein. Verbindung wurde verworfen.".into());
     }
 
@@ -334,6 +337,7 @@ pub fn start(
                 retain_helper_session(state, helper_pid, &mask_state);
                 return Err(format!("Keine Rückmeldung vom XInput-Helfer: {error}. Helper-Ende nicht bestätigt: {cleanup_error}"));
             }
+            if mask_state.exists() { retain_helper_session(state, helper_pid, &mask_state); }
             return Err(format!("Keine Rückmeldung vom XInput-Helfer: {error}"));
         }
     };
@@ -343,6 +347,7 @@ pub fn start(
             retain_helper_session(state, helper_pid, &mask_state);
             return Err(format!("XInput-Helfer konnte nicht gestartet werden: {response}. Helper-Ende nicht bestätigt: {cleanup_error}"));
         }
+        if mask_state.exists() { retain_helper_session(state, helper_pid, &mask_state); }
         return Err(format!("XInput-Helfer konnte nicht gestartet werden: {response}"));
     };
     if driver_outcome.is_empty() {
@@ -351,6 +356,7 @@ pub fn start(
             retain_helper_session(state, helper_pid, &mask_state);
             return Err(format!("HIDMaestro hat keinen Treiberstatus zurückgegeben. Helper-Ende nicht bestätigt: {cleanup_error}"));
         }
+        if mask_state.exists() { retain_helper_session(state, helper_pid, &mask_state); }
         return Err("HIDMaestro hat keinen Treiberstatus zurückgegeben.".into());
     }
 
