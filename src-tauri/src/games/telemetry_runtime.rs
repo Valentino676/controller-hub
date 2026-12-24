@@ -52,10 +52,21 @@ pub struct FiveMTelemetrySnapshot {
     pub last_error: Option<String>,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct FiveMTelemetryRuntime {
     session: Arc<Mutex<Option<ActiveSession>>>,
     learning: Arc<Mutex<VehicleLearningStores>>,
+    reference_edition: Arc<Mutex<super::vehicle_reference::GameEdition>>,
+}
+
+impl Default for FiveMTelemetryRuntime {
+    fn default() -> Self {
+        Self {
+            session: Arc::new(Mutex::new(None)),
+            learning: Arc::new(Mutex::new(VehicleLearningStores::default())),
+            reference_edition: Arc::new(Mutex::new(super::vehicle_reference::GameEdition::Legacy)),
+        }
+    }
 }
 
 fn now_ms(started_at: Instant) -> u64 {
@@ -206,7 +217,20 @@ impl FiveMTelemetryRuntime {
         Ok(())
     }
 
+    pub fn set_reference_edition(&self, edition: super::vehicle_reference::GameEdition) -> Result<(), String> {
+        *self.reference_edition.lock()
+            .map_err(|_| "GTA-Editionsauswahl-Sperre beschädigt.".to_owned())? = edition;
+        Ok(())
+    }
+
+    pub fn reference_edition(&self) -> Result<super::vehicle_reference::GameEdition, String> {
+        self.reference_edition.lock()
+            .map(|edition| *edition)
+            .map_err(|_| "GTA-Editionsauswahl-Sperre beschädigt.".to_owned())
+    }
+
     pub fn snapshot(&self) -> Result<FiveMTelemetrySnapshot, String> {
+        let reference_edition = self.reference_edition()?;
         let mut slot = self.session.lock().map_err(|_| "FiveM-Telemetrie-Sperre beschädigt.".to_owned())?;
         let Some(session) = slot.as_mut() else {
             return Ok(empty_snapshot(super::telemetry_fusion::FusionStatus::Unattributed));
@@ -345,7 +369,7 @@ impl FiveMTelemetryRuntime {
         // as soon as the driver heartbeat becomes stale.
         let vehicle_model_hash = if native_fresh { session.latest_vehicle_model_hash } else { None };
         let vehicle_reference = vehicle_model_hash.and_then(|hash| {
-            super::vehicle_reference::lookup_reference_by_hash(hash, super::vehicle_reference::GameEdition::Legacy)
+            super::vehicle_reference::lookup_reference_by_hash(hash, reference_edition)
         });
         let vehicle_model = vehicle_reference.as_ref().map(|reference| reference.model_name.clone());
         let vehicle_reference_found = vehicle_reference.is_some();
@@ -537,6 +561,15 @@ mod tests {
         assert!(snapshot.running);
         assert!(!snapshot.self_audio_source_correlated);
         runtime.stop().expect("telemetry should stop cleanly");
+    }
+
+    #[test]
+    fn selected_reference_edition_is_shared_by_runtime_clones() {
+        let runtime = FiveMTelemetryRuntime::default();
+        let clone = runtime.clone();
+        runtime.set_reference_edition(super::vehicle_reference::GameEdition::Enhanced)
+            .expect("edition selection should update");
+        assert_eq!(clone.reference_edition().unwrap(), super::vehicle_reference::GameEdition::Enhanced);
     }
 
     #[test]
