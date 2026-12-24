@@ -508,6 +508,7 @@ export default function App() {
     // Keep a short grace window for transient Windows process-list misses.
     // Only verified compatibility targets are eligible for automatic XInput.
     let consecutiveCompatibilityMisses = 0;
+    let fiveMTelemetryStarted = false;
     const COMPATIBILITY_MISSES_BEFORE_STOP = 3;
     const refreshActiveGame = async () => {
       if (gameDetectionBusy) return;
@@ -579,12 +580,21 @@ export default function App() {
 
         // FiveM telemetry remains a separate game adapter. It never decides
         // whether the generic XInput compatibility layer is started.
-        if (FIVEM_ENABLED && fiveMDetected && needsXInput && !telemetry?.running) {
+        if (FIVEM_ENABLED && fiveMDetected && needsXInput && !fiveMTelemetryStarted) {
           try {
             const snapshot = await invoke<FiveMTelemetrySnapshot>("start_fivem_telemetry");
+            fiveMTelemetryStarted = true;
             if (mounted) { setTelemetry(snapshot); setTelemetryMessage(""); }
           } catch (telemetryError) {
             if (mounted) setTelemetryMessage("FiveM erkannt, aber Audio-Telemetrie konnte nicht gestartet werden: " + String(telemetryError));
+          }
+        } else if (FIVEM_ENABLED && !fiveMDetected && fiveMTelemetryStarted) {
+          try {
+            await invoke("stop_fivem_telemetry");
+            fiveMTelemetryStarted = false;
+            if (mounted) setTelemetry(null);
+          } catch (telemetryStopError) {
+            if (mounted) setTelemetryMessage("FiveM-Telemetrie konnte nicht beendet werden: " + String(telemetryStopError));
           }
         }
       } catch {
