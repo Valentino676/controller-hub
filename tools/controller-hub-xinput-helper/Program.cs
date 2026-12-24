@@ -135,7 +135,11 @@ internal static class Program
                             return;
                         }
                         try { WritePipeLine(pipe, $"RUMBLE:{leftMotor}:{rightMotor}"); }
-                        catch (IOException) { /* The bridge is already shutting down. */ }
+                        catch (Exception error) when (error is IOException or ObjectDisposedException)
+                        {
+                            // The bridge is already shutting down; a late driver
+                            // callback must not crash the elevated helper process.
+                        }
                     }
                 };
                 controller.SubmitState(NeutralState(profile));
