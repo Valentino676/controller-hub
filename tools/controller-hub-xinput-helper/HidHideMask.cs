@@ -46,8 +46,7 @@ internal static class HidHideMask
         // complete recovery record.
         var temporaryStatePath = statePath + ".tmp";
         File.WriteAllText(temporaryStatePath, JsonSerializer.Serialize(state));
-        if (File.Exists(statePath)) File.Delete(statePath);
-        File.Move(temporaryStatePath, statePath);
+        File.Move(temporaryStatePath, statePath, overwrite: true);
 
         try
         {
