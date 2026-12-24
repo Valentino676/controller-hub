@@ -1,4 +1,4 @@
-use std::sync::{atomic::{AtomicU64, Ordering}, mpsc, Mutex};
+use std::sync::{atomic::{AtomicU64, Ordering}, mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use super::service::{HapticOutputCompletion, HapticWorkerCommand};
@@ -57,8 +57,14 @@ pub(super) enum OutputCommand {
         learning_context: Option<HapticLearningContext>,
         applied_intensity: f32,
     },
-    VehicleTriggers { throttle: u8, brake: u8 },
+    Wake, 
     Shutdown,
+}
+
+const OUTPUT_COMMAND_QUEUE_CAPACITY: usize = 64;
+
+fn output_command_channel() -> (mpsc::SyncSender<OutputCommand>, mpsc::Receiver<OutputCommand>) {
+    mpsc::sync_channel(OUTPUT_COMMAND_QUEUE_CAPACITY)
 }
 
 pub(super) fn dropped_haptic_completions() -> u64 {
@@ -66,13 +72,19 @@ pub(super) fn dropped_haptic_completions() -> u64 {
 }
 
 pub(super) struct OutputWorkerHandle {
-    pub(super) sender: mpsc::Sender<OutputCommand>,
+    pub(super) sender: mpsc::SyncSender<OutputCommand>,
     join: Mutex<Option<JoinHandle<()>>>,
+    vehicle_trigger_state: Arc<Mutex<Option<(u8, u8)>>>,
+    connection_state: Arc<Mutex<Option<OutputCommand>>>,
 }
 
 impl OutputWorkerHandle {
     pub(super) fn new() -> Result<Self, String> {
-        let (sender, receiver) = mpsc::channel();
+        let (sender, receiver) = output_command_channel();
+        let vehicle_trigger_state = Arc::new(Mutex::new(None));
+        let worker_trigger_state = Arc::clone(&vehicle_trigger_state);
+        let connection_state = Arc::new(Mutex::new(None));
+        let worker_connection_state = Arc::clone(&connection_state);
         let join = thread::Builder::new()
             .name("controller-hub-hid-output".into())
             .spawn(move || {
@@ -83,16 +95,57 @@ impl OutputWorkerHandle {
                     let received = receiver.recv_timeout(wait);
                     match received {
                         Ok(OutputCommand::Shutdown) => break,
-                        Ok(command) => runtime.handle(command),
-                        Err(mpsc::RecvTimeoutError::Timeout) => {}
+                        Ok(command) => {
+                            let pending_connection = worker_connection_state
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                .take();
+                            if let Some(connection) = pending_connection {
+                                runtime.handle(connection);
+                            }
+                            runtime.handle(command);
+                        }
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            let pending_connection = worker_connection_state
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                .take();
+                            if let Some(connection) = pending_connection {
+                                runtime.handle(connection);
+                            }
+                        }
                         Err(mpsc::RecvTimeoutError::Disconnected) => break,
                     }
                     runtime.tick();
+                    let pending_triggers = worker_trigger_state
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .take();
+                    if let Some((throttle, brake)) = pending_triggers {
+                        runtime.apply_vehicle_triggers(throttle, brake);
+                    }
                 }
                 runtime.stop_all();
             })
             .map_err(|error| format!("HID-Ausgabe-Worker konnte nicht gestartet werden: {error}"))?;
-        Ok(Self { sender, join: Mutex::new(Some(join)) })
+        Ok(Self { sender, join: Mutex::new(Some(join)), vehicle_trigger_state, connection_state })
+    }
+}
+
+impl OutputWorkerHandle {
+    pub(super) fn connection_state(&self) -> Arc<Mutex<Option<OutputCommand>>> {
+        Arc::clone(&self.connection_state)
+    }
+
+    /// Replace the pending trigger state without blocking producers or queuing stale samples.
+    pub(super) fn set_vehicle_triggers(&self, throttle: u8, brake: u8) -> Result<(), String> {
+        replace_vehicle_trigger_state(&self.vehicle_trigger_state, throttle, brake);
+        match self.sender.try_send(OutputCommand::Wake) {
+            Ok(()) | Err(mpsc::TrySendError::Full(_)) => Ok(()),
+            Err(mpsc::TrySendError::Disconnected(_)) => {
+                Err("HID-Ausgabe-Worker ist nicht erreichbar.".into())
+            }
+        }
     }
 }
 
@@ -191,9 +244,7 @@ impl OutputRuntime {
                     completion_sender, learning_context, applied_intensity,
                 );
             }
-            OutputCommand::VehicleTriggers { throttle, brake } => {
-                self.apply_vehicle_triggers(throttle, brake);
-            }
+            OutputCommand::Wake => {}
             OutputCommand::Shutdown => {}
         }
     }
@@ -494,6 +545,21 @@ impl OutputRuntime {
 }
 
 
+pub(super) fn replace_pending_output_command(
+    state: &Mutex<Option<OutputCommand>>,
+    command: OutputCommand,
+) {
+    *state.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(command);
+}
+
+fn replace_vehicle_trigger_state(
+    state: &Mutex<Option<(u8, u8)>>,
+    throttle: u8,
+    brake: u8,
+) {
+    *state.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((throttle, brake));
+}
+
 /// Bounded exponential retry delay shared by the Windows output-handle recovery
 /// path and cross-platform unit tests. Attempt numbering starts at one.
 fn retry_delay(attempt: u32) -> Duration {
@@ -534,6 +600,37 @@ mod retry_tests {
 mod haptic_completion_tests {
     use super::make_haptic_completion;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn output_command_queue_is_bounded() {
+        let (sender, receiver) = super::output_command_channel();
+        for _ in 0..super::OUTPUT_COMMAND_QUEUE_CAPACITY {
+            sender.try_send(super::OutputCommand::Wake)
+                .expect("queue should accept commands up to its configured capacity");
+        }
+        assert!(matches!(
+            sender.try_send(super::OutputCommand::Wake),
+            Err(std::sync::mpsc::TrySendError::Full(_))
+        ));
+        drop(receiver);
+    }
+
+    #[test]
+    fn trigger_state_mailbox_keeps_only_the_latest_sample() {
+        let state = std::sync::Mutex::new(None);
+        super::replace_vehicle_trigger_state(&state, 10, 20);
+        super::replace_vehicle_trigger_state(&state, 30, 40);
+        assert_eq!(state.lock().unwrap().take(), Some((30, 40)));
+        assert_eq!(state.lock().unwrap().take(), None);
+    }
+
+    #[test]
+    fn pending_connection_command_is_replaced_by_latest_state() {
+        let state = std::sync::Mutex::new(None);
+        super::replace_pending_output_command(&state, super::OutputCommand::Wake);
+        super::replace_pending_output_command(&state, super::OutputCommand::Disconnect);
+        assert!(matches!(state.lock().unwrap().take(), Some(super::OutputCommand::Disconnect)));
+    }
 
     #[test]
     fn completion_marks_dispatch_deadline_misses() {
