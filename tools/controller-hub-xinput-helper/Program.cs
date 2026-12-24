@@ -393,6 +393,8 @@ internal static class Program
             return Fail("Beschädigte HidHide-Wiederherstellungsdaten wurden nicht sicher beibehalten.");
         if (!HidHideMask.SelfTestRejectsUnprotectedRecoveryDirectory())
             return Fail("HidHide-Recovery akzeptiert ein ungeschütztes Verzeichnis.");
+        if (!HidHideMask.SelfTestRejectsOversizedRecoveryState())
+            return Fail("HidHide-Recovery akzeptiert einen übergroßen Datensatz.");
         if (!HidHideSetup.IsRebootRequired(3010) ||
             !HidHideSetup.IsRebootRequired(1641) ||
             HidHideSetup.IsRebootRequired(0) ||
