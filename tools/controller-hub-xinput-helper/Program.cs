@@ -131,7 +131,7 @@ internal static class Program
         try
         {
             HidHideSetup.VerifyInstaller(installerPath);
-            Console.WriteLine("Official HidHide installer hash and Authenticode signature verified.");
+            Console.WriteLine("Official HidHide installer SHA-256 verified.");
             return 0;
         }
         catch (Exception ex)
