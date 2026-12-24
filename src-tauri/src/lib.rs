@@ -11,7 +11,7 @@ mod fivem_bridge;
 
 use serde::Serialize;
 use tauri::{Manager, State};
-#[cfg(feature = "fivem-xinput")]
+#[cfg(feature = "xinput-compatibility")]
 use tauri::Emitter;
 
 #[derive(Serialize)]
@@ -221,10 +221,10 @@ async fn test_controller_rumble(
 }
 
 
-#[cfg(feature = "fivem-xinput")]
+#[cfg(feature = "xinput-compatibility")]
 use controller::virtual_output::VirtualOutputState;
 
-#[cfg(feature = "fivem-xinput")]
+#[cfg(feature = "xinput-compatibility")]
 #[tauri::command]
 // Run helper/driver initialization away from Tauri's main UI thread.
 async fn start_fivem_xinput(
@@ -241,7 +241,7 @@ async fn start_fivem_xinput(
     .map_err(|error| format!("FiveM-XInput-Start konnte nicht ausgeführt werden: {error}"))?
 }
 
-#[cfg(feature = "fivem-xinput")]
+#[cfg(feature = "xinput-compatibility")]
 #[tauri::command]
 async fn install_fivem_driver(app: tauri::AppHandle) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || controller::virtual_output::install_driver(app))
@@ -249,13 +249,13 @@ async fn install_fivem_driver(app: tauri::AppHandle) -> Result<String, String> {
         .map_err(|error| format!("Treiberinstallation konnte nicht ausgeführt werden: {error}"))?
 }
 
-#[cfg(feature = "fivem-xinput")]
+#[cfg(feature = "xinput-compatibility")]
 #[tauri::command]
 fn stop_fivem_xinput(output: State<'_, VirtualOutputState>) -> Result<(), String> {
     output.stop()
 }
 
-#[cfg(feature = "fivem-xinput")]
+#[cfg(feature = "xinput-compatibility")]
 #[tauri::command]
 fn remove_fivem_driver(
     app: tauri::AppHandle,
@@ -264,7 +264,7 @@ fn remove_fivem_driver(
     controller::virtual_output::uninstall(app, output.inner())
 }
 
-#[cfg(feature = "fivem-xinput")]
+#[cfg(feature = "xinput-compatibility")]
 #[tauri::command]
 fn get_fivem_xinput_status(output: State<'_, VirtualOutputState>) -> bool {
     output.is_running()
@@ -764,7 +764,7 @@ pub fn run() {
         Ok(())
     });
 
-    #[cfg(feature = "fivem-xinput")]
+    #[cfg(feature = "xinput-compatibility")]
     let builder = builder
         .manage(VirtualOutputState::default())
         .on_window_event(|window, event| {
@@ -791,7 +791,7 @@ pub fn run() {
             }
         });
 
-    #[cfg(feature = "fivem-xinput")]
+    #[cfg(feature = "xinput-compatibility")]
     let builder = builder.invoke_handler(tauri::generate_handler![
         write_startup_diagnostic,
         set_learning_enabled,
@@ -829,7 +829,7 @@ pub fn run() {
         save_game_profile
     ]);
 
-    #[cfg(not(feature = "fivem-xinput"))]
+    #[cfg(not(feature = "xinput-compatibility"))]
     let builder = builder.invoke_handler(tauri::generate_handler![
         write_startup_diagnostic,
         set_learning_enabled,
