@@ -356,6 +356,11 @@ function Protect-Directory([string]$path) {
         if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
             throw "Protected directory must not be a junction or symbolic link: $path"
         }
+        $existingAcl = Get-Acl -LiteralPath $path
+        $existingOwner = $existingAcl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+        if ($existingOwner -ne 'S-1-5-32-544' -or -not $existingAcl.AreAccessRulesProtected) {
+            throw "Existing protected directory has an untrusted owner or ACL: $path"
+        }
     } else {
         [System.IO.Directory]::CreateDirectory($path) | Out-Null
     }
@@ -396,7 +401,8 @@ Assert-NotReparseFile $source
 Assert-NotReparseFile $staged
 Assert-NotReparseFile $pidFile
 if (Test-Path -LiteralPath $pidFile) { Remove-Item -LiteralPath $pidFile -Force }
-Copy-Item -LiteralPath $source -Destination $staged -Force
+if (Test-Path -LiteralPath $staged) { Remove-Item -LiteralPath $staged -Force }
+Copy-Item -LiteralPath $source -Destination $staged
 $sourceHash = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
 $stagedHash = (Get-FileHash -LiteralPath $staged -Algorithm SHA256).Hash
 if ($sourceHash -ne $stagedHash) { throw 'Elevated helper staging hash mismatch.' }
@@ -709,6 +715,11 @@ function Protect-Directory([string]$path) {
         if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
             throw "Protected directory must not be a junction or symbolic link: $path"
         }
+        $existingAcl = Get-Acl -LiteralPath $path
+        $existingOwner = $existingAcl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+        if ($existingOwner -ne 'S-1-5-32-544' -or -not $existingAcl.AreAccessRulesProtected) {
+            throw "Existing protected directory has an untrusted owner or ACL: $path"
+        }
     } else {
         [System.IO.Directory]::CreateDirectory($path) | Out-Null
     }
@@ -747,11 +758,11 @@ Assert-NotReparseFile $staged
 Assert-NotReparseFile $resultFile
 Assert-NotReparseFile $stdoutFile
 Assert-NotReparseFile $stderrFile
-foreach ($path in @($resultFile, $stdoutFile, $stderrFile)) {
+foreach ($path in @($resultFile, $stdoutFile, $stderrFile, $staged)) {
     if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force }
 }
 
-Copy-Item -LiteralPath $source -Destination $staged -Force
+Copy-Item -LiteralPath $source -Destination $staged
 $sourceHash = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
 $stagedHash = (Get-FileHash -LiteralPath $staged -Algorithm SHA256).Hash
 if ($sourceHash -ne $stagedHash) { throw 'Elevated helper staging hash mismatch.' }
