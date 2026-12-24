@@ -107,9 +107,19 @@ pub fn recover_hidhide_on_startup(app: &tauri::AppHandle) -> Result<Option<Strin
     use std::process::Command;
     use tauri::Manager;
 
-    let state_path = app.path().app_local_data_dir()
-        .map_err(|error| format!("HidHide-Wiederherstellungspfad konnte nicht ermittelt werden: {error}"))?
+    // Older builds stored the recovery journal in user-writable AppData.
+    // Never replay that untrusted journal automatically: it could have been
+    // edited to unhide a device or change a pre-existing global HidHide state.
+    let legacy_state = app.path().app_local_data_dir()
+        .map_err(|error| format!("Alter HidHide-Wiederherstellungspfad konnte nicht ermittelt werden: {error}"))?
         .join("hidhide-mask-state.json");
+    if legacy_state.exists() {
+        return Err(
+            "Ein alter HidHide-Wiederherstellungsdatensatz aus einer früheren Version liegt noch in AppData. Er wird aus Sicherheitsgründen nicht automatisch ausgeführt. Bitte den HidHide-Zustand prüfen und den alten Datensatz erst nach manueller Prüfung entfernen.".into()
+        );
+    }
+
+    let state_path = hidhide_state_path()?;
     if !state_path.exists() {
         return Ok(None);
     }
