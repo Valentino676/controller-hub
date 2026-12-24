@@ -24,6 +24,13 @@ pub struct CompatibilityDecision {
     pub may_show_playstation_glyphs: bool,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct RunningCompatibilityTarget {
+    pub executable: String,
+    pub strategy: InputStrategy,
+    pub reason: String,
+}
+
 /// Choose only from verified capability evidence. A native DualSense route
 /// always suppresses the virtual controller. XInput is selected when a game
 /// is verified to accept a generic gamepad or explicitly listed as legacy
