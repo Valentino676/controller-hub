@@ -52,9 +52,9 @@ internal static class Program
 
             WritePipeLine(pipe, "HELLO:" + Environment.ProcessId);
 
-            var maskStatus = HidHideMask.Enable(appPath, maskStatePath);
             try
             {
+                var maskStatus = HidHideMask.Enable(appPath, maskStatePath);
                 using var context = new HMContext();
                 context.LoadDefaultProfiles();
                 // Driver deployment is a separate, explicitly consented action.
