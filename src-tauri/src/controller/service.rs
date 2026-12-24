@@ -15,7 +15,7 @@ use crate::games::event_core::AcceptedGameEvent;
 use super::output_worker::{OutputCommand, OutputWorkerHandle};
 
 #[cfg(target_os = "windows")]
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 
 
 #[derive(Clone)]
@@ -828,6 +828,11 @@ fn worker_idle_wait(active_device: bool) -> Option<Duration> {
     (!active_device).then_some(HID_NO_DEVICE_IDLE_WAIT)
 }
 
+#[cfg(target_os = "windows")]
+fn remember_device_path(seen: &mut HashSet<CString>, path: &CStr) -> bool {
+    seen.insert(path.to_owned())
+}
+
 struct HidRuntime {
     devices: Vec<DetectedController>,
     input: Option<ControllerInput>,
@@ -955,7 +960,7 @@ impl HidRuntime {
                 }
 
                 let device_path = info.path().to_owned();
-                if !seen.insert(device_path.clone()) {
+                if !remember_device_path(&mut seen, info.path()) {
                     continue;
                 }
 
@@ -1232,11 +1237,11 @@ mod tests {
     #[test]
     fn identical_controller_models_on_distinct_hid_paths_are_not_deduplicated() {
         let mut seen = HashSet::new();
-        let first = std::ffi::CStr::from_bytes_with_nul(b"HID\\VID_054C&PID_0CE6&MI_03\\7&ONE\\0").unwrap();
-        let second = std::ffi::CStr::from_bytes_with_nul(b"HID\\VID_054C&PID_0CE6&MI_03\\7&TWO\\0").unwrap();
-        assert!(seen.insert(first.to_owned()));
-        assert!(seen.insert(second.to_owned()));
-        assert!(!seen.insert(first.to_owned()));
+        let first = CStr::from_bytes_with_nul(b"HID\\VID_054C&PID_0CE6&MI_03\\7&ONE\\0").unwrap();
+        let second = CStr::from_bytes_with_nul(b"HID\\VID_054C&PID_0CE6&MI_03\\7&TWO\\0").unwrap();
+        assert!(super::remember_device_path(&mut seen, first));
+        assert!(super::remember_device_path(&mut seen, second));
+        assert!(!super::remember_device_path(&mut seen, first));
         assert_eq!(seen.len(), 2);
     }
 
