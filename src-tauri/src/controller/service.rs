@@ -435,6 +435,24 @@ fn send_output_command(
     }
 }
 
+fn set_pending_output_connection(
+    state: &Arc<Mutex<Option<OutputCommand>>>,
+    sender: &mpsc::SyncSender<OutputCommand>,
+    command: OutputCommand,
+    source: &'static str,
+) {
+    *state.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(command);
+    match sender.try_send(OutputCommand::Wake) {
+        Ok(()) | Err(mpsc::TrySendError::Full(_)) => {}
+        Err(mpsc::TrySendError::Disconnected(_)) => {
+            crate::diagnostics::record_async(
+                "hid_output",
+                &format!("output_worker_channel_disconnected source={source}"),
+            );
+        }
+    }
+}
+
 fn is_silent(output: HapticOutput) -> bool {
     output.duration_ms == 0 || (output.left_motor == 0 && output.right_motor == 0)
 }
@@ -451,6 +469,7 @@ impl ControllerService {
         let output = Arc::new(OutputWorkerHandle::new()?);
         let output_sender = output.sender.clone();
         let worker_output_sender = output_sender.clone();
+        let worker_connection_state = output.connection_state();
         let (sender, receiver) = mpsc::channel();
         let latest_report: Arc<(Mutex<Option<([u8; 64], std::time::Instant)>>, Condvar)> =
             Arc::new((Mutex::new(None), Condvar::new()));
@@ -461,7 +480,7 @@ impl ControllerService {
         let worker_latency_metrics = Arc::clone(&latency_metrics);
         let join = thread::Builder::new()
             .name("controller-hub-hid".into())
-            .spawn(move || worker_loop(receiver, worker_output_sender, worker_report, worker_state_cache, worker_latency_metrics))
+            .spawn(move || worker_loop(receiver, worker_output_sender, worker_connection_state, worker_report, worker_state_cache, worker_latency_metrics))
             .map_err(|error| format!("HID-Controller-Dienst konnte nicht gestartet werden: {error}"))?;
 
         let learning_enabled = Arc::new(AtomicBool::new(false));
@@ -672,12 +691,13 @@ impl Drop for WorkerHandle {
 fn worker_loop(
     receiver: mpsc::Receiver<WorkerCommand>,
     output_sender: mpsc::SyncSender<OutputCommand>,
+    output_connection_state: Arc<Mutex<Option<OutputCommand>>>, 
     latest_report: Arc<(Mutex<Option<([u8; 64], std::time::Instant)>>, Condvar)>,
     state_cache: Arc<Mutex<ControllerState>>,
     latency_metrics: Arc<Mutex<LatencyAccumulator>>,
 ) {
     crate::diagnostics::record_async("hid", "worker_started");
-    let mut runtime = HidRuntime::new(latest_report, Arc::clone(&latency_metrics), output_sender);
+    let mut runtime = HidRuntime::new(latest_report, Arc::clone(&latency_metrics), output_sender, output_connection_state);
 
     loop {
         #[cfg(target_os = "windows")]
@@ -724,6 +744,7 @@ struct HidRuntime {
     #[cfg(target_os = "windows")]
     next_scan: Instant,
     output_sender: mpsc::SyncSender<OutputCommand>,
+    output_connection_state: Arc<Mutex<Option<OutputCommand>>>,
     latest_report: Arc<(Mutex<Option<([u8; 64], std::time::Instant)>>, Condvar)>,
     latency_metrics: Arc<Mutex<LatencyAccumulator>>,
 }
@@ -733,6 +754,7 @@ impl HidRuntime {
         latest_report: Arc<(Mutex<Option<([u8; 64], std::time::Instant)>>, Condvar)>,
         latency_metrics: Arc<Mutex<LatencyAccumulator>>,
         output_sender: mpsc::SyncSender<OutputCommand>,
+        output_connection_state: Arc<Mutex<Option<OutputCommand>>>,
     ) -> Self {
         Self {
             devices: Vec::new(),
@@ -751,6 +773,7 @@ impl HidRuntime {
             // Some USB/HID drivers can stall during enumeration or device open.
             next_scan: Instant::now() + Duration::from_secs(3),
             output_sender,
+            output_connection_state,
             latest_report,
             latency_metrics,
         }
@@ -899,10 +922,15 @@ impl HidRuntime {
                 crate::diagnostics::record_async("hid", "open_device_succeeded");
 
                 // The output worker opens its own handle; this input worker never writes.
-                send_output_command(&self.output_sender, OutputCommand::Connect {
-                    path: self.active_path.as_ref().expect("path set above").clone(),
-                    product_id,
-                }, "controller_connected");
+                set_pending_output_connection(
+                    &self.output_connection_state,
+                    &self.output_sender,
+                    OutputCommand::Connect {
+                        path: self.active_path.as_ref().expect("path set above").clone(),
+                        product_id,
+                    },
+                    "controller_connected",
+                );
             }
             Err(error) => {
                 crate::diagnostics::record_async("hid", &format!("open_device_failed: {error}"));
@@ -955,7 +983,12 @@ impl HidRuntime {
     #[cfg(target_os = "windows")]
     fn clear_active_device(&mut self) {
         if self.active_path.take().is_some() {
-            send_output_command(&self.output_sender, OutputCommand::Disconnect, "controller_disconnected");
+            set_pending_output_connection(
+                &self.output_connection_state,
+                &self.output_sender,
+                OutputCommand::Disconnect,
+                "controller_disconnected",
+            );
         }
         self.active_device = None;
         self.active_product_id = None;
