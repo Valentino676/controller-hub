@@ -1,0 +1,186 @@
+using System.Diagnostics;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+
+internal static class HidHideMask
+{
+    private sealed record MaskState(string[] AddedDevicePaths, string AppPath, bool AddedApp, bool EnabledCloak);
+
+    public static string Enable(string appPath, string statePath)
+    {
+        if (string.IsNullOrWhiteSpace(appPath) || !Path.IsPathFullyQualified(appPath) ||
+            !File.Exists(appPath))
+            throw new InvalidOperationException("Der vollständige Pfad der Controller-Hub-Anwendung ist ungültig.");
+
+        // Recover a mask left behind by a previous abnormal process exit before
+        // applying a new session. Cleanup only removes entries owned by us.
+        Disable(statePath);
+
+        var cli = FindCli();
+        var cloakEnabled = ReadState(cli, "--cloak-state") == "--cloak-on";
+        var inverseEnabled = ReadState(cli, "--inv-state") == "--inv-on";
+        if (inverseEnabled)
+            throw new InvalidOperationException(
+                "HidHide verwendet aktuell den umgekehrten Anwendungsfilter. Controller Hub ändert diese globale Benutzereinstellung nicht. Bitte deaktiviere 'Inverse application cloak' in HidHide.");
+
+        var existingDevices = ParseCommandList(Run(cli, "--dev-list"), "--dev-hide");
+        if (!cloakEnabled && existingDevices.Count > 0)
+            throw new InvalidOperationException(
+                "HidHide ist installiert, aber Device Hiding ist ausgeschaltet und enthält bereits andere Geräte. Controller Hub aktiviert den globalen Filter nicht automatisch, um deine bestehenden Controller-Einstellungen nicht zu verändern.");
+
+        var existingApps = Run(cli, "--app-list");
+        var appAlreadyAllowed = existingApps.Contains(appPath, StringComparison.OrdinalIgnoreCase);
+        var inventoryText = Run(cli, "--dev-gaming");
+        using var inventory = JsonDocument.Parse(inventoryText);
+        var paths = FindDualSensePaths(inventory.RootElement);
+        if (paths.Count == 0)
+            throw new InvalidOperationException(
+                "HidHide erkennt keinen angeschlossenen DualSense über USB. Verbinde den Controller neu und versuche es erneut.");
+
+        var addedPaths = paths.Where(path => !existingDevices.Contains(path, StringComparer.OrdinalIgnoreCase))
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var state = new MaskState(addedPaths, appPath, !appAlreadyAllowed, !cloakEnabled);
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(statePath))!);
+        File.WriteAllText(statePath, JsonSerializer.Serialize(state));
+
+        try
+        {
+            var args = new List<string>();
+            if (!appAlreadyAllowed) { args.Add("--app-reg"); args.Add(appPath); }
+            foreach (var devicePath in addedPaths)
+            {
+                args.Add("--dev-hide");
+                args.Add(devicePath);
+            }
+            if (!cloakEnabled) args.Add("--cloak-on");
+            if (args.Count > 0) Run(cli, args.ToArray());
+            return $"HidHide aktiv. {paths.Count} DualSense-Gerätepfad(e) erkannt; Controller Hub bleibt auf der Ausnahmeliste.";
+        }
+        catch
+        {
+            try { Disable(statePath); } catch { }
+            throw;
+        }
+    }
+
+    public static void Disable(string statePath)
+    {
+        if (!File.Exists(statePath)) return;
+        var state = JsonSerializer.Deserialize<MaskState>(File.ReadAllText(statePath))
+            ?? throw new InvalidOperationException("Die gespeicherte HidHide-Sitzung ist beschädigt; die Maskierung bleibt unverändert.");
+
+        var cli = FindCli();
+        var currentDevices = ParseCommandList(Run(cli, "--dev-list"), "--dev-hide");
+        var currentApps = Run(cli, "--app-list");
+        var args = new List<string>();
+
+        foreach (var devicePath in state.AddedDevicePaths)
+        {
+            if (currentDevices.Contains(devicePath, StringComparer.OrdinalIgnoreCase))
+            {
+                args.Add("--dev-unhide");
+                args.Add(devicePath);
+            }
+        }
+        if (state.AddedApp && currentApps.Contains(state.AppPath, StringComparison.OrdinalIgnoreCase))
+        {
+            args.Add("--app-unreg");
+            args.Add(state.AppPath);
+        }
+
+        // Do not turn off a global cloak if another application added entries
+        // while Controller Hub was running. That would expose unrelated devices.
+        var remainingDevices = currentDevices.Except(state.AddedDevicePaths, StringComparer.OrdinalIgnoreCase).ToArray();
+        if (state.EnabledCloak && remainingDevices.Length == 0 &&
+            ReadState(cli, "--cloak-state") == "--cloak-on")
+            args.Add("--cloak-off");
+
+        if (args.Count > 0) Run(cli, args.ToArray());
+        File.Delete(statePath);
+    }
+
+    private static List<string> FindDualSensePaths(JsonElement root)
+    {
+        var result = new List<string>();
+        if (root.ValueKind != JsonValueKind.Array) return result;
+        foreach (var container in root.EnumerateArray())
+        {
+            if (!container.TryGetProperty("devices", out var devices) || devices.ValueKind != JsonValueKind.Array)
+                continue;
+            foreach (var device in devices.EnumerateArray())
+            {
+                var path = GetString(device, "deviceInstancePath");
+                if (string.IsNullOrWhiteSpace(path)) continue;
+                var isDualSense = path.Contains("VID_054C&PID_0CE6", StringComparison.OrdinalIgnoreCase) ||
+                                  path.Contains("VID_054C&PID_0DF2", StringComparison.OrdinalIgnoreCase);
+                if (!isDualSense) continue;
+                if (device.TryGetProperty("present", out var present) &&
+                    present.ValueKind == JsonValueKind.False) continue;
+                result.Add(path);
+
+                // Some XInput devices expose a companion XUSB node. Include it
+                // only when the inventory explicitly reports one; do not hide
+                // an arbitrary USB parent of this composite HID device.
+                var xusbPath = GetString(device, "xusbDeviceInstancePath");
+                if (!string.IsNullOrWhiteSpace(xusbPath)) result.Add(xusbPath);
+            }
+        }
+        return result.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    private static string? GetString(JsonElement element, string property) =>
+        element.TryGetProperty(property, out var value) && value.ValueKind == JsonValueKind.String
+            ? value.GetString()
+            : null;
+
+    private static HashSet<string> ParseCommandList(string output, string command)
+    {
+        var values = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var line in output.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            var match = Regex.Match(line.Trim(), "^" + Regex.Escape(command) + @"\s+""?(.*?)""?$");
+            if (match.Success && !string.IsNullOrWhiteSpace(match.Groups[1].Value))
+                values.Add(match.Groups[1].Value);
+        }
+        return values;
+    }
+
+    private static string ReadState(string cli, string argument) => Run(cli, argument).Trim();
+
+    private static string FindCli()
+    {
+        var programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        var candidates = new[]
+        {
+            Path.Combine(programFiles, "Nefarius Software Solutions", "HidHide", "HidHideCLI.exe"),
+            Path.Combine(programFiles, "Nefarius Software Solutions", "HidHide", "x64", "HidHideCLI.exe")
+        };
+        return candidates.FirstOrDefault(File.Exists)
+            ?? throw new InvalidOperationException(
+                "HidHide ist nicht installiert. Installiere den offiziellen Nefarius HidHide-Treiber samt CLI und starte Windows danach neu. Universal-XInput wird ohne aktive Geräte-Maskierung nicht gestartet.");
+    }
+
+    private static string Run(string cli, params string[] arguments)
+    {
+        var start = new ProcessStartInfo(cli)
+        {
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true
+        };
+        foreach (var argument in arguments) start.ArgumentList.Add(argument);
+        using var process = Process.Start(start)
+            ?? throw new InvalidOperationException("HidHideCLI konnte nicht gestartet werden.");
+        var stdoutTask = process.StandardOutput.ReadToEndAsync();
+        var stderrTask = process.StandardError.ReadToEndAsync();
+        process.WaitForExit();
+        var stdout = stdoutTask.GetAwaiter().GetResult();
+        var stderr = stderrTask.GetAwaiter().GetResult();
+        if (process.ExitCode != 0)
+            throw new InvalidOperationException(
+                "HidHide konnte die Geräte-Maskierung nicht sicher anwenden: " +
+                (string.IsNullOrWhiteSpace(stderr) ? stdout.Trim() : stderr.Trim()));
+        return stdout;
+    }
+}
