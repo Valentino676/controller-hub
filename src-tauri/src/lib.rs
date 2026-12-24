@@ -6,6 +6,7 @@ mod games;
 mod learning_engine;
 mod learning_host;
 mod haptics;
+#[cfg(feature = "xinput-compatibility")]
 mod fivem_bridge;
 
 
@@ -371,10 +372,10 @@ fn get_fivem_xinput_status(output: State<'_, VirtualOutputState>) -> bool {
 }
 
 
-#[cfg(target_os = "windows")]
+#[cfg(all(target_os = "windows", feature = "xinput-compatibility"))]
 static GTA_REFERENCE_IMPORT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-#[cfg(target_os = "windows")]
+#[cfg(all(target_os = "windows", feature = "xinput-compatibility"))]
 #[tauri::command]
 async fn import_gta_vehicle_reference(
     app: tauri::AppHandle,
@@ -462,7 +463,7 @@ async fn import_gta_vehicle_reference(
     }).await.map_err(|e| e.to_string())?
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(all(target_os = "windows", feature = "xinput-compatibility"))]
 #[tauri::command]
 async fn load_gta_vehicle_reference(
     app: tauri::AppHandle,
@@ -492,7 +493,7 @@ async fn load_gta_vehicle_reference(
     }).await.map_err(|e| e.to_string())?
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(all(target_os = "windows", feature = "xinput-compatibility"))]
 #[tauri::command]
 async fn start_fivem_telemetry(
     app: tauri::AppHandle,
@@ -526,7 +527,7 @@ async fn start_fivem_telemetry(
     runtime.snapshot()
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(all(target_os = "windows", feature = "xinput-compatibility"))]
 #[tauri::command]
 async fn stop_fivem_telemetry(
     service: State<'_, controller::ControllerService>,
@@ -552,12 +553,13 @@ async fn stop_fivem_telemetry(
     .map_err(|error| format!("FiveM-Telemetrie konnte nicht sicher beendet werden: {error}"))?
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(all(target_os = "windows", feature = "xinput-compatibility"))]
 #[tauri::command]
 fn get_fivem_telemetry_snapshot(
     runtime: State<'_, games::telemetry_runtime::FiveMTelemetryRuntime>,
 ) -> Result<games::telemetry_runtime::FiveMTelemetrySnapshot, String> { runtime.snapshot() }
 
+#[cfg(feature = "xinput-compatibility")]
 #[tauri::command]
 fn set_gta_vehicle_reference_edition(
     runtime: State<'_, games::telemetry_runtime::FiveMTelemetryRuntime>,
@@ -571,7 +573,7 @@ fn set_gta_vehicle_reference_edition(
     runtime.set_reference_edition(edition)
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(all(target_os = "windows", feature = "xinput-compatibility"))]
 fn replace_file_and_publish_transactionally<F>(
     staged: &std::path::Path,
     target: &std::path::Path,
@@ -611,7 +613,7 @@ where
     Ok(())
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(all(target_os = "windows", feature = "xinput-compatibility"))]
 fn replace_file_atomically(source: &std::path::Path, destination: &std::path::Path) -> Result<(), String> {
     use std::os::windows::ffi::OsStrExt;
     const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
@@ -636,7 +638,7 @@ fn replace_file_atomically(source: &std::path::Path, destination: &std::path::Pa
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(all(target_os = "windows", feature = "xinput-compatibility"))]
 #[tauri::command]
 async fn label_fivem_vehicle(
     app: tauri::AppHandle,
@@ -724,12 +726,14 @@ async fn set_game_audio_capture_consent(
     coordinator_result.and(telemetry_result)
 }
 
+#[cfg(feature = "xinput-compatibility")]
 #[tauri::command]
 async fn get_fivem_process_id() -> Result<Option<u32>, String> {
     tauri::async_runtime::spawn_blocking(games::detection::find_fivem_process_id)
         .await.map_err(|error| format!("FiveM-PID-Erkennung konnte nicht abgeschlossen werden: {error}"))?
 }
 
+#[cfg(feature = "xinput-compatibility")]
 #[tauri::command]
 async fn is_fivem_running() -> Result<bool, String> {
     tauri::async_runtime::spawn_blocking(games::detection::is_fivem_running)
@@ -926,9 +930,11 @@ pub fn run() {
 
     // Shared local telemetry runtime: bridge events and UI snapshots must use
     // the same session state. Both handles share the same bounded mutex state.
+    #[cfg(feature = "xinput-compatibility")]
     let telemetry_runtime = games::telemetry_runtime::FiveMTelemetryRuntime::default();
-    // Both bridge and Tauri state share the same bounded runtime interior.
-    // The bridge is independent of the HID input worker.
+    // The FiveM loopback listener and telemetry runtime are absent from stable
+    // builds; the feature build keeps the bridge separate from the HID worker.
+    #[cfg(feature = "xinput-compatibility")]
     if let Err(error) = fivem_bridge::start(
         controller_service.clone(),
         std::sync::Arc::new(telemetry_runtime.clone()),
@@ -940,9 +946,11 @@ pub fn run() {
     let builder = tauri::Builder::default()
         .manage(controller_service)
         .manage(game_event_runtime)
-        .manage(telemetry_runtime.clone())
         .manage(learning_host::LearningHost::default())
-        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_updater::Builder::new().build());
+
+    #[cfg(feature = "xinput-compatibility")]
+    let builder = builder.manage(telemetry_runtime.clone());
         .plugin(tauri_plugin_process::init());
 
     let builder = builder.setup(|app| {
@@ -1116,14 +1124,6 @@ pub fn run() {
         set_game_audio_capture_consent,
         get_running_game_profile,
         get_running_compatibility_target,
-        get_fivem_process_id,
-        start_fivem_telemetry,
-        stop_fivem_telemetry,
-        get_fivem_telemetry_snapshot,
-        set_gta_vehicle_reference_edition,
-        import_gta_vehicle_reference,
-        load_gta_vehicle_reference,
-        label_fivem_vehicle,
         save_game_profile
     ]);
 
@@ -1133,7 +1133,7 @@ pub fn run() {
 }
 
 
-#[cfg(all(test, target_os = "windows"))]
+#[cfg(all(test, target_os = "windows", feature = "xinput-compatibility"))]
 mod vehicle_reference_transaction_tests {
     use super::replace_file_and_publish_transactionally;
     use std::path::PathBuf;
