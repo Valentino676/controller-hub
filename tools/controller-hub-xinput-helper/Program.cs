@@ -29,13 +29,16 @@ internal static class Program
     private static int Main(string[] args)
     {
         if (args.Length == 1 && args[0] == "--self-test") return RunSelfTests();
-        if (args.Length == 1 && args[0] == "--install-driver") return InstallDriverOnly();
-        if (args.Length == 2 && args[0] == "--install-hidhide" && !string.IsNullOrWhiteSpace(args[1]))
-            return InstallHidHideOnly(args[1]);
+        if (args.Length == 2 && args[0] == "--install-driver" && !string.IsNullOrWhiteSpace(args[1]))
+            return InstallDriverOnly(args[1]);
+        if (args.Length == 3 && args[0] == "--install-hidhide" &&
+            !string.IsNullOrWhiteSpace(args[1]) && !string.IsNullOrWhiteSpace(args[2]))
+            return InstallHidHideOnly(args[1], args[2]);
         if (args.Length == 2 && args[0] == "--verify-hidhide-installer" && !string.IsNullOrWhiteSpace(args[1]))
             return VerifyHidHideInstaller(args[1]);
-        if (args.Length == 2 && args[0] == "--restore-hidhide" && !string.IsNullOrWhiteSpace(args[1]))
-            return RestoreHidHideOnly(args[1]);
+        if (args.Length == 3 && args[0] == "--restore-hidhide" &&
+            !string.IsNullOrWhiteSpace(args[1]) && !string.IsNullOrWhiteSpace(args[2]))
+            return RestoreHidHideOnly(args[1], args[2]);
         if (args.Length != 6 || args[0] != "--pipe" ||
             string.IsNullOrWhiteSpace(args[1]) ||
             args[1].Any(c => !char.IsAsciiLetterOrDigit(c) && c != '-') ||
@@ -207,7 +210,7 @@ internal static class Program
         }
     }
 
-    private static int RestoreHidHideOnly(string statePath)
+    private static int RestoreHidHideOnly(string statePath, string appPath)
     {
         try
         {
@@ -244,13 +247,14 @@ internal static class Program
         }
     }
 
-    private static int InstallHidHideOnly(string installerPath)
+    private static int InstallHidHideOnly(string installerPath, string appPath)
     {
         try
         {
             if (!new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator))
                 throw new UnauthorizedAccessException("Die HidHide-Installation benötigt Administratorrechte.");
             HidHideMask.EnsureHelperRuntimeIsProtected();
+            HidHideMask.EnsureControllerHubAppPathIsProtected(appPath);
             var result = HidHideSetup.Install(installerPath);
             Console.WriteLine(result);
             return result.Contains("Neustart", StringComparison.OrdinalIgnoreCase) ? 3010 : 0;
@@ -262,7 +266,7 @@ internal static class Program
         }
     }
 
-    private static int InstallDriverOnly()
+    private static int InstallDriverOnly(string appPath)
     {
         try
         {
