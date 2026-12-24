@@ -7,6 +7,7 @@ Controller Hub provides two explicit, persistent controller routing modes. The s
 - The mode is enabled by default and stored in `controller_compatibility.json`.
 - When a supported DualSense is connected over USB, Controller Hub starts its virtual Xbox/XInput output without requiring a known executable or a per-game profile.
 - The virtual controller is available system-wide to games that support XInput. The router no longer gates compatibility on the small GTA/FiveM executable catalogue.
+- The physical DualSense is not yet hidden from games while the virtual device is active. Some titles may therefore enumerate both devices or process duplicate input. Until a supported device-masking layer is integrated and validated, use Native DualSense mode for games with native DualSense support.
 - Games that do not implement controller input are not given keyboard/mouse emulation; they remain unchanged for this stage.
 - The current helper accepts DualSense USB devices. Bluetooth forwarding is not yet implemented and must not be described as supported.
 
