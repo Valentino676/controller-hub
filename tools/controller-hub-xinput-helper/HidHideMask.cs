@@ -238,7 +238,11 @@ internal static class HidHideMask
             ?? throw new InvalidOperationException("HidHideCLI konnte nicht gestartet werden.");
         var stdoutTask = process.StandardOutput.ReadToEndAsync();
         var stderrTask = process.StandardError.ReadToEndAsync();
-        process.WaitForExit();
+        if (!process.WaitForExit(15000))
+        {
+            try { process.Kill(true); } catch { }
+            throw new TimeoutException("HidHideCLI hat nach 15 Sekunden nicht geantwortet. Die Wiederherstellungsdaten bleiben erhalten.");
+        }
         var stdout = stdoutTask.GetAwaiter().GetResult();
         var stderr = stderrTask.GetAwaiter().GetResult();
         if (process.ExitCode != 0)
