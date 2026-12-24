@@ -94,6 +94,28 @@ fn get_haptic_learning_diagnostics(
 }
 
 #[tauri::command]
+fn get_pending_haptic_feedback(
+    service: State<'_, controller::ControllerService>,
+) -> Option<controller::service::PendingHapticFeedbackStatus> {
+    service.pending_haptic_feedback()
+}
+
+#[tauri::command]
+fn submit_haptic_feedback(
+    service: State<'_, controller::ControllerService>,
+    request_id: u64,
+    feedback: String,
+) -> Result<(), String> {
+    let feedback = match feedback.as_str() {
+        "positive" => learning_engine::UserFeedback::Positive,
+        "neutral" => learning_engine::UserFeedback::Neutral,
+        "negative" => learning_engine::UserFeedback::Negative,
+        _ => return Err("Ungültige Haptik-Bewertung.".into()),
+    };
+    service.submit_haptic_feedback(request_id, feedback)
+}
+
+#[tauri::command]
 fn write_startup_diagnostic(component: String, message: String) {
     diagnostics::record(&component, &message);
 }
@@ -775,6 +797,8 @@ pub fn run() {
         set_learning_enabled,
         get_learning_status,
         get_haptic_learning_diagnostics,
+        get_pending_haptic_feedback,
+        submit_haptic_feedback,
         get_haptic_settings,
         save_haptic_settings,
         get_runtime_status,
