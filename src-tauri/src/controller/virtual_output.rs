@@ -866,7 +866,7 @@ mod tests {
 
     #[test]
     fn helper_rumble_protocol_accepts_only_two_motor_values() {
-        assert_eq!(parse_helper_rumble_line("RUMBLE:12:240\\n"), Some((12, 240)));
+        assert_eq!(parse_helper_rumble_line("RUMBLE:12:240\n"), Some((12, 240)));
         assert_eq!(parse_helper_rumble_line("RUMBLE:0:0"), Some((0, 0)));
         assert_eq!(parse_helper_rumble_line("RUMBLE:12"), None);
         assert_eq!(parse_helper_rumble_line("RUMBLE:12:999"), None);
