@@ -416,6 +416,8 @@ impl OutputRuntime {
         if delivered {
             #[cfg(target_os = "windows")]
             { self.rumble_stop_at = Some(completed_at + Duration::from_millis(u64::from(duration_ms.min(500)))); }
+        } else {
+            self.haptic_rumble = (0, 0);
         }
         if !send_haptic_completion(&completion_sender, completion) {
             DROPPED_HAPTIC_COMPLETIONS.fetch_add(1, Ordering::Relaxed);
@@ -426,7 +428,10 @@ impl OutputRuntime {
         #[cfg(target_os = "windows")]
         {
             self.haptic_rumble = (150, 210);
-            self.write_combined_rumble()?;
+            if let Err(error) = self.write_combined_rumble() {
+                self.haptic_rumble = (0, 0);
+                return Err(error);
+            }
             self.rumble_stop_at = Some(Instant::now() + Duration::from_millis(350));
             Ok(())
         }
