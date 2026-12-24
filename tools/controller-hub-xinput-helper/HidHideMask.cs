@@ -182,7 +182,7 @@ internal static class HidHideMask
                 ? "HIDHIDE_RESTORED_USER_MASKED: Die von Controller Hub hinzugefügten Einträge wurden entfernt. Ein bereits vorher bestehender HidHide-Eintrag maskiert den angeschlossenen DualSense weiterhin; Controller Hub hat diese Benutzereinstellung unverändert gelassen."
                 : "HIDHIDE_RESTORED_VISIBLE: HidHide-Einträge entfernt und der angeschlossene DualSense-Gerätestack neu gestartet. Der physische Controller ist wieder freigegeben.";
         var statusPath = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(statePath))!, "hidhide-recovery-status.txt");
-        File.WriteAllText(statusPath, status, System.Text.Encoding.UTF8);
+        File.WriteAllText(statusPath, status, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
         return status;
     }
 
