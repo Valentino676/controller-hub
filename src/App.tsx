@@ -756,12 +756,10 @@ export default function App() {
 
   const installAvailableUpdate = async () => {
     if (!availableUpdate) return;
-    // Never interrupt a running FiveM session just because an update is available.
-    // The user must explicitly stop the bridge first; NSIS independently blocks
-    // installation if the elevated helper process is still present.
-    if (FIVEM_ENABLED && fivemRunning) {
+    // Never interrupt a virtual controller session during an update.
+    if (compatibilityRunning || (FIVEM_ENABLED && fivemRunning)) {
       setUpdateState("error");
-      setUpdateMessage("Update blockiert: Beende zuerst FiveM und stoppe den FiveM-Modus. Eine aktive Sitzung wird nicht unterbrochen.");
+      setUpdateMessage("Update blockiert: Stoppe zuerst die aktive Controller-Kompatibilität. Eine laufende Sitzung wird nicht unterbrochen.");
       return;
     }
     setUpdateState("installing");
@@ -772,7 +770,9 @@ export default function App() {
     try {
       // Close the XInput pipe and wait for the elevated helper to release
       // HIDMaestro and its executable before NSIS replaces bundled files.
-      if (FIVEM_ENABLED) {
+      if (compatibilityRunning) {
+        await invoke("stop_xinput_compatibility");
+      } else if (FIVEM_ENABLED && fivemRunning) {
         await invoke("stop_fivem_xinput");
       }
       await availableUpdate.downloadAndInstall((event) => {
@@ -850,12 +850,18 @@ export default function App() {
             className="window-close"
             onClick={async (event) => {
               event.stopPropagation();
-              if (FIVEM_ENABLED && fivemRunning) {
-                const accepted = window.confirm("Der FiveM-XInput-Modus ist noch aktiv. Vor dem Schließen wird versucht, ihn sauber zu stoppen. Fortfahren?");
+              if (compatibilityRunning || (FIVEM_ENABLED && fivemRunning)) {
+                const accepted = window.confirm("Die Controller-Kompatibilität ist noch aktiv. Vor dem Schließen wird versucht, den virtuellen Controller sauber zu stoppen. Fortfahren?");
                 if (!accepted) return;
                 try {
-                  await invoke("stop_fivem_xinput");
-                  setFivemRunning(false);
+                  if (compatibilityRunning) {
+                    await invoke("stop_xinput_compatibility");
+                    setCompatibilityRunning(false);
+                    setCompatibilityGame(null);
+                  } else {
+                    await invoke("stop_fivem_xinput");
+                    setFivemRunning(false);
+                  }
                 } catch (error) {
                   setFivemMessage("Controller Hub bleibt geöffnet, weil der XInput-Helfer nicht sauber gestoppt werden konnte: " + String(error));
                   return;
