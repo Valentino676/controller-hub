@@ -462,20 +462,36 @@ pub fn start(
 
 #[cfg(target_os = "windows")]
 fn powershell_executable() -> Result<std::path::PathBuf, String> {
-    let system_root = std::env::var_os("SystemRoot")
-        .ok_or_else(|| "Die Windows-Systemvariable SystemRoot fehlt; PowerShell kann nicht sicher gestartet werden.".to_string())?;
-    let executable = std::path::PathBuf::from(system_root)
-        .join("System32")
+    use std::os::windows::ffi::OsStringExt;
+
+    // Never derive an elevated executable path from SystemRoot/WINDIR
+    // environment variables: a caller can override those before launching
+    // Controller Hub and redirect the UAC elevation flow to an attacker binary.
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetSystemDirectoryW(buffer: *mut u16, size: u32) -> u32;
+    }
+
+    let mut buffer = vec![0u16; 32_768];
+    let length = unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) };
+    if length == 0 || length as usize >= buffer.len() {
+        return Err("Der echte Windows-Systemordner konnte nicht sicher ermittelt werden.".into());
+    }
+    let system_directory = std::ffi::OsString::from_wide(&buffer[..length as usize]);
+    let executable = std::path::PathBuf::from(system_directory)
         .join("WindowsPowerShell")
         .join("v1.0")
         .join("powershell.exe");
-    if !executable.is_file() {
+    let canonical = std::fs::canonicalize(&executable).map_err(|error| {
+        format!("Windows PowerShell wurde am echten Systempfad nicht gefunden: {error}")
+    })?;
+    if !canonical.is_file() {
         return Err(format!(
             "Windows PowerShell wurde am erwarteten Systempfad nicht gefunden: {}",
-            executable.display()
+            canonical.display()
         ));
     }
-    Ok(executable)
+    Ok(canonical)
 }
 
 #[cfg(target_os = "windows")]
@@ -961,5 +977,21 @@ mod tests {
 
         assert!(!state.is_running());
         fs::remove_file(path).unwrap();
+    }
+}
+
+
+#[cfg(all(test, target_os = "windows"))]
+mod powershell_path_tests {
+    use super::powershell_executable;
+
+    #[test]
+    fn elevated_powershell_path_is_resolved_from_windows_system_directory() {
+        let path = powershell_executable().expect("Windows PowerShell should exist in the system directory");
+        let normalized = path.to_string_lossy().to_ascii_lowercase();
+        assert!(path.is_absolute());
+        assert!(path.is_file());
+        assert!(normalized.ends_with(r"\\windowspowershell\\v1.0\\powershell.exe"));
+        assert!(normalized.contains(r"\\system32\\") || normalized.contains(r"\\syswow64\\"));
     }
 }
