@@ -181,6 +181,7 @@ export default function App() {
   const [compatibilityMessage, setCompatibilityMessage] = useState("");
   const universalXInputEnabledRef = useRef(universalXInputEnabled);
   universalXInputEnabledRef.current = universalXInputEnabled;
+  const compatibilitySettingsLoadedRef = useRef(false);
   const compatibilityRunningRef = useRef(compatibilityRunning);
   compatibilityRunningRef.current = compatibilityRunning;
   const autoStartBusyRef = useRef(false);
@@ -438,7 +439,10 @@ export default function App() {
       .catch((error) => {
         if (mounted) setCompatibilityMessage("Kompatibilitätseinstellung konnte nicht geladen werden: " + String(error));
       })
-      .finally(() => { if (mounted) setCompatibilitySettingsLoading(false); });
+      .finally(() => {
+        compatibilitySettingsLoadedRef.current = true;
+        if (mounted) setCompatibilitySettingsLoading(false);
+      });
     return () => { mounted = false; };
   }, []);
 
@@ -563,7 +567,7 @@ export default function App() {
     let gameDetectionBusy = false;
     let fiveMTelemetryStarted = false;
     const refreshActiveGame = async () => {
-      if (gameDetectionBusy) return;
+      if (!compatibilitySettingsLoadedRef.current || gameDetectionBusy) return;
       gameDetectionBusy = true;
       try {
         const [profile, fiveMDetected, controllerState] = await Promise.all([
@@ -577,7 +581,11 @@ export default function App() {
         // Universal mode is system-wide and deliberately independent of a
         // curated executable list. It stays ready for any XInput-capable game.
         const universalMode = universalXInputEnabledRef.current;
-        if (universalMode && controllerState.devices.length > 0) {
+        const usbDualSenseConnected = controllerState.devices.some((device) =>
+          device.vendorId === 0x054c && (device.productId === 0x0ce6 || device.productId === 0x0df2)
+          && device.transport.toLowerCase().includes("usb")
+        );
+        if (universalMode && usbDualSenseConnected) {
           if (!autoStartedSessionRef.current && !autoStartBusyRef.current) {
             autoStartBusyRef.current = true;
             autoStartedSessionRef.current = true;
@@ -618,7 +626,7 @@ export default function App() {
               autoStartBusyRef.current = false;
             }
           }
-        } else if (controllerState.devices.length === 0 && !compatibilityRunningRef.current) {
+        } else if (universalMode && !usbDualSenseConnected && !compatibilityRunningRef.current) {
           setCompatibilityMessage("Warte auf einen verbundenen DualSense per USB …");
         }
 
