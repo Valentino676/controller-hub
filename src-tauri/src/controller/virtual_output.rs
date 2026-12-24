@@ -87,7 +87,7 @@ pub fn start(
 
     // Recover a stale session automatically when its worker has already stopped
     // and the exact helper process is confirmed gone. Never discard ownership of
-    // a live helper: it may still be providing input to FiveM.
+    // a live helper: it may still be providing controller input to a running game.
     let stale_session = {
         let mut current = state
             .session
