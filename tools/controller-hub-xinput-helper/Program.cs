@@ -59,6 +59,7 @@ internal static class Program
             if (!new WindowsPrincipal(WindowsIdentity.GetCurrent())
                     .IsInRole(WindowsBuiltInRole.Administrator))
                 throw new UnauthorizedAccessException("Der XInput-Helfer benötigt Administratorrechte.");
+            HidHideMask.EnsureHelperRuntimeIsProtected();
 
             var userSid = WindowsIdentity.GetCurrent().User
                 ?? throw new UnauthorizedAccessException("Die Benutzer-SID konnte nicht ermittelt werden.");
@@ -212,6 +213,7 @@ internal static class Program
         {
             if (!new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator))
                 throw new UnauthorizedAccessException("Die HidHide-Wiederherstellung benötigt Administratorrechte.");
+            HidHideMask.EnsureHelperRuntimeIsProtected();
             if (!Path.IsPathFullyQualified(statePath))
                 throw new InvalidOperationException("Der Wiederherstellungspfad ist ungültig.");
             var status = HidHideMask.Disable(statePath);
@@ -248,6 +250,7 @@ internal static class Program
         {
             if (!new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator))
                 throw new UnauthorizedAccessException("Die HidHide-Installation benötigt Administratorrechte.");
+            HidHideMask.EnsureHelperRuntimeIsProtected();
             var result = HidHideSetup.Install(installerPath);
             Console.WriteLine(result);
             return result.Contains("Neustart", StringComparison.OrdinalIgnoreCase) ? 3010 : 0;
@@ -265,6 +268,7 @@ internal static class Program
         {
             if (!new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator))
                 throw new UnauthorizedAccessException("Der HIDMaestro-Treiber benötigt Administratorrechte.");
+            HidHideMask.EnsureHelperRuntimeIsProtected();
             using var context = new HMContext();
             context.LoadDefaultProfiles();
             // HIDMaestro performs the authoritative installed-driver comparison
