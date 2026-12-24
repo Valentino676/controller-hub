@@ -383,6 +383,8 @@ internal static class Program
     {
         if (!HidHideMask.SelfTestCorruptRecoveryState())
             return Fail("Beschädigte HidHide-Wiederherstellungsdaten wurden nicht sicher beibehalten.");
+        if (!HidHideMask.SelfTestRejectsUnprotectedRecoveryDirectory())
+            return Fail("HidHide-Recovery akzeptiert ein ungeschütztes Verzeichnis.");
         if (!TryGetExpectedClientPid("controllerhub-xinput-123-456789", out var expectedPid) || expectedPid != 123 ||
             TryGetExpectedClientPid("controllerhub-xinput-invalid-456789", out _))
             return Fail("Helper-Pipe akzeptiert keine eindeutige erwartete Client-Prozess-ID.");
