@@ -95,18 +95,28 @@ impl OutputWorkerHandle {
                     let received = receiver.recv_timeout(wait);
                     match received {
                         Ok(OutputCommand::Shutdown) => break,
-                        Ok(command) => runtime.handle(command),
-                        Err(mpsc::RecvTimeoutError::Timeout) => {}
+                        Ok(command) => {
+                            let pending_connection = worker_connection_state
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                .take();
+                            if let Some(connection) = pending_connection {
+                                runtime.handle(connection);
+                            }
+                            runtime.handle(command);
+                        }
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            let pending_connection = worker_connection_state
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                .take();
+                            if let Some(connection) = pending_connection {
+                                runtime.handle(connection);
+                            }
+                        }
                         Err(mpsc::RecvTimeoutError::Disconnected) => break,
                     }
                     runtime.tick();
-                    let pending_connection = worker_connection_state
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner())
-                        .take();
-                    if let Some(command) = pending_connection {
-                        runtime.handle(command);
-                    }
                     let pending_triggers = worker_trigger_state
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner())
