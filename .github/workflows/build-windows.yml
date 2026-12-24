@@ -62,7 +62,7 @@ jobs:
 
       - name: Build universal controller compatibility Windows installer
         if: github.head_ref == 'feature/universal-controller-compatibility' || github.ref_name == 'feature/universal-controller-compatibility'
-        run: npm run tauri build -- --config src-tauri/tauri.fivem-test.conf.json --features xinput-compatibility --bundles nsis
+        run: npm run tauri build -- --config src-tauri/tauri.compatibility-test.conf.json --features xinput-compatibility --bundles nsis
 
       - name: Upload universal controller compatibility installer
         if: github.head_ref == 'feature/universal-controller-compatibility' || github.ref_name == 'feature/universal-controller-compatibility'
