@@ -89,6 +89,28 @@ internal static class HidHideMask
         }
     }
 
+    public static bool SelfTestCorruptRecoveryState()
+    {
+        var path = Path.Combine(Path.GetTempPath(), "controller-hub-hidhide-invalid-" + Guid.NewGuid().ToString("N") + ".json");
+        try
+        {
+            File.WriteAllText(path, "{ this is not valid recovery json");
+            try
+            {
+                Disable(path);
+                return false;
+            }
+            catch (InvalidOperationException)
+            {
+                return File.Exists(path);
+            }
+        }
+        finally
+        {
+            try { File.Delete(path); } catch { }
+        }
+    }
+
     public static void Disable(string statePath)
     {
         if (!File.Exists(statePath)) return;
