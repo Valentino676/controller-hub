@@ -341,6 +341,18 @@ Protect-Directory $root
 Protect-Directory $runtime
 Protect-Directory $recovery
 
+function Assert-NotReparseFile([string]$path) {
+    if (Test-Path -LiteralPath $path) {
+        $item = Get-Item -LiteralPath $path -Force
+        if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "Protected file must not be a junction or symbolic link: $path"
+        }
+    }
+}
+
+Assert-NotReparseFile $source
+Assert-NotReparseFile $staged
+Assert-NotReparseFile $pidFile
 if (Test-Path -LiteralPath $pidFile) { Remove-Item -LiteralPath $pidFile -Force }
 Copy-Item -LiteralPath $source -Destination $staged -Force
 $sourceHash = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
