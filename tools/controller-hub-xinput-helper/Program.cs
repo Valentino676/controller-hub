@@ -13,6 +13,8 @@ internal static class Program
     {
         if (args.Length == 1 && args[0] == "--self-test") return RunSelfTests();
         if (args.Length == 1 && args[0] == "--install-driver") return InstallDriverOnly();
+        if (args.Length == 2 && args[0] == "--install-hidhide" && !string.IsNullOrWhiteSpace(args[1]))
+            return InstallHidHideOnly(args[1]);
         if (args.Length != 8 || args[0] != "--pipe" ||
             string.IsNullOrWhiteSpace(args[1]) ||
             args[1].Any(c => !char.IsAsciiLetterOrDigit(c) && c != '-') ||
@@ -118,6 +120,23 @@ internal static class Program
             }
             catch { }
             Console.Error.WriteLine(ex);
+            return 1;
+        }
+    }
+
+    private static int InstallHidHideOnly(string installerPath)
+    {
+        try
+        {
+            if (!new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator))
+                throw new UnauthorizedAccessException("Die HidHide-Installation benötigt Administratorrechte.");
+            var result = HidHideSetup.Install(installerPath);
+            Console.WriteLine(result);
+            return result.Contains("Neustart", StringComparison.OrdinalIgnoreCase) ? 3010 : 0;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine(ex.GetType().Name + ": " + ex.Message);
             return 1;
         }
     }
