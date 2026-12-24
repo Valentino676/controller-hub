@@ -372,6 +372,9 @@ fn get_fivem_xinput_status(output: State<'_, VirtualOutputState>) -> bool {
 
 
 #[cfg(target_os = "windows")]
+static GTA_REFERENCE_IMPORT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(target_os = "windows")]
 #[tauri::command]
 async fn import_gta_vehicle_reference(
     app: tauri::AppHandle,
@@ -397,6 +400,8 @@ async fn import_gta_vehicle_reference(
     let (database, report) = database;
     let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
     tauri::async_runtime::spawn_blocking(move || -> Result<games::vehicle_reference::ImportReport, String> {
+        let _import_guard = GTA_REFERENCE_IMPORT_LOCK.lock()
+            .map_err(|_| "GTA-Fahrzeugreferenz-Import-Sperre beschädigt.".to_owned())?;
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let file_name = match edition {
             games::vehicle_reference::GameEdition::Legacy => "gta_legacy_vehicle_reference.json",
@@ -464,6 +469,8 @@ async fn load_gta_vehicle_reference(
 ) -> Result<Vec<games::vehicle_reference::ImportReport>, String> {
     let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
     tauri::async_runtime::spawn_blocking(move || -> Result<Vec<games::vehicle_reference::ImportReport>, String> {
+        let _import_guard = GTA_REFERENCE_IMPORT_LOCK.lock()
+            .map_err(|_| "GTA-Fahrzeugreferenz-Import-Sperre beschädigt.".to_owned())?;
         let mut databases = Vec::new();
         for (edition, file_name) in [
             (games::vehicle_reference::GameEdition::Legacy, "gta_legacy_vehicle_reference.json"),
