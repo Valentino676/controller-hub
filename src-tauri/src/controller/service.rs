@@ -635,15 +635,79 @@ impl ControllerService {
 
     /// Connect or disconnect the optional learning ingress on the haptics worker.
     pub fn set_learning_ingress(&self, ingress: Option<LearningIngress>) -> Result<(), String> {
-        if ingress.is_some() {
-            self.haptics.set_learning_ingress(ingress)?;
+        if let Some(ingress) = ingress {
+            self.haptics.set_learning_ingress(Some(ingress.clone()))?;
+            *self.learning_ingress.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(ingress);
             self.learning_enabled.store(true, Ordering::Release);
             Ok(())
         } else {
-            // Stop attaching learning metadata immediately; a queued stale
-            // ingress also becomes harmless when the host disables its state.
+            // Stop attaching learning metadata immediately and discard any
+            // unrated completion so feedback cannot outlive explicit consent.
             self.learning_enabled.store(false, Ordering::Release);
+            *self.learning_ingress.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+            *self.pending_haptic_feedback.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
             self.haptics.set_learning_ingress(None)
+        }
+    }
+
+    pub fn pending_haptic_feedback(&self) -> Option<PendingHapticFeedbackStatus> {
+        let mut pending = self.pending_haptic_feedback
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let item = pending.as_ref()?;
+        let elapsed = item.created_at.elapsed();
+        if elapsed >= HAPTIC_FEEDBACK_TTL {
+            *pending = None;
+            return None;
+        }
+        Some(PendingHapticFeedbackStatus {
+            request_id: item.request_id,
+            event_type: item.event_type.clone(),
+            expires_in_ms: HAPTIC_FEEDBACK_TTL.saturating_sub(elapsed).as_millis() as u64,
+        })
+    }
+
+    pub fn submit_haptic_feedback(&self, request_id: u64, feedback: UserFeedback) -> Result<(), String> {
+        if !self.learning_enabled.load(Ordering::Acquire) {
+            return Err("Learning ist deaktiviert.".into());
+        }
+        let ingress = self.learning_ingress
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+            .ok_or("Learning-Verbindung ist nicht verfügbar.")?;
+        let mut pending = self.pending_haptic_feedback
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let item = pending.as_ref().ok_or("Es gibt keine offene Haptik-Bewertung.")?;
+        if item.request_id != request_id {
+            return Err("Diese Haptik-Bewertung ist nicht mehr aktuell.".into());
+        }
+        if item.created_at.elapsed() >= HAPTIC_FEEDBACK_TTL {
+            *pending = None;
+            return Err("Das Zeitfenster für diese Haptik-Bewertung ist abgelaufen.".into());
+        }
+        let item = pending.take().expect("pending feedback checked above");
+        let result = ingress.submit(
+            &item.event_type,
+            item.effective_confidence,
+            HapticOutcome {
+                applied_intensity: item.applied_intensity,
+                technical: item.technical,
+                user_feedback: Some(feedback),
+            },
+        );
+        match result {
+            SubmitResult::Queued => Ok(()),
+            SubmitResult::QueueFull | SubmitResult::QueueBusy => {
+                *pending = Some(item);
+                LEARNING_OBSERVATION_DROPS.fetch_add(1, Ordering::Relaxed);
+                Err("Learning-Warteschlange ist gerade ausgelastet. Bitte erneut versuchen.".into())
+            }
+            other => {
+                LEARNING_OBSERVATION_DROPS.fetch_add(1, Ordering::Relaxed);
+                Err(format!("Haptik-Feedback konnte nicht übernommen werden: {other:?}"))
+            }
         }
     }
 
