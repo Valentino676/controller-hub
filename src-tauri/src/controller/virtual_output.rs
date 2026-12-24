@@ -134,6 +134,15 @@ pub fn start(
                     *current = Some(session);
                     return Err(format!("Die alte Helfersitzung konnte nicht vollständig bereinigt werden: {error}"));
                 }
+                // A dead helper does not prove that HidHide was restored. Keep
+                // the recovery ownership record and refuse a fresh session until
+                // the independent recovery path has removed it successfully.
+                if session.mask_state_path.exists() {
+                    let mut current = state.session.lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    *current = Some(session);
+                    return Err("Der vorherige Helper ist beendet, aber die HidHide-Wiederherstellung ist noch offen. Es wird keine neue XInput-Sitzung gestartet.".into());
+                }
             }
             Ok(true) => {
                 let mut current = state.session.lock()
