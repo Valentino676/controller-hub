@@ -192,6 +192,9 @@ test('elevated operations require a protected per-machine installation', () => {
   const program = readFileSync(resolve('tools/controller-hub-xinput-helper/Program.cs'), 'utf8');
   assert.match(config, /"installMode":\s*"perMachine"/);
   assert.match(virtualOutput, /ensure_per_machine_install/);
+  assert.match(virtualOutput, /data1: 0x6D809377/);
+  assert.match(virtualOutput, /data1: 0x7C5A40EF/);
+  assert.doesNotMatch(virtualOutput, /data1: 0xA77F5D77/);
   assert.match(helper, /EnsureControllerHubAppPathIsProtected/);
   assert.match(helper, /ProgramFilesX86/);
   const driverCommand = program.slice(program.indexOf('private static int InstallDriverOnly'), program.indexOf('private static int InstallHidHideOnly'));
