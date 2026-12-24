@@ -87,6 +87,45 @@ fn retain_helper_session(state: &VirtualOutputState, helper_pid: u32, mask_state
 }
 
 #[cfg(target_os = "windows")]
+pub fn recover_hidhide_on_startup(app: &tauri::AppHandle) -> Result<Option<String>, String> {
+    use std::process::Command;
+    use tauri::Manager;
+
+    let state_path = app.path().app_local_data_dir()
+        .map_err(|error| format!("HidHide-Wiederherstellungspfad konnte nicht ermittelt werden: {error}"))?
+        .join("hidhide-mask-state.json");
+    if !state_path.exists() {
+        return Ok(None);
+    }
+
+    let helper = app.path()
+        .resolve("resources/controller-hub-xinput-helper.exe", tauri::path::BaseDirectory::Resource)
+        .map_err(|error| format!("Recovery-Helper konnte nicht gefunden werden: {error}"))?;
+    if !helper.is_file() {
+        return Err(format!("HidHide-Wiederherstellung ausstehend, aber Recovery-Helper fehlt: {}", helper.display()));
+    }
+
+    let escaped_helper = helper.to_string_lossy().replace('\'', "''");
+    let escaped_state = state_path.to_string_lossy().replace('\'', "''");
+    let script = format!(
+        "$ErrorActionPreference='Stop'; $p=Start-Process -FilePath '{escaped_helper}' -ArgumentList @('--restore-hidhide','\"{escaped_state}\"') -WindowStyle Hidden -Verb RunAs -Wait -PassThru; exit $p.ExitCode"
+    );
+    let output = Command::new(powershell_executable()?)
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .output()
+        .map_err(|error| format!("HidHide-Recovery konnte nicht gestartet werden: {error}"))?;
+    if !output.status.success() || state_path.exists() {
+        let detail = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(if detail.is_empty() {
+            "HidHide-Wiederherstellung konnte nicht bestätigt werden. Der physische Controller kann weiterhin maskiert sein.".into()
+        } else {
+            format!("HidHide-Wiederherstellung fehlgeschlagen: {detail}")
+        });
+    }
+    Ok(Some("HidHide-Wiederherstellung abgeschlossen; physischer Controller ist wieder freigegeben.".into()))
+}
+
+#[cfg(target_os = "windows")]
 pub fn start(
     app: tauri::AppHandle,
     controller: &ControllerService,
