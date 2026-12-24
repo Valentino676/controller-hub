@@ -112,7 +112,7 @@ internal static class HidHideMask
         if (!File.Exists(pnputil))
             throw new InvalidOperationException("pnputil.exe fehlt; die HidHide-Geräteänderung kann nicht sicher aktiviert werden.");
 
-        foreach (var devicePath in paths.Where(path => path.StartsWith(@"HID\\", StringComparison.OrdinalIgnoreCase))
+        foreach (var devicePath in paths.Where(path => path.StartsWith("HID\\", StringComparison.OrdinalIgnoreCase))
                      .Distinct(StringComparer.OrdinalIgnoreCase))
         {
             var start = new ProcessStartInfo(pnputil)
