@@ -179,6 +179,7 @@ export default function App() {
   const compatibilityRunningRef = useRef(compatibilityRunning);
   compatibilityRunningRef.current = compatibilityRunning;
   const autoStartBusyRef = useRef(false);
+  const manualCompatibilityDisabledRef = useRef(false);
   const autoStartedSessionRef = useRef(false);
   const autoManagedSessionRef = useRef(false);
   const fivemRunningRef = useRef(fivemRunning);
@@ -530,7 +531,7 @@ export default function App() {
         const needsXInput = compatibilityTarget?.strategy === "x_input_compatibility";
         if (needsXInput) {
           consecutiveCompatibilityMisses = 0;
-          if (!autoStartedSessionRef.current && !autoStartBusyRef.current) {
+          if (!manualCompatibilityDisabledRef.current && !autoStartedSessionRef.current && !autoStartBusyRef.current) {
             autoStartBusyRef.current = true;
             autoStartedSessionRef.current = true;
             setCompatibilityMessage(`${compatibilityTarget.executable} erkannt. XInput-Kompatibilität wird gestartet …`);
@@ -557,6 +558,7 @@ export default function App() {
           consecutiveCompatibilityMisses += 1;
           if (consecutiveCompatibilityMisses >= COMPATIBILITY_MISSES_BEFORE_STOP) {
             autoStartedSessionRef.current = false;
+            manualCompatibilityDisabledRef.current = false;
             if (compatibilityRunningRef.current && !autoStartBusyRef.current && autoManagedSessionRef.current) {
               autoStartBusyRef.current = true;
               try {
@@ -1198,6 +1200,7 @@ export default function App() {
                     await invoke("stop_xinput_compatibility");
                     autoManagedSessionRef.current = false;
                     autoStartedSessionRef.current = false;
+                    manualCompatibilityDisabledRef.current = true;
                     setCompatibilityRunning(false);
                     setCompatibilityGame(null);
                     setCompatibilityMessage("XInput-Kompatibilität manuell gestoppt.");
