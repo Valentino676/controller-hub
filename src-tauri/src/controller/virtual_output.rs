@@ -6,6 +6,22 @@ use std::thread::JoinHandle;
 
 use super::service::ControllerService;
 
+#[cfg(target_os = "windows")]
+pub fn hidhide_state_path() -> Result<std::path::PathBuf, String> {
+    let program_data = std::env::var_os("ProgramData")
+        .map(std::path::PathBuf::from)
+        .ok_or_else(|| "Windows-ProgramData-Pfad konnte nicht ermittelt werden.".to_string())?;
+    Ok(program_data
+        .join("ControllerHub")
+        .join("Recovery")
+        .join("hidhide-mask-state.json"))
+}
+
+#[cfg(target_os = "windows")]
+pub fn hidhide_status_path() -> Result<std::path::PathBuf, String> {
+    Ok(hidhide_state_path()?.with_file_name("hidhide-recovery-status.txt"))
+}
+
 #[derive(Clone, Default)]
 pub struct VirtualOutputState {
     // Serialize complete start/stop lifecycles. The session mutex protects
@@ -241,33 +257,18 @@ pub fn start(
         }
     };
 
-    // Never execute the helper from the installation's resources directory:
-    // Windows keeps a running EXE image locked, which prevents NSIS from
-    // replacing it during an in-app update. Run a versioned copy in AppData
-    // instead, so updates can replace bundled resources without touching the
-    // executable currently used by an elevated helper process.
-    let helper_runtime_dir = app
-        .path()
-        .app_local_data_dir()
-        .map_err(|error| format!("Helper-Laufzeitverzeichnis konnte nicht ermittelt werden: {error}"))?
-        .join("helper-runtime")
-        .join(app.package_info().version.to_string());
-    std::fs::create_dir_all(&helper_runtime_dir)
-        .map_err(|error| format!("Helper-Laufzeitverzeichnis konnte nicht erstellt werden: {error}"))?;
+    // Stage the elevated helper only inside a machine-wide directory whose
+    // ACL is created and protected by the elevated PowerShell bootstrap. The
+    // normal user account receives read/execute only, so it cannot replace the
+    // image after the UAC consent dialog but before Windows loads it.
+    let program_data = std::env::var_os("ProgramData")
+        .map(std::path::PathBuf::from)
+        .ok_or_else(|| "Windows-ProgramData-Pfad konnte nicht ermittelt werden.".to_string())?;
+    let controller_hub_data = program_data.join("ControllerHub");
+    let helper_runtime_dir = controller_hub_data.join("HelperRuntime");
+    let recovery_dir = controller_hub_data.join("Recovery");
     let helper = helper_runtime_dir.join("controller-hub-xinput-helper.exe");
-    // Refresh on every launch: app version strings can stay unchanged between dev builds.
-    // [publish-dev] Include elevated helper startup stdout/stderr in connection failures.
-    std::fs::copy(&bundled_helper, &helper)
-        .map_err(|error| format!(
-            "XInput-Helfer konnte nicht aus {} nach {} kopiert werden: {error}",
-            bundled_helper.display(),
-            helper.display()
-        ))?;
-    let copied_metadata = std::fs::metadata(&helper)
-        .map_err(|error| format!("Kopierter XInput-Helfer ist nicht lesbar ({}): {error}", helper.display()))?;
-    if !copied_metadata.is_file() || copied_metadata.len() == 0 {
-        return Err(format!("Der kopierte XInput-Helfer ist leer oder keine Datei: {}", helper.display()));
-    }
+    let pid_file = helper_runtime_dir.join("helper-pid.txt");
 
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -276,17 +277,80 @@ pub fn start(
     let pipe_name = format!("controllerhub-xinput-{}-{nonce}", std::process::id());
     let app_executable = std::env::current_exe()
         .map_err(|error| format!("Controller-Hub-Anwendungspfad konnte nicht ermittelt werden: {error}"))?;
-    let mask_state = app.path().app_local_data_dir()
-        .map_err(|error| format!("Maskierungsstatus-Verzeichnis konnte nicht ermittelt werden: {error}"))?
-        .join("hidhide-mask-state.json");
+    let mask_state = hidhide_state_path()?;
+
+    let escaped_source = bundled_helper.to_string_lossy().replace('\'', "''");
     let escaped_helper = helper.to_string_lossy().replace('\'', "''");
+    let escaped_runtime = helper_runtime_dir.to_string_lossy().replace('\'', "''");
+    let escaped_recovery = recovery_dir.to_string_lossy().replace('\'', "''");
+    let escaped_pid_file = pid_file.to_string_lossy().replace('\'', "''");
     let escaped_app = app_executable.to_string_lossy().replace('\'', "''");
     let escaped_mask_state = mask_state.to_string_lossy().replace('\'', "''");
-    // The helper configures HidHide before exposing the virtual controller.
-    // Controller Hub itself is whitelisted so its HID input/output workers
-    // continue to access the physical DualSense.
+
+    let elevated_script = r#"
+$ErrorActionPreference = 'Stop'
+$source = '__SOURCE__'
+$runtime = '__RUNTIME__'
+$recovery = '__RECOVERY__'
+$staged = '__STAGED__'
+$pidFile = '__PIDFILE__'
+$app = '__APP__'
+$state = '__STATE__'
+$pipe = '__PIPE__'
+
+function Protect-Directory([string]$path) {
+    if (Test-Path -LiteralPath $path) {
+        $item = Get-Item -LiteralPath $path -Force
+        if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "Protected directory must not be a junction or symbolic link: $path"
+        }
+    } else {
+        [System.IO.Directory]::CreateDirectory($path) | Out-Null
+    }
+
+    $acl = New-Object System.Security.AccessControl.DirectorySecurity
+    $acl.SetAccessRuleProtection($true, $false)
+    $admins = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544')
+    $system = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-18')
+    $users = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-545')
+    $inherit = [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit
+    $acl.SetOwner($admins)
+    $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($admins, [System.Security.AccessControl.FileSystemRights]::FullControl, $inherit, [System.Security.AccessControl.PropagationFlags]::None, [System.Security.AccessControl.AccessControlType]::Allow)) | Out-Null
+    $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($system, [System.Security.AccessControl.FileSystemRights]::FullControl, $inherit, [System.Security.AccessControl.PropagationFlags]::None, [System.Security.AccessControl.AccessControlType]::Allow)) | Out-Null
+    $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($users, [System.Security.AccessControl.FileSystemRights]::ReadAndExecute, $inherit, [System.Security.AccessControl.PropagationFlags]::None, [System.Security.AccessControl.AccessControlType]::Allow)) | Out-Null
+    Set-Acl -LiteralPath $path -AclObject $acl
+
+    $verified = Get-Item -LiteralPath $path -Force
+    if (($verified.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+        throw "Protected directory changed into a reparse point: $path"
+    }
+}
+
+$root = Split-Path -Parent $runtime
+Protect-Directory $root
+Protect-Directory $runtime
+Protect-Directory $recovery
+
+if (Test-Path -LiteralPath $pidFile) { Remove-Item -LiteralPath $pidFile -Force }
+Copy-Item -LiteralPath $source -Destination $staged -Force
+$sourceHash = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
+$stagedHash = (Get-FileHash -LiteralPath $staged -Algorithm SHA256).Hash
+if ($sourceHash -ne $stagedHash) { throw 'Elevated helper staging hash mismatch.' }
+
+$helperProcess = Start-Process -FilePath $staged -ArgumentList @('--pipe', $pipe, '--app-path', ('"' + $app + '"'), '--mask-state', ('"' + $state + '"')) -WindowStyle Hidden -PassThru
+[System.IO.File]::WriteAllText($pidFile, [string]$helperProcess.Id, [System.Text.Encoding]::ASCII)
+"#;
+    let elevated_script = elevated_script
+        .replace("__SOURCE__", &escaped_source)
+        .replace("__RUNTIME__", &escaped_runtime)
+        .replace("__RECOVERY__", &escaped_recovery)
+        .replace("__STAGED__", &escaped_helper)
+        .replace("__PIDFILE__", &escaped_pid_file)
+        .replace("__APP__", &escaped_app)
+        .replace("__STATE__", &escaped_mask_state)
+        .replace("__PIPE__", &pipe_name);
     let script = format!(
-        "$ErrorActionPreference = 'Stop'; try {{ $p = Start-Process -FilePath '{escaped_helper}' -ArgumentList @('--pipe','{pipe_name}','--app-path','\\\"{escaped_app}\\\"','--mask-state','\\\"{escaped_mask_state}\\\"') -WindowStyle Hidden -Verb RunAs -PassThru; [Console]::Out.WriteLine('PID:' + $p.Id) }} catch {{ [Console]::Error.WriteLine('START_ERROR: ' + $_.Exception.Message); exit 23 }}"
+        "$ErrorActionPreference = 'Stop'; try {{ $inner = @'\n{elevated_script}\n'@; $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($inner)); $adminShell = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\\WindowsPowerShell\\v1.0\\powershell.exe') -ArgumentList @('-NoProfile','-NonInteractive','-EncodedCommand',$encoded) -Verb RunAs -Wait -PassThru; if ($adminShell.ExitCode -ne 0) {{ throw ('Elevated helper staging failed with exit code ' + $adminShell.ExitCode) }}; $pidValue = (Get-Content -Raw -LiteralPath '{escaped_pid_file}').Trim(); if ($pidValue -notmatch '^[1-9][0-9]*$') {{ throw 'Elevated helper did not return a valid process ID.' }}; Write-Output ('PID:' + $pidValue) }} catch {{ [Console]::Error.WriteLine('START_ERROR: ' + $_.Exception.Message); exit 23 }}"
     );
 
     let powershell = powershell_executable()?;
