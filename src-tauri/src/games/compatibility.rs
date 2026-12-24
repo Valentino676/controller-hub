@@ -65,6 +65,17 @@ pub fn decide(
     }
 }
 
+/// Resolve a verified executable into an automatic routing decision.
+pub fn decision_for_executable(
+    executable: &str,
+    compatibility_backend_available: bool,
+) -> CompatibilityDecision {
+    decide(
+        native_support_for_executable(executable),
+        compatibility_backend_available,
+    )
+}
+
 /// Built-in compatibility catalogue. It is intentionally independent from
 /// user-created profiles. Add entries only after checking the game's input
 /// API; unknown executables remain unknown rather than being guessed.
@@ -116,6 +127,18 @@ mod tests {
         assert_eq!(native_support_for_executable("GTAIV.exe"), NativeSupport::VerifiedGenericOnly);
         assert_eq!(native_support_for_executable("FiveM_b3095_GTAProcess.exe"), NativeSupport::VerifiedGenericOnly);
         assert_eq!(native_support_for_executable("FiveM.exe"), NativeSupport::VerifiedGenericOnly);
+    }
+
+    #[test]
+    fn executable_decision_keeps_unsupported_games_inactive() {
+        let decision = super::decision_for_executable("unlisted-game.exe", true);
+        assert_eq!(decision.strategy, InputStrategy::Unsupported);
+    }
+
+    #[test]
+    fn legacy_gta_uses_generic_compatibility_without_user_profile() {
+        let decision = super::decision_for_executable("GTAIV.exe", true);
+        assert_eq!(decision.strategy, InputStrategy::XInputCompatibility);
     }
 
     #[test]
