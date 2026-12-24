@@ -1271,7 +1271,12 @@ mod vehicle_reference_transaction_tests {
         drop(file);
         std::fs::write(&staged, b"replacement").unwrap();
 
-        let error = read_bounded_bytes(&target, MAX_REFERENCE_DATABASE_BYTES).unwrap_err();
+        let error = replace_file_and_publish_transactionally(
+            &staged,
+            &target,
+            &rollback,
+            || Ok(()),
+        ).unwrap_err();
         assert!(error.contains("Größenlimit"));
         assert_eq!(std::fs::read(&staged).unwrap(), b"replacement");
         assert!(!rollback.exists());
