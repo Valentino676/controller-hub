@@ -577,11 +577,20 @@ export default function App() {
       if (!compatibilitySettingsLoadedRef.current || gameDetectionBusy) return;
       gameDetectionBusy = true;
       try {
-        const [profile, fiveMDetected, controllerState] = await Promise.all([
+        const [profile, fiveMDetected, controllerState, helperAlive] = await Promise.all([
           invoke<GameProfile | null>("get_running_game_profile"),
           FIVEM_ENABLED ? invoke<boolean>("is_fivem_running") : Promise.resolve(false),
           invoke<ControllerState>("get_controller_state"),
+          invoke<boolean>("get_xinput_compatibility_status").catch(() => false),
         ]);
+        if (mounted) {
+          setCompatibilityRunning(helperAlive);
+          if (!helperAlive) {
+            setCompatibilityGame(null);
+            autoManagedSessionRef.current = false;
+            autoStartedSessionRef.current = false;
+          }
+        }
         if (!mounted) return;
         setActiveGameProfile(profile);
 
