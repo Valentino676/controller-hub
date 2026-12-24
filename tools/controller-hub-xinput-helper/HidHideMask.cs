@@ -78,6 +78,30 @@ internal static class HidHideMask
         }
     }
 
+    public static bool SelfTestRejectsUnprotectedRecoveryDirectory()
+    {
+        var directory = Path.Combine(
+            Path.GetTempPath(),
+            "controller-hub-unprotected-recovery-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            try
+            {
+                EnsureRecoveryDirectoryIsProtected(directory);
+                return false;
+            }
+            catch (InvalidOperationException)
+            {
+                return true;
+            }
+        }
+        finally
+        {
+            try { Directory.Delete(directory, recursive: true); } catch { }
+        }
+    }
+
     private static void EnsureRecoveryFileIsNotReparsePoint(string path)
     {
         if (File.Exists(path) &&
