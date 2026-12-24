@@ -629,21 +629,17 @@ impl ControllerService {
         Ok(())
     }
 
-    /// Connect or disconnect the optional learning ingress on the haptics worker.
+    /// Attach the optional learning ingress for explicit user-rated completions.
     pub fn set_learning_ingress(&self, ingress: Option<LearningIngress>) -> Result<(), String> {
         if let Some(ingress) = ingress {
-            self.haptics.set_learning_ingress(Some(ingress.clone()))?;
             *self.learning_ingress.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(ingress);
             self.learning_enabled.store(true, Ordering::Release);
-            Ok(())
         } else {
-            // Stop attaching learning metadata immediately and discard any
-            // unrated completion so feedback cannot outlive explicit consent.
             self.learning_enabled.store(false, Ordering::Release);
             *self.learning_ingress.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
             *self.pending_haptic_feedback.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
-            self.haptics.set_learning_ingress(None)
         }
+        Ok(())
     }
 
     pub fn pending_haptic_feedback(&self) -> Option<PendingHapticFeedbackStatus> {
