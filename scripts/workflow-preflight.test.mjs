@@ -194,6 +194,12 @@ test('elevated operations require a protected per-machine installation', () => {
   assert.match(virtualOutput, /ensure_per_machine_install/);
   assert.match(helper, /EnsureControllerHubAppPathIsProtected/);
   assert.match(helper, /ProgramFilesX86/);
+  const driverCommand = program.slice(program.indexOf('private static int InstallDriverOnly'), program.indexOf('private static int InstallHidHideOnly'));
+  const hidHideCommand = program.slice(program.indexOf('private static int InstallHidHideOnly'), program.indexOf('private static int RestoreHidHideOnly'));
+  const recoveryCommand = program.slice(program.indexOf('private static int RestoreHidHideOnly'), program.indexOf('private static int VerifyHidHideInstaller'));
+  assert.match(driverCommand, /EnsureControllerHubAppPathIsProtected\(appPath\)/);
+  assert.match(hidHideCommand, /EnsureControllerHubAppPathIsProtected\(appPath\)/);
+  assert.match(recoveryCommand, /EnsureControllerHubAppPathIsProtected\(appPath\)/);
   assert.match(program, /args\.Length == 2 && args\[0\] == "--install-driver"/);
   assert.match(program, /args\.Length == 3 && args\[0\] == "--restore-hidhide"/);
 });
