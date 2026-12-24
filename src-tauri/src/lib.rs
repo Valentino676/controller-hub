@@ -434,11 +434,7 @@ async fn import_gta_vehicle_reference(
         let mut databases = vec![database.clone()];
         let other_path = dir.join(other_name);
         if other_path.exists() {
-            let other_raw = std::fs::read_to_string(other_path).map_err(|e| e.to_string())?;
-            let other: games::vehicle_reference::VehicleReferenceDatabase =
-                serde_json::from_str(&other_raw).map_err(|e| e.to_string())?;
-            if other.edition != other_edition { return Err("Stored reference edition mismatch.".into()); }
-            other.validate()?;
+            let other = games::vehicle_reference::read_reference_database(&other_path, other_edition)?;
             databases.push(other);
         }
 
@@ -479,12 +475,8 @@ async fn load_gta_vehicle_reference(
         ] {
             let path = dir.join(file_name);
             if !path.exists() { continue; }
-            let raw = std::fs::read_to_string(path).map_err(|e| format!("Fahrzeugreferenz konnte nicht gelesen werden: {e}"))?;
-            let database: games::vehicle_reference::VehicleReferenceDatabase =
-                serde_json::from_str(&raw).map_err(|e| format!("Fahrzeugreferenz ist beschädigt: {e}"))?;
-            if database.edition != edition {
-                return Err("Gespeicherte Fahrzeugreferenz enthält eine falsche GTA-Edition.".into());
-            }
+            let database = games::vehicle_reference::read_reference_database(&path, edition)
+                .map_err(|error| format!("Fahrzeugreferenz ist beschädigt: {error}"))?;
             databases.push(database);
         }
         let reports = databases.iter().map(|db| db.validate()).collect::<Result<Vec<_>, _>>()?;
