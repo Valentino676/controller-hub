@@ -129,11 +129,14 @@ test('elevated helper is staged and recovery data is protected outside AppData',
   const helper = readFileSync(resolve('tools/controller-hub-xinput-helper/HidHideMask.cs'), 'utf8');
   const virtualOutput = readFileSync(resolve('src-tauri/src/controller/virtual_output.rs'), 'utf8');
   const lib = readFileSync(resolve('src-tauri/src/lib.rs'), 'utf8');
-  assert.match(virtualOutput, /ProgramData/);
+  assert.match(virtualOutput, /SHGetKnownFolderPath/);
+  assert.match(virtualOutput, /FOLDERID_PROGRAM_DATA/);
   assert.match(virtualOutput, /SetAccessRuleProtection/);
   assert.match(virtualOutput, /GetFileHash/);
+  assert.match(virtualOutput, /Assert-NotReparseFile/);
   assert.match(helper, /ExpectedRecoveryStatePath/);
   assert.match(helper, /EnsureRecoveryDirectoryIsProtected/);
+  assert.match(helper, /EnsureRecoveryFileIsProtected/);
   assert.match(helper, /BuiltinAdministratorsSid/);
   assert.match(helper, /ReadAndExecute/);
   assert.match(lib, /hidhide_state_path\(\)/);
