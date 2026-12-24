@@ -527,6 +527,19 @@ fn get_fivem_telemetry_snapshot(
     runtime: State<'_, games::telemetry_runtime::FiveMTelemetryRuntime>,
 ) -> Result<games::telemetry_runtime::FiveMTelemetrySnapshot, String> { runtime.snapshot() }
 
+#[tauri::command]
+fn set_gta_vehicle_reference_edition(
+    runtime: State<'_, games::telemetry_runtime::FiveMTelemetryRuntime>,
+    edition: String,
+) -> Result<(), String> {
+    let edition = match edition.as_str() {
+        "legacy" => games::vehicle_reference::GameEdition::Legacy,
+        "enhanced" => games::vehicle_reference::GameEdition::Enhanced,
+        _ => return Err("GTA-Edition muss legacy oder enhanced sein.".into()),
+    };
+    runtime.set_reference_edition(edition)
+}
+
 #[cfg(target_os = "windows")]
 fn replace_file_atomically(source: &std::path::Path, destination: &std::path::Path) -> Result<(), String> {
     use std::os::windows::ffi::OsStrExt;
@@ -995,6 +1008,7 @@ pub fn run() {
         start_fivem_telemetry,
         stop_fivem_telemetry,
         get_fivem_telemetry_snapshot,
+        set_gta_vehicle_reference_edition,
         import_gta_vehicle_reference,
         load_gta_vehicle_reference,
         label_fivem_vehicle,
@@ -1030,6 +1044,7 @@ pub fn run() {
         start_fivem_telemetry,
         stop_fivem_telemetry,
         get_fivem_telemetry_snapshot,
+        set_gta_vehicle_reference_edition,
         import_gta_vehicle_reference,
         load_gta_vehicle_reference,
         label_fivem_vehicle,
