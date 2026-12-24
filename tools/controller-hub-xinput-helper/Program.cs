@@ -270,13 +270,13 @@ internal static class Program
         if ((face & 0x80) != 0) buttons |= HMButton.Y;
         if ((shoulder & 0x01) != 0) buttons |= HMButton.LeftBumper;
         if ((shoulder & 0x02) != 0) buttons |= HMButton.RightBumper;
-        // Standard DualSense-to-XInput face-button mapping: Cross=A, Circle=B,
-        // Square=X and Triangle=Y. The touchpad click remains unassigned; it
-        // must not be conflated with the Xbox View/Back button.
+        // Standard DualSense-to-XInput mapping: Cross=A, Circle=B, Square=X,
+        // Triangle=Y. The touchpad click maps to Xbox View/Back (Select).
         if ((shoulder & 0x20) != 0) buttons |= HMButton.Start; // Options
         if ((shoulder & 0x40) != 0) buttons |= HMButton.LeftStick; // L3
         if ((shoulder & 0x80) != 0) buttons |= HMButton.RightStick; // R3
         if ((special & 0x01) != 0) buttons |= HMButton.Guide; // PS
+        if ((special & 0x02) != 0) buttons |= HMButton.Back; // Touchpad click / View
 
         var hat = (report[8] & 0x0f) switch
         {
@@ -336,7 +336,7 @@ internal static class Program
             (9, 0x01, HMButton.LeftBumper), (9, 0x02, HMButton.RightBumper),
             (9, 0x20, HMButton.Start),
             (9, 0x40, HMButton.LeftStick), (9, 0x80, HMButton.RightStick),
-            (10, 0x01, HMButton.Guide)
+            (10, 0x01, HMButton.Guide), (10, 0x02, HMButton.Back)
         };
         foreach (var test in buttonCases)
         {
@@ -348,6 +348,19 @@ internal static class Program
             if (!mappedButton.HasValue || mappedButton.Value.Buttons != test.Expected)
                 return Fail($"Button-Mapping für {test.Expected} ist falsch.");
         }
+
+        // Verify simultaneous presses survive as a combined bitmask rather
+        // than one button overwriting another.
+        Array.Clear(report);
+        report[0] = 0x01;
+        report[8] = (byte)(0x08 | 0x20 | 0x40);
+        report[9] = (byte)(0x01 | 0x20 | 0x40);
+        report[10] = 0x03;
+        var combined = MapDualSenseReport(report, profile);
+        var expectedCombined = HMButton.A | HMButton.B | HMButton.LeftBumper |
+            HMButton.Start | HMButton.LeftStick | HMButton.Guide | HMButton.Back;
+        if (!combined.HasValue || combined.Value.Buttons != expectedCombined)
+            return Fail("Kombinierte Button-Eingaben oder Touchpad-Click/View werden falsch gemappt.");
 
         var dpadCases = new[]
         {
