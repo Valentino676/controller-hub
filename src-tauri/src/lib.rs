@@ -1220,7 +1220,8 @@ pub fn run() {
 
 #[cfg(all(test, target_os = "windows", feature = "fivem-telemetry"))]
 mod vehicle_reference_transaction_tests {
-    use super::replace_file_and_publish_transactionally;
+    use super::{read_bounded_bytes, replace_file_and_publish_transactionally};
+    use crate::games::vehicle_reference::MAX_REFERENCE_DATABASE_BYTES;
     use std::path::PathBuf;
 
     fn test_paths(label: &str) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
@@ -1258,6 +1259,21 @@ mod vehicle_reference_transaction_tests {
         assert!(error.contains("Datei wurde zurückgesetzt"));
         assert_eq!(std::fs::read(&target).unwrap(), b"previous");
         assert!(!staged.exists());
+        assert!(!rollback.exists());
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn rejects_oversized_rollback_snapshot_before_replacing_target() {
+        let (directory, target, staged, rollback) = test_paths("oversized-rollback");
+        let file = std::fs::File::create(&target).unwrap();
+        file.set_len(MAX_REFERENCE_DATABASE_BYTES + 1).unwrap();
+        drop(file);
+        std::fs::write(&staged, b"replacement").unwrap();
+
+        let error = read_bounded_bytes(&target, MAX_REFERENCE_DATABASE_BYTES).unwrap_err();
+        assert!(error.contains("Größenlimit"));
+        assert_eq!(std::fs::read(&staged).unwrap(), b"replacement");
         assert!(!rollback.exists());
         std::fs::remove_dir_all(directory).unwrap();
     }
