@@ -271,6 +271,19 @@ fn get_xinput_compatibility_status(output: State<'_, VirtualOutputState>) -> boo
 
 #[cfg(feature = "xinput-compatibility")]
 #[tauri::command]
+async fn get_hidhide_recovery_status(app: tauri::AppHandle) -> Result<String, String> {
+    let path = app.path().app_local_data_dir()
+        .map_err(|error| error.to_string())?
+        .join("hidhide-mask-state.json");
+    if path.exists() {
+        Ok("HidHide-Wiederherstellung ausstehend. Der physische Controller ist möglicherweise noch maskiert.".into())
+    } else {
+        Ok("Keine ausstehende HidHide-Wiederherstellung. Es liegt kein gespeicherter Maskierungszustand vor.".into())
+    }
+}
+
+#[cfg(feature = "xinput-compatibility")]
+#[tauri::command]
 async fn install_hidhide_driver(app: tauri::AppHandle) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || controller::virtual_output::install_hidhide(app))
         .await
@@ -908,6 +921,7 @@ pub fn run() {
         start_xinput_compatibility,
         stop_xinput_compatibility,
         get_xinput_compatibility_status,
+        get_hidhide_recovery_status,
         start_fivem_xinput,
         install_fivem_driver,
         install_hidhide_driver,
