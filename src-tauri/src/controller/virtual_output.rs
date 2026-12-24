@@ -1275,7 +1275,6 @@ pub fn uninstall(
 ) -> Result<(), String> {
     use tauri::Manager;
 
-    state.stop()?;
     let resource_dir = app.path().resource_dir().map_err(|error| error.to_string())?;
     let candidates = [
         resource_dir.join("HIDMaestroUninstall.exe"),
@@ -1288,6 +1287,7 @@ pub fn uninstall(
             candidates.iter().map(|path| path.display().to_string()).collect::<Vec<_>>().join("; ")
         ))?;
 
+    state.stop()?;
     let result = run_elevated_helper_command(
         &app,
         &[
