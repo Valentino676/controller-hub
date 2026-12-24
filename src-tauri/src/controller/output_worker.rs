@@ -115,9 +115,7 @@ impl OutputWorkerHandle {
 impl OutputWorkerHandle {
     /// Replace the pending trigger state without blocking producers or queuing stale samples.
     pub(super) fn set_vehicle_triggers(&self, throttle: u8, brake: u8) -> Result<(), String> {
-        *self.vehicle_trigger_state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((throttle, brake));
+        replace_vehicle_trigger_state(&self.vehicle_trigger_state, throttle, brake);
         match self.sender.try_send(OutputCommand::Wake) {
             Ok(()) | Err(mpsc::TrySendError::Full(_)) => Ok(()),
             Err(mpsc::TrySendError::Disconnected(_)) => {
@@ -523,6 +521,14 @@ impl OutputRuntime {
 }
 
 
+fn replace_vehicle_trigger_state(
+    state: &Mutex<Option<(u8, u8)>>,
+    throttle: u8,
+    brake: u8,
+) {
+    *state.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((throttle, brake));
+}
+
 /// Bounded exponential retry delay shared by the Windows output-handle recovery
 /// path and cross-platform unit tests. Attempt numbering starts at one.
 fn retry_delay(attempt: u32) -> Duration {
@@ -580,9 +586,9 @@ mod haptic_completion_tests {
 
     #[test]
     fn trigger_state_mailbox_keeps_only_the_latest_sample() {
-        let state = std::sync::Arc::new(std::sync::Mutex::new(None));
-        *state.lock().unwrap() = Some((10, 20));
-        *state.lock().unwrap() = Some((30, 40));
+        let state = std::sync::Mutex::new(None);
+        super::replace_vehicle_trigger_state(&state, 10, 20);
+        super::replace_vehicle_trigger_state(&state, 30, 40);
         assert_eq!(state.lock().unwrap().take(), Some((30, 40)));
         assert_eq!(state.lock().unwrap().take(), None);
     }
