@@ -1330,14 +1330,18 @@ mod tests {
         ).expect("accepted event should enter the haptic worker");
 
         let deadline = Instant::now() + Duration::from_secs(2);
-        while ingress.pending_observation_count() == 0 && Instant::now() < deadline {
+        let pending = loop {
+            if let Some(pending) = service.pending_haptic_feedback() {
+                break Some(pending);
+            }
+            if Instant::now() >= deadline { break None; }
             thread::sleep(Duration::from_millis(5));
-        }
-        assert_eq!(
-            ingress.pending_observation_count(),
-            1,
-            "the HID output completion should create exactly one learning observation",
-        );
+        };
+        let pending = pending.expect("HID completion should expose a short-lived feedback candidate");
+        assert_eq!(ingress.pending_observation_count(), 0, "completion alone must not train the model");
+        service.submit_haptic_feedback(pending.request_id, crate::learning_engine::UserFeedback::Positive)
+            .expect("explicit user feedback should create the learning observation");
+        assert_eq!(ingress.pending_observation_count(), 1);
         service.set_learning_ingress(None)
             .expect("learning ingress should detach cleanly");
     }
