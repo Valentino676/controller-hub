@@ -7,7 +7,8 @@ edition = "2021"
 
 [features]
 default = []
-fivem-xinput = []
+xinput-compatibility = []
+fivem-xinput = ["xinput-compatibility"]
 
 [lib]
 name = "controller_hub_lib"
