@@ -7,9 +7,10 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use std::collections::VecDeque;
+use serde::Serialize;
 use super::model::HidLatencyMetrics;
 use crate::haptics::{HapticEngine, HapticEvent, HapticEventKind, HapticLearningContext, HapticOutput, HapticProfile};
-use crate::learning_engine::{HapticOutcome, HapticTechnicalMetrics, LearningIngress, SubmitResult};
+use crate::learning_engine::{HapticOutcome, HapticTechnicalMetrics, LearningIngress, SubmitResult, UserFeedback};
 use crate::games::event_core::AcceptedGameEvent;
 use super::output_worker::{OutputCommand, OutputWorkerHandle};
 
@@ -183,46 +184,55 @@ pub(super) struct HapticOutputCompletion {
 }
 
 const HAPTIC_OUTPUT_DEADLINE: Duration = Duration::from_millis(500);
+const HAPTIC_FEEDBACK_TTL: Duration = Duration::from_secs(30);
 static LEARNING_OBSERVATION_DROPS: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
 
+#[derive(Debug, Clone)]
+struct PendingHapticFeedback {
+    request_id: u64,
+    event_type: String,
+    effective_confidence: f32,
+    applied_intensity: f32,
+    technical: HapticTechnicalMetrics,
+    created_at: Instant,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingHapticFeedbackStatus {
+    pub request_id: u64,
+    pub event_type: String,
+    pub expires_in_ms: u64,
+}
+
 fn record_haptic_completion(
     completion: HapticOutputCompletion,
-    learning_ingress: Option<&LearningIngress>,
+    pending_feedback: &Arc<Mutex<Option<PendingHapticFeedback>>>,
     learning_enabled: bool,
-) -> Option<SubmitResult> {
-    let submit_result = if learning_enabled {
-        if let (Some(ingress), Some(context)) = (learning_ingress, completion.learning_context.as_ref()) {
-            Some(ingress.submit(
-                &context.event_type,
-                context.effective_confidence,
-                HapticOutcome {
-                    applied_intensity: completion.applied_intensity,
-                    technical: HapticTechnicalMetrics {
-                        delivered: completion.delivered,
-                        deadline_missed: completion.deadline_missed,
-                        dispatch_latency_ms: completion.dispatch_latency_ms,
-                    },
-                    user_feedback: None,
-                },
-            ))
-        } else {
-            None
-        }
+) {
+    // The latest correlated completion is kept briefly for an explicit rating.
+    // No learning observation is created until the user actually responds.
+    let pending = if learning_enabled {
+        completion.learning_context.map(|context| PendingHapticFeedback {
+            request_id: completion.request_id,
+            event_type: context.event_type,
+            effective_confidence: context.effective_confidence,
+            applied_intensity: completion.applied_intensity,
+            technical: HapticTechnicalMetrics {
+                delivered: completion.delivered,
+                deadline_missed: completion.deadline_missed,
+                dispatch_latency_ms: completion.dispatch_latency_ms,
+            },
+            created_at: Instant::now(),
+        })
     } else {
         None
     };
+    *pending_feedback.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = pending;
 
-    if submit_result.is_some_and(|result| !matches!(
-        result,
-        SubmitResult::Queued | SubmitResult::Disabled | SubmitResult::Paused | SubmitResult::LowConfidence
-    )) {
-        LEARNING_OBSERVATION_DROPS.fetch_add(1, Ordering::Relaxed);
-    }
-
-    // Successful rumble completions are the normal hot path. Do not perform
-    // synchronous file I/O for every pulse on the Haptic Worker; retain
-    // diagnostics only for exceptional delivery outcomes.
+    // Successful rumble completions are the normal hot path. Diagnostics only
+    // retain exceptional delivery outcomes; no raw game payload is persisted.
     if !completion.delivered || completion.deadline_missed {
         crate::diagnostics::record_async(
             "haptics_output",
@@ -236,7 +246,6 @@ fn record_haptic_completion(
             ),
         );
     }
-    submit_result
 }
 
 struct HapticWorkerHandle {
