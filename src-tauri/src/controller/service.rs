@@ -257,9 +257,11 @@ impl HapticWorkerHandle {
     fn new(
         output_sender: mpsc::SyncSender<OutputCommand>,
         learning_enabled: Arc<AtomicBool>,
+        pending_feedback: Arc<Mutex<Option<PendingHapticFeedback>>>,
     ) -> Result<Self, String> {
         let (sender, receiver) = mpsc::sync_channel::<HapticWorkerCommand>(32);
         let worker_learning_enabled = Arc::clone(&learning_enabled);
+        let worker_pending_feedback = Arc::clone(&pending_feedback);
         let completion_sender = sender.clone();
         let join = thread::Builder::new()
             .name("controller-hub-haptics".into())
@@ -273,7 +275,7 @@ impl HapticWorkerHandle {
                         HapticWorkerCommand::OutputCompleted(completion) => {
                             let _ = record_haptic_completion(
                                 completion,
-                                learning_ingress.as_ref(),
+                                &worker_pending_feedback,
                                 worker_learning_enabled.load(Ordering::Acquire),
                             );
                         },
@@ -313,7 +315,7 @@ impl HapticWorkerHandle {
                                     Ok(HapticWorkerCommand::OutputCompleted(completion)) => {
                                         let _ = record_haptic_completion(
                                             completion,
-                                            learning_ingress.as_ref(),
+                                            &worker_pending_feedback,
                                             worker_learning_enabled.load(Ordering::Acquire),
                                         );
                                     },
