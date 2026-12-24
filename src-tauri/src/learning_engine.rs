@@ -1,0 +1,1097 @@
+//! Universal, opt-in learning core for accepted game events and haptic outcomes.
+//!
+//! This module is deliberately separate from Haptic Intelligence and controller I/O.
+//! Producers submit compact observations through a bounded, non-blocking queue.
+//! Processing is caller-driven and must run on a low-priority worker, never on the
+//! controller input or HID path. No thread, timer, filesystem or network task is
+//! created here.
+use serde::{Deserialize, Serialize};
+use std::mem::size_of;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::collections::VecDeque;
+use std::sync::{mpsc::{sync_channel, Receiver, SyncSender}, Arc, Mutex, TryLockError};
+use std::time::Instant;
+
+pub const MAX_PENDING_OBSERVATIONS: usize = 64;
+const MAX_EVENT_TYPE_BYTES: usize = 96;
+pub const MAX_MODEL_ENTRIES: usize = 64;
+pub const MAX_BATCH_SIZE: usize = 8;
+pub const MAX_ENGINE_RAM_BYTES: usize = 64 * 1024 * 1024;
+pub const MAX_STORE_BYTES: usize = 64 * 1024;
+pub const CPU_AVERAGE_LIMIT_PERCENT: f32 = 1.0;
+pub const CPU_PEAK_LIMIT_PERCENT: f32 = 5.0;
+pub const CPU_AVERAGE_WINDOW_MS: u32 = 60_000;
+pub const CPU_PEAK_WINDOW_MS: u32 = 2_000;
+const CPU_AVERAGE_WINDOW_TICKS: u64 = 600_000_000;
+const CPU_PEAK_WINDOW_TICKS: u64 = 20_000_000;
+// 100 ms buckets preserve the 2 s peak window without the up-to-1 s blind spot
+// caused by summing only two coarse 1 s buckets. One extra bucket covers the
+// partially overlapping oldest bucket conservatively at arbitrary sample times.
+const CPU_BUCKET_TICKS: u64 = 1_000_000;
+const CPU_AVERAGE_BUCKETS: usize = 601;
+const CPU_PEAK_BUCKETS: usize = 21;
+pub const MIN_SUCCESSFUL_SAMPLES: u32 = 20;
+const MIN_EVENT_CONFIDENCE: f32 = 0.65;
+const MIN_POSITIVE_FEEDBACK: f32 = 0.65;
+const STATE_DISABLED: u8 = 0;
+const STATE_ENABLED: u8 = 1;
+const STATE_PAUSED_BY_BUDGET: u8 = 2;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LearningState {
+    Disabled,
+    Enabled,
+    PausedByBudget,
+}
+
+impl LearningState {
+    fn from_raw(value: u8) -> Self {
+        match value {
+            STATE_ENABLED => Self::Enabled,
+            STATE_PAUSED_BY_BUDGET => Self::PausedByBudget,
+            _ => Self::Disabled,
+        }
+    }
+}
+
+/// Optional explicit user rating for a recently delivered haptic effect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UserFeedback {
+    Positive,
+    Neutral,
+    Negative,
+}
+
+/// Technical delivery facts reported by the haptics output worker.
+/// A command being generated is not the same as the output being delivered.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HapticTechnicalMetrics {
+    pub delivered: bool,
+    pub deadline_missed: bool,
+    pub dispatch_latency_ms: f32,
+}
+
+/// Compact evaluation of one effect. User feedback is optional; missing feedback
+/// is never interpreted as negative. Technical and user signals remain distinct.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HapticOutcome {
+    pub applied_intensity: f32,
+    pub technical: HapticTechnicalMetrics,
+    pub user_feedback: Option<UserFeedback>,
+}
+
+impl HapticOutcome {
+    fn quality_score(self) -> f32 {
+        let technical_score = if self.technical.delivered && !self.technical.deadline_missed {
+            1.0
+        } else if self.technical.delivered {
+            0.25
+        } else {
+            0.0
+        };
+        match self.user_feedback {
+            Some(UserFeedback::Positive) => technical_score * 0.6 + 0.4,
+            Some(UserFeedback::Neutral) => technical_score * 0.6 + 0.2,
+            Some(UserFeedback::Negative) => technical_score * 0.6,
+            None => technical_score,
+        }
+    }
+
+    fn has_positive_confirmation(self) -> bool {
+        self.technical.delivered
+            && !self.technical.deadline_missed
+            && self.user_feedback == Some(UserFeedback::Positive)
+    }
+}
+
+/// A fresh resource sample measured for the dedicated learning worker.
+/// CPU percentages are relative to one logical CPU core. The provider must calculate
+/// the stated rolling windows from worker CPU time, not total machine CPU load.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ResourceSnapshot {
+    pub sample_age_ms: u32,
+    pub average_window_ms: u32,
+    pub peak_window_ms: u32,
+    pub cpu_average_percent: f32,
+    pub cpu_peak_percent: f32,
+    /// Bytes attributable to the Learning Engine, not the whole Controller Hub process.
+    pub engine_memory_bytes: usize,
+}
+
+impl ResourceSnapshot {
+    pub fn is_valid(self) -> bool {
+        self.sample_age_ms <= 1_000
+            && self.average_window_ms == CPU_AVERAGE_WINDOW_MS
+            && self.peak_window_ms == CPU_PEAK_WINDOW_MS
+            && self.cpu_average_percent.is_finite()
+            && self.cpu_peak_percent.is_finite()
+            && self.cpu_average_percent >= 0.0
+            && self.cpu_peak_percent >= 0.0
+    }
+
+    pub fn within_limits(self) -> bool {
+        self.is_valid()
+            && self.cpu_average_percent <= CPU_AVERAGE_LIMIT_PERCENT
+            && self.cpu_peak_percent <= CPU_PEAK_LIMIT_PERCENT
+            && self.engine_memory_bytes <= MAX_ENGINE_RAM_BYTES
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubmitResult {
+    Queued,
+    Disabled,
+    Paused,
+    LowConfidence,
+    InvalidOutcome,
+    InvalidEvent,
+    QueueFull,
+    QueueBusy,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProcessResult {
+    Processed(usize),
+    Disabled,
+    Paused,
+    ResourceLimitReached,
+    InvalidResourceSample,
+    QueueBusy,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LearningProposal {
+    pub event_key: u64,
+    pub successful_samples: u32,
+    pub confidence: f32,
+    pub quality_score: f32,
+    pub average_dispatch_latency_ms: f32,
+    pub suggested_intensity: f32,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct ModelEntry {
+    event_key: u64,
+    total_samples: u32,
+    successful_samples: u32,
+    quality_ema: f32,
+    latency_ema_ms: f32,
+    successful_intensity_ema: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct LearningStore {
+    schema_version: u32,
+    entries: Vec<ModelEntry>,
+}
+
+impl Default for LearningStore {
+    fn default() -> Self {
+        Self { schema_version: 2, entries: Vec::with_capacity(MAX_MODEL_ENTRIES) }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Observation {
+    event_key: u64,
+    confidence: f32,
+    applied_intensity: f32,
+    quality_score: f32,
+    dispatch_latency_ms: f32,
+    positive_confirmation: bool,
+}
+
+/// Fixed-size CPU accounting for the dedicated learning worker. Windows thread
+/// CPU time is used instead of total machine load; no polling thread is created.
+struct WorkerCpuMonitor {
+    origin: Option<Instant>,
+    current_bucket: u64,
+    last_cpu_ticks: Option<u64>,
+    thread_id: Option<u32>,
+    buckets: [u64; CPU_AVERAGE_BUCKETS],
+}
+
+impl Default for WorkerCpuMonitor {
+    fn default() -> Self {
+        Self {
+            origin: None,
+            current_bucket: 0,
+            last_cpu_ticks: None,
+            thread_id: None,
+            buckets: [0; CPU_AVERAGE_BUCKETS],
+        }
+    }
+}
+
+impl WorkerCpuMonitor {
+    fn peak_window_ticks(&self, bucket: u64) -> u64 {
+        // Before the ring has accumulated 2.1 s, include only buckets that
+        // actually exist. Saturating subtraction here would count bucket zero
+        // repeatedly and falsely inflate startup CPU usage.
+        let available = bucket.saturating_add(1).min(CPU_PEAK_BUCKETS as u64) as usize;
+        (0..available).fold(0u64, |sum, offset| {
+            let index = (bucket - offset as u64) as usize % CPU_AVERAGE_BUCKETS;
+            sum.saturating_add(self.buckets[index])
+        })
+    }
+
+    fn record_cpu_delta(&mut self, bucket: u64, cpu_delta_ticks: u64) {
+        let elapsed_buckets = bucket.saturating_sub(self.current_bucket);
+        if elapsed_buckets >= CPU_AVERAGE_BUCKETS as u64 {
+            self.buckets.fill(0);
+        } else {
+            for step in 1..=elapsed_buckets {
+                let expired = ((self.current_bucket + step) % CPU_AVERAGE_BUCKETS as u64) as usize;
+                self.buckets[expired] = 0;
+            }
+        }
+        self.current_bucket = bucket;
+        let current_index = (bucket % CPU_AVERAGE_BUCKETS as u64) as usize;
+        self.buckets[current_index] =
+            self.buckets[current_index].saturating_add(cpu_delta_ticks);
+    }
+
+    fn snapshot(&mut self, engine_memory_bytes: usize) -> Option<ResourceSnapshot> {
+        if self.thread_id.is_none() && !set_current_thread_low_priority() {
+            return None;
+        }
+        let (thread_id, cpu_ticks) = current_thread_cpu_usage()?;
+        if self.thread_id.is_some_and(|known| known != thread_id) {
+            return None;
+        }
+        self.thread_id = Some(thread_id);
+        let now = Instant::now();
+        let origin = *self.origin.get_or_insert(now);
+        let elapsed_ticks = (now.duration_since(origin).as_nanos() / 100)
+            .min(u64::MAX as u128) as u64;
+        let bucket = elapsed_ticks / CPU_BUCKET_TICKS;
+
+        let Some(previous_ticks) = self.last_cpu_ticks.replace(cpu_ticks) else {
+            self.current_bucket = bucket;
+            return Some(ResourceSnapshot {
+                sample_age_ms: 0,
+                average_window_ms: CPU_AVERAGE_WINDOW_MS,
+                peak_window_ms: CPU_PEAK_WINDOW_MS,
+                cpu_average_percent: 0.0,
+                cpu_peak_percent: 0.0,
+                engine_memory_bytes,
+            });
+        };
+
+        self.record_cpu_delta(bucket, cpu_ticks.saturating_sub(previous_ticks));
+
+        let total_ticks = self.buckets.iter().copied().fold(0u64, u64::saturating_add);
+        // Sum the current 100 ms bucket plus the 20 preceding buckets. This
+        // includes every part of the trailing 2 s interval; the oldest bucket
+        // may include up to 100 ms outside it, which is intentionally conservative.
+        let peak_ticks = self.peak_window_ticks(bucket);
+
+        // During startup, divide by the time actually observed instead of
+        // pretending that the not-yet-collected part of either window was idle.
+        // Once a full window has elapsed, the denominator naturally caps at
+        // the configured 60s / 2s window lengths.
+        let average_denominator = elapsed_ticks.min(CPU_AVERAGE_WINDOW_TICKS).max(1);
+        let peak_denominator = elapsed_ticks.min(CPU_PEAK_WINDOW_TICKS).max(1);
+        Some(ResourceSnapshot {
+            sample_age_ms: 0,
+            average_window_ms: CPU_AVERAGE_WINDOW_MS,
+            peak_window_ms: CPU_PEAK_WINDOW_MS,
+            cpu_average_percent: (total_ticks as f64 / average_denominator as f64 * 100.0) as f32,
+            cpu_peak_percent: (peak_ticks as f64 / peak_denominator as f64 * 100.0) as f32,
+            engine_memory_bytes,
+        })
+    }
+}
+
+#[cfg(windows)]
+fn set_current_thread_low_priority() -> bool {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentThread() -> isize;
+        fn SetThreadPriority(thread: isize, priority: i32) -> i32;
+    }
+    unsafe { SetThreadPriority(GetCurrentThread(), -2) != 0 }
+}
+
+#[cfg(not(windows))]
+fn set_current_thread_low_priority() -> bool {
+    false
+}
+
+#[cfg(windows)]
+fn current_thread_cpu_usage() -> Option<(u32, u64)> {
+    #[repr(C)]
+    struct FileTime {
+        low: u32,
+        high: u32,
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentThread() -> isize;
+        fn GetCurrentThreadId() -> u32;
+        fn GetThreadTimes(
+            thread: isize,
+            creation: *mut FileTime,
+            exit: *mut FileTime,
+            kernel: *mut FileTime,
+            user: *mut FileTime,
+        ) -> i32;
+    }
+
+    let mut creation = FileTime { low: 0, high: 0 };
+    let mut exit = FileTime { low: 0, high: 0 };
+    let mut kernel = FileTime { low: 0, high: 0 };
+    let mut user = FileTime { low: 0, high: 0 };
+    let success = unsafe {
+        GetThreadTimes(
+            GetCurrentThread(),
+            &mut creation,
+            &mut exit,
+            &mut kernel,
+            &mut user,
+        )
+    };
+    if success == 0 {
+        return None;
+    }
+    let kernel_ticks = ((kernel.high as u64) << 32) | kernel.low as u64;
+    let user_ticks = ((user.high as u64) << 32) | user.low as u64;
+    Some((unsafe { GetCurrentThreadId() }, kernel_ticks.saturating_add(user_ticks)))
+}
+
+#[cfg(not(windows))]
+fn current_thread_cpu_usage() -> Option<(u32, u64)> {
+    None
+}
+
+#[derive(Clone)]
+pub struct LearningIngress {
+    queue: Arc<Mutex<VecDeque<Observation>>>,
+    state: Arc<AtomicU8>,
+    wake: SyncSender<()>,
+}
+
+impl LearningIngress {
+    #[cfg(test)]
+    pub(crate) fn pending_observation_count(&self) -> usize {
+        self.queue.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).len()
+    }
+
+    /// Wake the dedicated host worker after an explicit stop request.
+    /// This is non-blocking and does not enqueue a learning observation.
+    pub fn wake_worker(&self) {
+        let _ = self.wake.try_send(());
+    }
+
+    /// Fail closed if the dedicated worker terminates unexpectedly.
+    /// This is host-side cleanup, never part of the controller hot path.
+    pub fn disable_after_worker_failure(&self) {
+        self.state.store(STATE_DISABLED, Ordering::Release);
+        match self.queue.lock() {
+            Ok(mut queue) => queue.clear(),
+            Err(poisoned) => poisoned.into_inner().clear(),
+        }
+    }
+
+    /// Submit only after the universal Event Core accepted the event and
+    /// Haptic Intelligence produced a quality-scored outcome. Pass only the
+    /// normalized event type and effective confidence; raw payloads, IDs and
+    /// source telemetry are intentionally not accepted or persisted.
+    pub fn submit(&self, event_type: &str, effective_confidence: f32, outcome: HapticOutcome) -> SubmitResult {
+        match self.state.load(Ordering::Acquire) {
+            STATE_DISABLED => return SubmitResult::Disabled,
+            STATE_PAUSED_BY_BUDGET => return SubmitResult::Paused,
+            _ => {}
+        }
+        if event_type.is_empty()
+            || event_type.len() > MAX_EVENT_TYPE_BYTES
+            || !event_type.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-')
+            || !effective_confidence.is_finite()
+            || !(0.0..=1.0).contains(&effective_confidence)
+        {
+            return SubmitResult::InvalidEvent;
+        }
+        if effective_confidence < MIN_EVENT_CONFIDENCE {
+            return SubmitResult::LowConfidence;
+        }
+        if !outcome.applied_intensity.is_finite()
+            || !(0.0..=1.0).contains(&outcome.applied_intensity)
+            || !outcome.technical.dispatch_latency_ms.is_finite()
+            || !(0.0..=10_000.0).contains(&outcome.technical.dispatch_latency_ms)
+        {
+            return SubmitResult::InvalidOutcome;
+        }
+
+        let observation = Observation {
+            event_key: stable_event_key(event_type),
+            confidence: effective_confidence,
+            applied_intensity: outcome.applied_intensity,
+            quality_score: outcome.quality_score(),
+            dispatch_latency_ms: outcome.technical.dispatch_latency_ms,
+            positive_confirmation: outcome.has_positive_confirmation(),
+        };
+        let mut queue = match self.queue.try_lock() {
+            Ok(queue) => queue,
+            Err(TryLockError::WouldBlock) => return SubmitResult::QueueBusy,
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        };
+        // Re-check under the queue lock so disabling cannot race with a late write.
+        match self.state.load(Ordering::Acquire) {
+            STATE_DISABLED => return SubmitResult::Disabled,
+            STATE_PAUSED_BY_BUDGET => return SubmitResult::Paused,
+            _ => {}
+        }
+        if queue.len() >= MAX_PENDING_OBSERVATIONS {
+            return SubmitResult::QueueFull;
+        }
+        queue.push_back(observation);
+        drop(queue);
+        // A capacity-one wake channel coalesces bursts. The producer never waits.
+        let _ = self.wake.try_send(());
+        SubmitResult::Queued
+    }
+}
+
+/// Caller-driven learning engine. It starts disabled and creates no worker thread.
+/// The host must invoke process_pending_measured from one dedicated low-priority
+/// worker thread before any model update is allowed.
+pub struct LearningEngine {
+    queue: Arc<Mutex<VecDeque<Observation>>>,
+    ingress: LearningIngress,
+    state: Arc<AtomicU8>,
+    store: LearningStore,
+    resource_monitor: WorkerCpuMonitor,
+}
+
+impl Default for LearningEngine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl LearningEngine {
+    pub fn new() -> Self {
+        let (engine, _ingress, receiver) = Self::new_with_worker_wake();
+        drop(receiver);
+        engine
+    }
+
+    /// Create an engine and a coalescing wake receiver for an explicitly started
+    /// host worker. The receiver blocks without polling while no events arrive.
+    pub fn new_with_worker_wake() -> (Self, LearningIngress, Receiver<()>) {
+        let queue = Arc::new(Mutex::new(VecDeque::with_capacity(MAX_PENDING_OBSERVATIONS)));
+        let state = Arc::new(AtomicU8::new(STATE_DISABLED));
+        let (wake, receiver) = sync_channel(1);
+        let ingress = LearningIngress {
+            queue: Arc::clone(&queue),
+            state: Arc::clone(&state),
+            wake,
+        };
+        let engine = Self {
+            queue,
+            ingress: ingress.clone(),
+            state,
+            store: LearningStore::default(),
+            resource_monitor: WorkerCpuMonitor::default(),
+        };
+        (engine, ingress, receiver)
+    }
+
+    /// Returns a cloneable ingress handle for accepted-event consumers.
+    pub fn ingress(&self) -> LearningIngress {
+        self.ingress.clone()
+    }
+
+    pub fn new_with_ingress() -> (Self, LearningIngress) {
+        let engine = Self::new();
+        let ingress = engine.ingress();
+        (engine, ingress)
+    }
+
+    pub fn state(&self) -> LearningState {
+        LearningState::from_raw(self.state.load(Ordering::Acquire))
+    }
+
+    /// Explicit user action only. Disabling drops queued observations but preserves
+    /// the learned store. Enabling never happens automatically.
+    pub fn set_enabled(&mut self, enabled: bool) {
+        if enabled {
+            if self.state() != LearningState::PausedByBudget {
+                self.state.store(STATE_ENABLED, Ordering::Release);
+            }
+        } else {
+            self.state.store(STATE_DISABLED, Ordering::Release);
+            self.clear_pending();
+        }
+    }
+
+    /// Resume after a resource-triggered pause only after a fresh sample is safe.
+    /// This is intentionally explicit; the engine never self-reactivates.
+    pub fn resume(&mut self) -> Result<(), ProcessResult> {
+        if self.state() != LearningState::PausedByBudget {
+            return Err(ProcessResult::Disabled);
+        }
+        let memory_bytes = self.estimated_memory_bytes();
+        let snapshot = self.resource_monitor.snapshot(memory_bytes)
+            .ok_or(ProcessResult::InvalidResourceSample)?;
+        self.resume_with_snapshot(snapshot)
+    }
+
+    fn resume_with_snapshot(&mut self, snapshot: ResourceSnapshot) -> Result<(), ProcessResult> {
+        if self.state() != LearningState::PausedByBudget {
+            return Err(ProcessResult::Disabled);
+        }
+        if !snapshot.is_valid() {
+            return Err(ProcessResult::InvalidResourceSample);
+        }
+        if !snapshot.within_limits() {
+            return Err(ProcessResult::ResourceLimitReached);
+        }
+        self.state.store(STATE_ENABLED, Ordering::Release);
+        Ok(())
+    }
+
+    /// Process at most eight compact observations. The caller must schedule this
+    /// only when spare resources are available and must measure the worker itself.
+    fn process_pending_with_snapshot(
+        &mut self,
+        snapshot: ResourceSnapshot,
+        max_items: usize,
+    ) -> ProcessResult {
+        match self.state() {
+            LearningState::Disabled => return ProcessResult::Disabled,
+            LearningState::PausedByBudget => return ProcessResult::Paused,
+            LearningState::Enabled => {}
+        }
+        if !snapshot.is_valid() {
+            self.pause_and_clear();
+            return ProcessResult::InvalidResourceSample;
+        }
+        if !snapshot.within_limits() {
+            self.pause_and_clear();
+            return ProcessResult::ResourceLimitReached;
+        }
+
+        let limit = max_items.min(MAX_BATCH_SIZE);
+        let mut batch = [None; MAX_BATCH_SIZE];
+        let mut processed = 0;
+        let mut queue = match self.queue.try_lock() {
+            Ok(queue) => queue,
+            Err(TryLockError::WouldBlock) => return ProcessResult::QueueBusy,
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        };
+        while processed < limit {
+            let Some(observation) = queue.pop_front() else { break; };
+            batch[processed] = Some(observation);
+            processed += 1;
+        }
+        drop(queue);
+        for observation in batch[..processed].iter().flatten().copied() {
+            self.update_model(observation);
+        }
+        ProcessResult::Processed(processed)
+    }
+
+    /// Measure this worker's own CPU time and process a small batch. Must be called
+    /// repeatedly from one dedicated low-priority worker thread on Windows.
+    /// Thread migration or unavailable measurements fail closed.
+    pub fn process_pending_measured(&mut self, max_items: usize) -> ProcessResult {
+        if self.state() == LearningState::Disabled {
+            return ProcessResult::Disabled;
+        }
+        if self.state() == LearningState::PausedByBudget {
+            return ProcessResult::Paused;
+        }
+        let limit = max_items.min(MAX_BATCH_SIZE);
+        let mut processed = 0;
+        while processed < limit {
+            let memory_bytes = self.estimated_memory_bytes();
+            let had_cpu_baseline = self.resource_monitor.last_cpu_ticks.is_some();
+            let Some(snapshot) = self.resource_monitor.snapshot(memory_bytes) else {
+                self.pause_and_clear();
+                return ProcessResult::InvalidResourceSample;
+            };
+            if !snapshot.within_limits() {
+                self.pause_and_clear();
+                return ProcessResult::ResourceLimitReached;
+            }
+            // The first successful sample only establishes the CPU-time
+            // baseline. Never process observations using a zero-length window.
+            if !had_cpu_baseline {
+                return ProcessResult::Processed(0);
+            }
+            let result = self.process_pending_with_snapshot(snapshot, 1);
+            match result {
+                ProcessResult::Processed(0) => break,
+                ProcessResult::Processed(count) => processed += count,
+                other => return other,
+            }
+            let memory_bytes = self.estimated_memory_bytes();
+            let Some(after_work) = self.resource_monitor.snapshot(memory_bytes) else {
+                self.pause_and_clear();
+                return ProcessResult::InvalidResourceSample;
+            };
+            if !after_work.within_limits() {
+                self.pause_and_clear();
+                return ProcessResult::ResourceLimitReached;
+            }
+        }
+        ProcessResult::Processed(processed)
+    }
+
+    pub fn proposal(&self, event_key: u64) -> Option<LearningProposal> {
+        let entry = self.store.entries.iter().find(|entry| entry.event_key == event_key)?;
+        if entry.successful_samples < MIN_SUCCESSFUL_SAMPLES
+            || entry.quality_ema < MIN_POSITIVE_FEEDBACK
+        {
+            return None;
+        }
+        Some(LearningProposal {
+            event_key,
+            successful_samples: entry.successful_samples,
+            confidence: (entry.successful_samples as f32 / MIN_SUCCESSFUL_SAMPLES as f32).min(1.0),
+            quality_score: entry.quality_ema,
+            average_dispatch_latency_ms: entry.latency_ema_ms,
+            suggested_intensity: entry.successful_intensity_ema.clamp(0.0, 1.0),
+        })
+    }
+
+    pub fn export_store(&self) -> Result<Vec<u8>, &'static str> {
+        let bytes = serde_json::to_vec(&self.store).map_err(|_| "learning store serialization failed")?;
+        if bytes.len() > MAX_STORE_BYTES {
+            return Err("learning store exceeds the configured storage limit");
+        }
+        Ok(bytes)
+    }
+
+    pub fn import_store(&mut self, bytes: &[u8]) -> Result<(), &'static str> {
+        if bytes.len() > MAX_STORE_BYTES {
+            return Err("learning store exceeds the configured storage limit");
+        }
+        let parsed: LearningStore =
+            serde_json::from_slice(bytes).map_err(|_| "learning store is invalid")?;
+        if parsed.schema_version != 2 || parsed.entries.len() > MAX_MODEL_ENTRIES {
+            return Err("learning store schema or entry count is unsupported");
+        }
+        for (index, entry) in parsed.entries.iter().enumerate() {
+            if entry.total_samples == 0
+                || entry.successful_samples > entry.total_samples
+                || !entry.quality_ema.is_finite()
+                || !(0.0..=1.0).contains(&entry.quality_ema)
+                || !entry.latency_ema_ms.is_finite()
+                || !(0.0..=10_000.0).contains(&entry.latency_ema_ms)
+                || !entry.successful_intensity_ema.is_finite()
+                || !(0.0..=1.0).contains(&entry.successful_intensity_ema)
+                || parsed.entries[..index].iter().any(|other| other.event_key == entry.event_key)
+            {
+                return Err("learning store contains invalid model data");
+            }
+        }
+        self.store = parsed;
+        Ok(())
+    }
+
+    /// Conservative upper-bound estimate for memory owned by the fixed-capacity
+    /// queue and model. The host still supplies the measured worker snapshot.
+    pub fn estimated_memory_bytes(&self) -> usize {
+        MAX_PENDING_OBSERVATIONS * size_of::<Observation>()
+            + MAX_MODEL_ENTRIES * size_of::<ModelEntry>()
+            + size_of::<Mutex<VecDeque<Observation>>>()
+            + size_of::<AtomicU8>()
+            + size_of::<WorkerCpuMonitor>()
+            + size_of::<Self>()
+            + 4 * 1024
+    }
+
+    fn update_model(&mut self, observation: Observation) {
+        let index = match self.store.entries.iter().position(|entry| entry.event_key == observation.event_key) {
+            Some(index) => index,
+            None if self.store.entries.len() < MAX_MODEL_ENTRIES => {
+                self.store.entries.push(ModelEntry {
+                    event_key: observation.event_key,
+                    total_samples: 0,
+                    successful_samples: 0,
+                    quality_ema: 0.0,
+                    latency_ema_ms: 0.0,
+                    successful_intensity_ema: 0.0,
+                });
+                self.store.entries.len() - 1
+            }
+            None => return,
+        };
+        let entry = &mut self.store.entries[index];
+        let weighted_quality = (observation.quality_score * observation.confidence).clamp(0.0, 1.0);
+        let alpha = 1.0 / (entry.total_samples.min(31) as f32 + 1.0);
+        entry.quality_ema += alpha * (weighted_quality - entry.quality_ema);
+        entry.latency_ema_ms += alpha * (observation.dispatch_latency_ms - entry.latency_ema_ms);
+        entry.total_samples = entry.total_samples.saturating_add(1);
+
+        // Intensity proposals require both a successful technical delivery and
+        // an explicit positive user rating. Missing feedback never counts as success.
+        if observation.positive_confirmation && weighted_quality >= MIN_POSITIVE_FEEDBACK {
+            let success_alpha = 1.0 / (entry.successful_samples.min(31) as f32 + 1.0);
+            entry.successful_intensity_ema +=
+                success_alpha * (observation.applied_intensity - entry.successful_intensity_ema);
+            entry.successful_samples = entry.successful_samples.saturating_add(1);
+        }
+
+    }
+
+    fn pause_and_clear(&mut self) {
+        self.state.store(STATE_PAUSED_BY_BUDGET, Ordering::Release);
+        self.clear_pending();
+    }
+
+    fn clear_pending(&mut self) {
+        match self.queue.lock() {
+            Ok(mut queue) => queue.clear(),
+            Err(poisoned) => poisoned.into_inner().clear(),
+        }
+    }
+}
+
+pub fn stable_event_key(event_type: &str) -> u64 {
+    // Stable FNV-1a key: no randomized hash seed and no persisted raw event name.
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in event_type.as_bytes() {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn safe_snapshot() -> ResourceSnapshot {
+        ResourceSnapshot {
+            sample_age_ms: 0,
+            average_window_ms: CPU_AVERAGE_WINDOW_MS,
+            peak_window_ms: CPU_PEAK_WINDOW_MS,
+            cpu_average_percent: 0.2,
+            cpu_peak_percent: 1.0,
+            engine_memory_bytes: 1024,
+        }
+    }
+
+    #[test]
+    fn ingress_wakes_worker_without_blocking_or_unbounded_notifications() {
+        let (mut engine, ingress, receiver) = LearningEngine::new_with_worker_wake();
+        engine.set_enabled(true);
+        let outcome = HapticOutcome {
+            applied_intensity: 0.5,
+            technical: HapticTechnicalMetrics { delivered: true, deadline_missed: false, dispatch_latency_ms: 4.0 },
+            user_feedback: Some(UserFeedback::Positive),
+        };
+        assert_eq!(ingress.submit("impact", 0.9, outcome), SubmitResult::Queued);
+        assert!(receiver.try_recv().is_ok());
+        // A burst coalesces into one pending wake token instead of growing a second queue.
+        assert_eq!(ingress.submit("impact", 0.9, outcome), SubmitResult::Queued);
+        assert_eq!(ingress.submit("impact", 0.9, outcome), SubmitResult::Queued);
+        assert!(receiver.try_recv().is_ok());
+        assert!(receiver.try_recv().is_err());
+    }
+
+    #[test]
+    fn worker_failure_disables_ingress_and_clears_pending_observations() {
+        let (mut engine, ingress, _receiver) = LearningEngine::new_with_worker_wake();
+        engine.set_enabled(true);
+        let outcome = HapticOutcome {
+            applied_intensity: 0.5,
+            technical: HapticTechnicalMetrics { delivered: true, deadline_missed: false, dispatch_latency_ms: 4.0 },
+            user_feedback: Some(UserFeedback::Positive),
+        };
+        assert_eq!(ingress.submit("impact", 0.9, outcome), SubmitResult::Queued);
+        ingress.disable_after_worker_failure();
+        assert_eq!(engine.state(), LearningState::Disabled);
+        assert_eq!(ingress.submit("impact", 0.9, outcome), SubmitResult::Disabled);
+        assert_eq!(engine.process_pending_with_snapshot(safe_snapshot(), 8), ProcessResult::Disabled);
+    }
+
+    #[test]
+    fn starts_disabled_and_does_not_capture_events() {
+        let (mut engine, ingress) = LearningEngine::new_with_ingress();
+        assert_eq!(engine.state(), LearningState::Disabled);
+        assert_eq!(ingress.submit("impact", 0.9, HapticOutcome {
+            applied_intensity: 0.5,
+            technical: HapticTechnicalMetrics { delivered: true, deadline_missed: false, dispatch_latency_ms: 4.0 },
+            user_feedback: Some(UserFeedback::Positive),
+        }), SubmitResult::Disabled);
+        assert_eq!(engine.process_pending_with_snapshot(safe_snapshot(), 8), ProcessResult::Disabled);
+    }
+
+    #[test]
+    fn explicit_enable_and_disable_preserve_model_but_clear_pending_queue() {
+        let (mut engine, ingress) = LearningEngine::new_with_ingress();
+        engine.set_enabled(true);
+        assert_eq!(ingress.submit("impact", 0.9, HapticOutcome {
+            applied_intensity: 0.5,
+            technical: HapticTechnicalMetrics { delivered: true, deadline_missed: false, dispatch_latency_ms: 4.0 },
+            user_feedback: Some(UserFeedback::Positive),
+        }), SubmitResult::Queued);
+        engine.set_enabled(false);
+        assert_eq!(engine.state(), LearningState::Disabled);
+        engine.set_enabled(true);
+        assert_eq!(engine.process_pending_with_snapshot(safe_snapshot(), 8), ProcessResult::Processed(0));
+    }
+
+    #[test]
+    fn invalid_event_metadata_is_rejected_without_queueing() {
+        let (mut engine, ingress) = LearningEngine::new_with_ingress();
+        engine.set_enabled(true);
+        let outcome = HapticOutcome {
+            applied_intensity: 0.5,
+            technical: HapticTechnicalMetrics { delivered: true, deadline_missed: false, dispatch_latency_ms: 4.0 },
+            user_feedback: Some(UserFeedback::Positive),
+        };
+        assert_eq!(ingress.submit("", 0.9, outcome), SubmitResult::InvalidEvent);
+        assert_eq!(ingress.submit("bad event", 0.9, outcome), SubmitResult::InvalidEvent);
+        assert_eq!(ingress.submit("impact", f32::NAN, outcome), SubmitResult::InvalidEvent);
+        assert_eq!(ingress.submit("impact", 1.1, outcome), SubmitResult::InvalidEvent);
+        assert_eq!(engine.process_pending_with_snapshot(safe_snapshot(), 8), ProcessResult::Processed(0));
+    }
+
+    #[test]
+    fn low_confidence_and_invalid_feedback_are_rejected() {
+        let (mut engine, ingress) = LearningEngine::new_with_ingress();
+        engine.set_enabled(true);
+        assert_eq!(ingress.submit("impact", 0.2, HapticOutcome {
+            applied_intensity: 0.5,
+            technical: HapticTechnicalMetrics { delivered: true, deadline_missed: false, dispatch_latency_ms: 4.0 },
+            user_feedback: Some(UserFeedback::Positive),
+        }), SubmitResult::LowConfidence);
+        assert_eq!(ingress.submit("impact", 0.9, HapticOutcome {
+            applied_intensity: f32::NAN,
+            technical: HapticTechnicalMetrics { delivered: true, deadline_missed: false, dispatch_latency_ms: 4.0 },
+            user_feedback: Some(UserFeedback::Positive),
+        }), SubmitResult::InvalidOutcome);
+    }
+
+    #[test]
+    fn only_positive_user_feedback_and_successful_delivery_count_as_learning_success() {
+        let (mut engine, ingress) = LearningEngine::new_with_ingress();
+        engine.set_enabled(true);
+
+        for outcome in [
+            HapticOutcome {
+                applied_intensity: 0.7,
+                technical: HapticTechnicalMetrics { delivered: true, deadline_missed: false, dispatch_latency_ms: 5.0 },
+                user_feedback: None,
+            },
+            HapticOutcome {
+                applied_intensity: 0.7,
+                technical: HapticTechnicalMetrics { delivered: true, deadline_missed: false, dispatch_latency_ms: 6.0 },
+                user_feedback: Some(UserFeedback::Negative),
+            },
+            HapticOutcome {
+                applied_intensity: 0.7,
+                technical: HapticTechnicalMetrics { delivered: false, deadline_missed: false, dispatch_latency_ms: 0.0 },
+                user_feedback: Some(UserFeedback::Positive),
+            },
+        ] {
+            assert_eq!(ingress.submit("impact", 0.9, outcome), SubmitResult::Queued);
+        }
+
+        assert_eq!(engine.process_pending_with_snapshot(safe_snapshot(), MAX_BATCH_SIZE), ProcessResult::Processed(3));
+        assert!(engine.proposal(stable_event_key("impact")).is_none());
+    }
+
+    #[test]
+    fn technical_and_user_feedback_are_combined_and_latency_is_aggregated() {
+        let (mut engine, ingress) = LearningEngine::new_with_ingress();
+        engine.set_enabled(true);
+        for _ in 0..MIN_SUCCESSFUL_SAMPLES {
+            assert_eq!(ingress.submit("impact", 0.9, HapticOutcome {
+                applied_intensity: 0.7,
+                technical: HapticTechnicalMetrics { delivered: true, deadline_missed: false, dispatch_latency_ms: 12.0 },
+                user_feedback: Some(UserFeedback::Positive),
+            }), SubmitResult::Queued);
+        }
+        assert_eq!(engine.process_pending_with_snapshot(safe_snapshot(), MAX_BATCH_SIZE), ProcessResult::Processed(MAX_BATCH_SIZE));
+        assert_eq!(engine.process_pending_with_snapshot(safe_snapshot(), MAX_BATCH_SIZE), ProcessResult::Processed(MAX_BATCH_SIZE));
+        assert_eq!(engine.process_pending_with_snapshot(safe_snapshot(), MAX_BATCH_SIZE), ProcessResult::Processed(4));
+        let proposal = engine.proposal(stable_event_key("impact")).unwrap();
+        assert_eq!(proposal.successful_samples, MIN_SUCCESSFUL_SAMPLES);
+        assert!((proposal.quality_score - 0.9).abs() < 0.001);
+        assert!((proposal.average_dispatch_latency_ms - 12.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn queue_is_bounded_and_never_blocks_when_full() {
+        let (mut engine, ingress) = LearningEngine::new_with_ingress();
+        engine.set_enabled(true);
+        for _ in 0..MAX_PENDING_OBSERVATIONS {
+            assert_eq!(ingress.submit("impact", 0.9, HapticOutcome {
+            applied_intensity: 0.5,
+            technical: HapticTechnicalMetrics { delivered: true, deadline_missed: false, dispatch_latency_ms: 4.0 },
+            user_feedback: Some(UserFeedback::Positive),
+        }), SubmitResult::Queued);
+        }
+        assert_eq!(ingress.submit("impact", 0.9, HapticOutcome {
+            applied_intensity: 0.5,
+            technical: HapticTechnicalMetrics { delivered: true, deadline_missed: false, dispatch_latency_ms: 4.0 },
+            user_feedback: Some(UserFeedback::Positive),
+        }), SubmitResult::QueueFull);
+    }
+
+    #[test]
+    fn resource_limit_pauses_learning_until_explicit_resume() {
+        let (mut engine, ingress) = LearningEngine::new_with_ingress();
+        engine.set_enabled(true);
+        let mut overloaded = safe_snapshot();
+        overloaded.cpu_average_percent = CPU_AVERAGE_LIMIT_PERCENT + 0.1;
+        assert_eq!(engine.process_pending_with_snapshot(overloaded, 8), ProcessResult::ResourceLimitReached);
+        assert_eq!(engine.state(), LearningState::PausedByBudget);
+        engine.set_enabled(true);
+        assert_eq!(engine.state(), LearningState::PausedByBudget);
+        assert_eq!(ingress.submit("impact", 0.9, HapticOutcome {
+            applied_intensity: 0.5,
+            technical: HapticTechnicalMetrics { delivered: true, deadline_missed: false, dispatch_latency_ms: 4.0 },
+            user_feedback: Some(UserFeedback::Positive),
+        }), SubmitResult::Paused);
+        assert_eq!(engine.process_pending_with_snapshot(safe_snapshot(), 8), ProcessResult::Paused);
+        engine.resume_with_snapshot(safe_snapshot()).unwrap();
+        assert_eq!(engine.state(), LearningState::Enabled);
+    }
+
+    #[test]
+    fn peak_cpu_and_memory_limits_also_pause_learning() {
+        for overloaded in [
+            ResourceSnapshot { cpu_peak_percent: CPU_PEAK_LIMIT_PERCENT + 0.1, ..safe_snapshot() },
+            ResourceSnapshot { engine_memory_bytes: MAX_ENGINE_RAM_BYTES + 1, ..safe_snapshot() },
+        ] {
+            let (mut engine, _) = LearningEngine::new_with_ingress();
+            engine.set_enabled(true);
+            assert_eq!(engine.process_pending_with_snapshot(overloaded, 8), ProcessResult::ResourceLimitReached);
+            assert_eq!(engine.state(), LearningState::PausedByBudget);
+        }
+    }
+
+    #[test]
+    fn explicit_disable_preserves_an_already_learned_model() {
+        let (mut engine, ingress) = LearningEngine::new_with_ingress();
+        engine.set_enabled(true);
+        for _ in 0..MIN_SUCCESSFUL_SAMPLES {
+            ingress.submit("impact", 0.9, HapticOutcome {
+                applied_intensity: 0.7,
+                technical: HapticTechnicalMetrics { delivered: true, deadline_missed: false, dispatch_latency_ms: 4.0 },
+                user_feedback: Some(UserFeedback::Positive),
+            });
+        }
+        assert_eq!(engine.process_pending_with_snapshot(safe_snapshot(), MAX_BATCH_SIZE), ProcessResult::Processed(8));
+        assert_eq!(engine.process_pending_with_snapshot(safe_snapshot(), MAX_BATCH_SIZE), ProcessResult::Processed(8));
+        assert_eq!(engine.process_pending_with_snapshot(safe_snapshot(), MAX_BATCH_SIZE), ProcessResult::Processed(4));
+        let before = engine.proposal(stable_event_key("impact")).unwrap();
+        engine.set_enabled(false);
+        assert_eq!(engine.state(), LearningState::Disabled);
+        assert_eq!(engine.proposal(stable_event_key("impact")), Some(before));
+    }
+
+    #[test]
+    fn invalid_or_stale_resource_samples_fail_closed() {
+        let (mut engine, _) = LearningEngine::new_with_ingress();
+        engine.set_enabled(true);
+        let mut stale = safe_snapshot();
+        stale.sample_age_ms = 1_001;
+        assert_eq!(engine.process_pending_with_snapshot(stale, 8), ProcessResult::InvalidResourceSample);
+        assert_eq!(engine.state(), LearningState::PausedByBudget);
+    }
+
+    #[test]
+    fn model_requires_twenty_positive_outcomes_before_proposing() {
+        let (mut engine, ingress) = LearningEngine::new_with_ingress();
+        engine.set_enabled(true);
+        for _ in 0..MIN_SUCCESSFUL_SAMPLES {
+            assert_eq!(ingress.submit("impact", 0.9, HapticOutcome {
+            applied_intensity: 0.7,
+            technical: HapticTechnicalMetrics { delivered: true, deadline_missed: false, dispatch_latency_ms: 4.0 },
+            user_feedback: Some(UserFeedback::Positive),
+        }), SubmitResult::Queued);
+        }
+        assert_eq!(engine.process_pending_with_snapshot(safe_snapshot(), MAX_BATCH_SIZE), ProcessResult::Processed(MAX_BATCH_SIZE));
+        assert!(engine.proposal(stable_event_key("impact")).is_none());
+        assert_eq!(engine.process_pending_with_snapshot(safe_snapshot(), MAX_BATCH_SIZE), ProcessResult::Processed(MAX_BATCH_SIZE));
+        assert!(engine.proposal(stable_event_key("impact")).is_none());
+        assert_eq!(engine.process_pending_with_snapshot(safe_snapshot(), MAX_BATCH_SIZE), ProcessResult::Processed(4));
+        let proposal = engine.proposal(stable_event_key("impact")).unwrap();
+        assert_eq!(proposal.successful_samples, MIN_SUCCESSFUL_SAMPLES);
+        assert!((proposal.suggested_intensity - 0.7).abs() < 0.001);
+    }
+
+    #[test]
+    fn export_import_is_bounded_and_validated() {
+        let (mut engine, ingress) = LearningEngine::new_with_ingress();
+        engine.set_enabled(true);
+        for _ in 0..MIN_SUCCESSFUL_SAMPLES {
+            ingress.submit("impact", 0.9, HapticOutcome {
+                applied_intensity: 0.6,
+                technical: HapticTechnicalMetrics { delivered: true, deadline_missed: false, dispatch_latency_ms: 4.0 },
+                user_feedback: Some(UserFeedback::Positive),
+            });
+        }
+        while engine.process_pending_with_snapshot(safe_snapshot(), MAX_BATCH_SIZE) == ProcessResult::Processed(MAX_BATCH_SIZE) {}
+        let bytes = engine.export_store().unwrap();
+        let (mut restored, _) = LearningEngine::new_with_ingress();
+        restored.import_store(&bytes).unwrap();
+        assert!(restored.proposal(stable_event_key("impact")).is_some());
+        assert!(bytes.len() <= MAX_STORE_BYTES);
+        assert!(restored.import_store(br#"{"schemaVersion":1,"entries":[]}"#).is_err());
+    }
+
+    #[test]
+    fn cpu_peak_window_includes_all_twenty_one_100ms_buckets() {
+        let mut monitor = WorkerCpuMonitor::default();
+        // At 2.05 s the trailing 2 s overlaps bucket 0 through bucket 20.
+        // The oldest bucket must not disappear as it did with two 1 s buckets.
+        monitor.buckets[0] = 11;
+        monitor.buckets[20] = 13;
+        monitor.buckets[1] = 17;
+        let bucket = 20u64;
+        assert_eq!(monitor.peak_window_ticks(bucket), 41);
+
+        // Startup must not count bucket zero repeatedly before the window fills.
+        monitor.buckets.fill(0);
+        monitor.buckets[0] = 7;
+        monitor.buckets[5] = 3;
+        assert_eq!(monitor.peak_window_ticks(5), 10);
+    }
+
+    #[test]
+    fn cpu_bucket_ring_expires_old_values_on_wrap_and_long_gaps() {
+        let mut monitor = WorkerCpuMonitor::default();
+        monitor.buckets[0] = 5;
+
+        // At exactly 60 s the oldest partially overlapping bucket is retained.
+        monitor.record_cpu_delta(600, 7);
+        assert_eq!(monitor.buckets[0], 5);
+        assert_eq!(monitor.buckets[600], 7);
+
+        // At 60.1 s that bucket has expired and its ring slot is reused.
+        monitor.record_cpu_delta(601, 11);
+        assert_eq!(monitor.buckets[0], 11);
+        assert_eq!(monitor.buckets[600], 7);
+
+        // A gap longer than the entire ring must discard every stale bucket.
+        monitor.record_cpu_delta(1_203, 13);
+        assert_eq!(monitor.buckets.iter().filter(|value| **value != 0).count(), 1);
+        assert_eq!(monitor.buckets[1_203 % CPU_AVERAGE_BUCKETS as u64 as usize], 13);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_cpu_sampler_reports_the_required_rolling_windows() {
+        let mut monitor = WorkerCpuMonitor::default();
+        let snapshot = monitor.snapshot(1024).unwrap();
+        assert_eq!(snapshot.average_window_ms, CPU_AVERAGE_WINDOW_MS);
+        assert_eq!(snapshot.peak_window_ms, CPU_PEAK_WINDOW_MS);
+        assert!(snapshot.within_limits());
+    }
+
+    #[test]
+    fn engine_owned_memory_stays_well_below_the_limit() {
+        let (engine, _) = LearningEngine::new_with_ingress();
+        assert!(engine.estimated_memory_bytes() < MAX_ENGINE_RAM_BYTES);
+    }
+}

@@ -19,7 +19,8 @@ use std::time::Instant;
 struct ActiveSession {
     process_id: u32,
     started_at: Instant,
-    capture: ProcessAudioCapture,
+    capture: Option<ProcessAudioCapture>,
+    audio_capture_allowed: bool,
     estimator: VehicleStateEstimator,
     scene: VehicleSceneRegistry,
     latest_features: Option<AudioFeatures>,
@@ -81,34 +82,127 @@ fn empty_snapshot(status: super::telemetry_fusion::FusionStatus) -> FiveMTelemet
 }
 
 impl FiveMTelemetryRuntime {
-    pub fn start(&self, process_id: u32) -> Result<(), String> {
+    pub fn start(&self, process_id: u32, audio_capture_allowed: bool) -> Result<(), String> {
         if process_id == 0 { return Err("Ungültige FiveM-Prozess-ID.".into()); }
-        let mut slot = self.session.lock().map_err(|_| "FiveM-Telemetrie-Sperre beschädigt.".to_owned())?;
-        if slot.as_ref().is_some_and(|session| session.process_id == process_id) { return Ok(()); }
-        *slot = None;
-        let started_at = Instant::now();
-        let capture = ProcessAudioCapture::start(process_id, started_at)?;
-        *slot = Some(ActiveSession {
-            process_id,
-            started_at,
-            capture,
-            estimator: VehicleStateEstimator::default(),
-            scene: VehicleSceneRegistry::default(),
-            latest_features: None,
-            native_samples: std::collections::VecDeque::with_capacity(16),
-            latest_vehicle_model_hash: None,
-            latest_engine_rev_ratio: None,
-            engine_rev_samples: std::collections::VecDeque::with_capacity(16),
-            audio_attributor: VehicleAudioAttributor::default(),
-            audio_capture_ended: false,
-            last_error: None,
-        });
+        let previous_session = {
+            let mut slot = self.session.lock()
+                .map_err(|_| "FiveM-Telemetrie-Sperre beschädigt.".to_owned())?;
+            if slot.as_ref().is_some_and(|session| session.process_id == process_id) {
+                drop(slot);
+                return self.set_audio_capture_consent(audio_capture_allowed);
+            }
+            slot.replace(ActiveSession {
+                process_id,
+                started_at: Instant::now(),
+                capture: None,
+                audio_capture_allowed: false,
+                estimator: VehicleStateEstimator::default(),
+                scene: VehicleSceneRegistry::default(),
+                latest_features: None,
+                native_samples: std::collections::VecDeque::with_capacity(16),
+                latest_vehicle_model_hash: None,
+                latest_engine_rev_ratio: None,
+                engine_rev_samples: std::collections::VecDeque::with_capacity(16),
+                audio_attributor: VehicleAudioAttributor::default(),
+                audio_capture_ended: true,
+                last_error: None,
+            })
+        };
+        // Replacing a session can release its final shared WASAPI subscription.
+        // Join that worker only after the telemetry lock has been released.
+        drop(previous_session);
+
+        if audio_capture_allowed {
+            self.set_audio_capture_consent(true)?;
+        }
+        Ok(())
+    }
+
+    /// Apply the explicit per-profile audio consent to an active FiveM session.
+    /// Capture startup and shutdown happen outside the telemetry-session lock,
+    /// so native bridge events never wait for WASAPI initialization or teardown.
+    pub fn set_audio_capture_consent(&self, enabled: bool) -> Result<(), String> {
+        if !enabled {
+            let capture_to_drop = {
+                let mut slot = self.session.lock()
+                    .map_err(|_| "FiveM-Telemetrie-Sperre beschädigt.".to_owned())?;
+                let Some(session) = slot.as_mut() else { return Ok(()); };
+                session.audio_capture_allowed = false;
+                session.audio_capture_ended = true;
+                session.estimator.reset();
+                session.latest_features = None;
+                session.engine_rev_samples.clear();
+                session.latest_engine_rev_ratio = None;
+                session.audio_attributor.reset();
+                session.scene.remove_source("fivem-process-audio-mix");
+                session.capture.take()
+            };
+            drop(capture_to_drop);
+            return Ok(());
+        }
+
+        let (process_id, started_at, stale_capture) = {
+            let mut slot = self.session.lock()
+                .map_err(|_| "FiveM-Telemetrie-Sperre beschädigt.".to_owned())?;
+            let Some(session) = slot.as_mut() else { return Ok(()); };
+            session.audio_capture_allowed = true;
+            if session.capture.is_some() && !session.audio_capture_ended {
+                return Ok(());
+            }
+            session.audio_capture_ended = true;
+            (session.process_id, session.started_at, session.capture.take())
+        };
+        // A previous stream may have failed while its consumer handle remained.
+        // Release that stale subscription before attempting a fresh capture.
+        drop(stale_capture);
+
+        match ProcessAudioCapture::start(process_id, started_at) {
+            Ok(capture) => {
+                let mut slot = self.session.lock()
+                    .map_err(|_| "FiveM-Telemetrie-Sperre beschädigt.".to_owned())?;
+                if let Some(session) = slot.as_mut().filter(|session|
+                    session.process_id == process_id
+                        && session.started_at == started_at
+                        && session.audio_capture_allowed
+                        && session.capture.is_none()
+                ) {
+                    session.capture = Some(capture);
+                    session.audio_capture_ended = false;
+                    session.last_error = None;
+                }
+                // If consent was revoked or the session changed while WASAPI
+                // initialized, dropping this handle releases the unused subscription.
+            }
+            Err(error) => {
+                let mut slot = self.session.lock()
+                    .map_err(|_| "FiveM-Telemetrie-Sperre beschädigt.".to_owned())?;
+                if let Some(session) = slot.as_mut().filter(|session|
+                    session.process_id == process_id
+                        && session.started_at == started_at
+                        && session.audio_capture_allowed
+                ) {
+                    session.audio_capture_ended = true;
+                    session.last_error = Some(format!("Optionale FiveM-Audioanalyse konnte nicht gestartet werden: {error}"));
+                }
+                crate::diagnostics::record(
+                    "fivem_telemetry",
+                    &format!("audio_capture_start_failed:{}", error),
+                );
+            }
+        }
         Ok(())
     }
 
     pub fn stop(&self) -> Result<(), String> {
-        let mut slot = self.session.lock().map_err(|_| "FiveM-Telemetrie-Sperre beschädigt.".to_owned())?;
-        *slot = None;
+        // Take ownership while holding the state lock, then release the lock
+        // before dropping ActiveSession. Its audio capture subscription may
+        // join the shared WASAPI worker, which must never stall bridge readers.
+        let session_to_drop = {
+            let mut slot = self.session.lock()
+                .map_err(|_| "FiveM-Telemetrie-Sperre beschädigt.".to_owned())?;
+            slot.take()
+        };
+        drop(session_to_drop);
         Ok(())
     }
 
@@ -122,8 +216,9 @@ impl FiveMTelemetryRuntime {
         // stops, keep the FiveM adapter session alive so authoritative vehicle
         // telemetry and safe adaptive triggers continue to work independently.
         if !session.audio_capture_ended {
-            loop {
-                match session.capture.try_recv() {
+            if let Some(capture) = session.capture.as_ref() {
+                loop {
+                match capture.try_recv() {
                     Ok(Ok(captured)) => {
                         let features = captured.features;
                         session.estimator.ingest(features, captured.observed_at_ms);
@@ -154,6 +249,9 @@ impl FiveMTelemetryRuntime {
                         break;
                     }
                 }
+                }
+            } else {
+                session.audio_capture_ended = true;
             }
         }
 
@@ -418,6 +516,28 @@ impl FiveMTelemetryRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fivem_telemetry_starts_without_wasapi_when_profile_consent_is_disabled() {
+        let runtime = FiveMTelemetryRuntime::default();
+        runtime.start(42, false).expect("telemetry should start without audio consent");
+        let snapshot = runtime.snapshot().expect("telemetry snapshot should remain available");
+        assert!(snapshot.running);
+        assert!(!snapshot.estimate.valid);
+        assert!(!snapshot.self_learning_authorized);
+        runtime.stop().expect("telemetry should stop cleanly");
+    }
+
+    #[test]
+    fn revoking_audio_consent_keeps_the_telemetry_session_alive() {
+        let runtime = FiveMTelemetryRuntime::default();
+        runtime.start(42, false).expect("telemetry should start without audio consent");
+        runtime.set_audio_capture_consent(false).expect("revocation should be accepted");
+        let snapshot = runtime.snapshot().expect("telemetry should remain available after revocation");
+        assert!(snapshot.running);
+        assert!(!snapshot.self_audio_source_correlated);
+        runtime.stop().expect("telemetry should stop cleanly");
+    }
 
     #[test]
     fn empty_state_never_authorizes_self_learning_or_haptics() {

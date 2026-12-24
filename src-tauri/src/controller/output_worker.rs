@@ -1,9 +1,41 @@
-use std::sync::{mpsc, Mutex};
+use std::sync::{atomic::{AtomicU64, Ordering}, mpsc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+use super::service::{HapticOutputCompletion, HapticWorkerCommand};
+use crate::haptics::HapticLearningContext;
+
+// Count dropped learning acknowledgements without doing file I/O on the HID worker.
+static DROPPED_HAPTIC_COMPLETIONS: AtomicU64 = AtomicU64::new(0);
 
 #[cfg(target_os = "windows")]
 use std::ffi::CString;
+
+fn make_haptic_completion(
+    request_id: u64,
+    queued_at: Instant,
+    deadline: Instant,
+    completed_at: Instant,
+    result: Result<(), String>,
+    learning_context: Option<HapticLearningContext>,
+    applied_intensity: f32,
+) -> HapticOutputCompletion {
+    HapticOutputCompletion {
+        request_id,
+        delivered: result.is_ok(),
+        deadline_missed: completed_at > deadline,
+        dispatch_latency_ms: completed_at.duration_since(queued_at).as_secs_f32() * 1_000.0,
+        error: result.err(),
+        learning_context,
+        applied_intensity,
+    }
+}
+
+fn send_haptic_completion(
+    sender: &mpsc::SyncSender<HapticWorkerCommand>,
+    completion: HapticOutputCompletion,
+) -> bool {
+    sender.try_send(HapticWorkerCommand::OutputCompleted(completion)).is_ok()
+}
 
 pub(super) enum OutputCommand {
     #[cfg(target_os = "windows")]
@@ -14,9 +46,23 @@ pub(super) enum OutputCommand {
         reply: mpsc::SyncSender<Result<(), String>>,
     },
     TestRumble(mpsc::SyncSender<Result<(), String>>),
-    HapticRumble { left: u8, right: u8, duration_ms: u16 },
+    HapticRumble {
+        left: u8,
+        right: u8,
+        duration_ms: u16,
+        request_id: u64,
+        queued_at: Instant,
+        deadline: Instant,
+        completion_sender: mpsc::SyncSender<HapticWorkerCommand>,
+        learning_context: Option<HapticLearningContext>,
+        applied_intensity: f32,
+    },
     VehicleTriggers { throttle: u8, brake: u8 },
     Shutdown,
+}
+
+pub(super) fn dropped_haptic_completions() -> u64 {
+    DROPPED_HAPTIC_COMPLETIONS.load(Ordering::Relaxed)
 }
 
 pub(super) struct OutputWorkerHandle {
@@ -136,8 +182,14 @@ impl OutputRuntime {
                 let result = self.start_rumble_test();
                 let _ = reply.send(result);
             }
-            OutputCommand::HapticRumble { left, right, duration_ms } => {
-                self.start_haptic_rumble(left, right, duration_ms);
+            OutputCommand::HapticRumble {
+                left, right, duration_ms, request_id, queued_at, deadline, completion_sender,
+                learning_context, applied_intensity,
+            } => {
+                self.start_haptic_rumble(
+                    left, right, duration_ms, request_id, queued_at, deadline,
+                    completion_sender, learning_context, applied_intensity,
+                );
             }
             OutputCommand::VehicleTriggers { throttle, brake } => {
                 self.apply_vehicle_triggers(throttle, brake);
@@ -234,20 +286,43 @@ impl OutputRuntime {
         }
     }
 
-    fn start_haptic_rumble(&mut self, left: u8, right: u8, duration_ms: u16) {
-        #[cfg(target_os = "windows")]
-        {
-            if duration_ms == 0 { return; }
-            let mut feedback = super::output::UsbFeedback::default();
-            feedback.update_rumble = true;
-            feedback.rumble_left = left;
-            feedback.rumble_right = right;
-            if self.write_feedback(feedback).is_ok() {
-                self.rumble_stop_at = Some(Instant::now() + Duration::from_millis(u64::from(duration_ms.min(500))));
+    fn start_haptic_rumble(
+        &mut self, left: u8, right: u8, duration_ms: u16, request_id: u64,
+        queued_at: Instant, deadline: Instant, completion_sender: mpsc::SyncSender<HapticWorkerCommand>,
+        learning_context: Option<HapticLearningContext>, applied_intensity: f32,
+    ) {
+        let result = if duration_ms == 0 {
+            Err("Leerer Haptikbefehl.".to_string())
+        } else if Instant::now() > deadline {
+            Err("Haptikbefehl hat die Dispatch-Deadline vor der HID-Ausgabe überschritten.".to_string())
+        } else {
+            #[cfg(target_os = "windows")]
+            {
+                let mut feedback = super::output::UsbFeedback::default();
+                feedback.update_rumble = true;
+                feedback.rumble_left = left;
+                feedback.rumble_right = right;
+                self.write_feedback(feedback)
             }
+            #[cfg(not(target_os = "windows"))]
+            {
+                let _ = (left, right);
+                Err("DualSense-Ausgabe ist nur unter Windows verfügbar.".to_string())
+            }
+        };
+        let completed_at = Instant::now();
+        let delivered = result.is_ok();
+        let completion = make_haptic_completion(
+            request_id, queued_at, deadline, completed_at, result,
+            learning_context, applied_intensity,
+        );
+        if delivered {
+            #[cfg(target_os = "windows")]
+            { self.rumble_stop_at = Some(completed_at + Duration::from_millis(u64::from(duration_ms.min(500)))); }
         }
-        #[cfg(not(target_os = "windows"))]
-        { let _ = (left, right, duration_ms); }
+        if !send_haptic_completion(&completion_sender, completion) {
+            DROPPED_HAPTIC_COMPLETIONS.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     fn start_rumble_test(&mut self) -> Result<(), String> {
@@ -298,7 +373,7 @@ impl OutputRuntime {
                 Ok(api) => self.api = Some(api),
                 Err(error) => {
                     if self.open_attempts == 1 || self.open_attempts % 10 == 0 {
-                        crate::diagnostics::record(
+                        crate::diagnostics::record_async(
                             "hid_output",
                             &format!("hidapi_init_retry_{}: {error}", self.open_attempts),
                         );
@@ -318,16 +393,16 @@ impl OutputRuntime {
                 self.open_attempts = 0;
                 self.next_open_attempt = None;
                 self.vehicle_triggers = None;
-                crate::diagnostics::record("hid_output", "separate_output_handle_opened");
+                crate::diagnostics::record_async("hid_output", "separate_output_handle_opened");
                 if let Err(error) = self.initialize_default_leds() {
-                    crate::diagnostics::record("hid_output", &format!("output_init_failed: {error}"));
+                    crate::diagnostics::record_async("hid_output", &format!("output_init_failed: {error}"));
                     self.close_handle();
                     self.schedule_open_retry();
                 }
             }
             Err(error) => {
                 if self.open_attempts == 1 || self.open_attempts % 10 == 0 {
-                    crate::diagnostics::record(
+                    crate::diagnostics::record_async(
                         "hid_output",
                         &format!("separate_output_handle_retry_{}: {error}", self.open_attempts),
                     );
@@ -361,7 +436,7 @@ impl OutputRuntime {
             None => Err("Der separate DualSense-Ausgabehandle ist nicht geöffnet.".into()),
         };
         if let Err(error) = &result {
-            crate::diagnostics::record("hid_output", &format!("output_write_failed: {error}"));
+            crate::diagnostics::record_async("hid_output", &format!("output_write_failed: {error}"));
             self.close_handle();
             self.schedule_open_retry();
         }
@@ -376,7 +451,7 @@ impl OutputRuntime {
         let mut feedback = super::output::UsbFeedback::default();
         feedback.update_rumble = true;
         if let Err(error) = self.write_feedback(feedback) {
-            crate::diagnostics::record("hid_output", &format!("rumble_stop_failed: {error}"));
+            crate::diagnostics::record_async("hid_output", &format!("rumble_stop_failed: {error}"));
         }
     }
 
@@ -404,7 +479,7 @@ impl OutputRuntime {
             stop.update_right_trigger = trigger_reset.update_right_trigger;
             stop.update_left_trigger = trigger_reset.update_left_trigger;
             if let Err(error) = self.write_feedback(stop) {
-                crate::diagnostics::record("hid_output", &format!("disconnect_output_reset_failed: {error}"));
+                crate::diagnostics::record_async("hid_output", &format!("disconnect_output_reset_failed: {error}"));
             }
         }
         self.close_handle();
@@ -452,5 +527,92 @@ mod retry_tests {
     #[test]
     fn zero_attempt_is_safe_and_uses_initial_delay() {
         assert_eq!(retry_delay(0), Duration::from_millis(500));
+    }
+}
+
+#[cfg(test)]
+mod haptic_completion_tests {
+    use super::make_haptic_completion;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn completion_marks_dispatch_deadline_misses() {
+        let queued_at = Instant::now();
+        let deadline = queued_at + Duration::from_millis(500);
+        let completed_at = deadline + Duration::from_millis(1);
+        let completion = make_haptic_completion(7, queued_at, deadline, completed_at, Ok(()), None, 0.0);
+        assert!(completion.delivered);
+        assert!(completion.deadline_missed);
+        assert!(completion.dispatch_latency_ms >= 501.0);
+        assert_eq!(completion.error, None);
+    }
+
+    #[test]
+    fn failed_hid_write_is_never_reported_as_delivered() {
+        let queued_at = Instant::now();
+        let deadline = queued_at + Duration::from_millis(500);
+        let completion = make_haptic_completion(
+            8, queued_at, deadline, queued_at + Duration::from_millis(4),
+            Err("simulated HID write failure".into()),
+            None,
+            0.0,
+        );
+        assert!(!completion.delivered);
+        assert!(!completion.deadline_missed);
+        assert_eq!(completion.error.as_deref(), Some("simulated HID write failure"));
+    }
+ 
+    #[test]
+    fn completion_preserves_exact_request_and_learning_context() {
+        use crate::haptics::HapticLearningContext;
+        let queued_at = Instant::now();
+        let deadline = queued_at + Duration::from_millis(500);
+        let context = HapticLearningContext {
+            event_type: "player.damage".into(),
+            effective_confidence: 0.91,
+        };
+        let completion = make_haptic_completion(
+            42,
+            queued_at,
+            deadline,
+            queued_at + Duration::from_millis(3),
+            Ok(()),
+            Some(context.clone()),
+            0.73,
+        );
+        assert_eq!(completion.request_id, 42);
+        assert_eq!(completion.learning_context, Some(context));
+        assert!((completion.applied_intensity - 0.73).abs() < f32::EPSILON);
+        assert!(completion.delivered);
+    }
+
+    #[test]
+    fn completion_channel_full_or_disconnected_drops_without_waiting() {
+        use super::{send_haptic_completion, HapticOutputCompletion, HapticWorkerCommand};
+        use std::sync::mpsc;
+
+        let (sender, receiver) = mpsc::sync_channel(1);
+        assert!(sender.try_send(HapticWorkerCommand::Shutdown).is_ok());
+        let completion = HapticOutputCompletion {
+            request_id: 9,
+            delivered: true,
+            deadline_missed: false,
+            dispatch_latency_ms: 2.0,
+            error: None,
+            learning_context: None,
+            applied_intensity: 0.0,
+        };
+        assert!(!send_haptic_completion(&sender, completion));
+        drop(receiver);
+        let disconnected = HapticOutputCompletion {
+            request_id: 10,
+            delivered: false,
+            deadline_missed: false,
+            dispatch_latency_ms: 3.0,
+            error: Some("disconnected".into()),
+            learning_context: None,
+            applied_intensity: 0.0,
+        };
+        assert!(!send_haptic_completion(&sender, disconnected));
     }
 }

@@ -3,6 +3,8 @@
 mod controller;
 mod diagnostics;
 mod games;
+mod learning_engine;
+mod learning_host;
 mod haptics;
 mod fivem_bridge;
 
@@ -14,12 +16,81 @@ use tauri::Emitter;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+struct LearningHostStatus {
+    state: &'static str,
+    error: Option<String>,
+}
+
+#[tauri::command]
+async fn set_learning_enabled(
+    app: tauri::AppHandle,
+    host: State<'_, learning_host::LearningHost>,
+    service: State<'_, controller::ControllerService>,
+    enabled: bool,
+) -> Result<(), String> {
+    let host = host.inner().clone();
+    let service = service.inner().clone();
+    let store_path = app.path().app_config_dir()
+        .map_err(|error| error.to_string())?
+        .join("learning_engine_v2.json");
+    tauri::async_runtime::spawn_blocking(move || {
+        if enabled {
+            host.set_enabled(true, store_path.clone())?;
+            let Some(ingress) = host.ingress() else {
+                let _ = host.set_enabled(false, store_path);
+                return Err("Learning host started without an ingress handle".to_string());
+            };
+            if let Err(error) = service.set_learning_ingress(Some(ingress)) {
+                let _ = host.set_enabled(false, store_path);
+                return Err(error);
+            }
+            Ok(())
+        } else {
+            // Detach the producer before stopping the worker so no new
+            // completion can race with the host's shutdown.
+            service.set_learning_ingress(None)?;
+            host.set_enabled(false, store_path)
+        }
+    })
+    .await
+    .map_err(|error| format!("Learning lifecycle task failed: {error}"))?
+}
+
+#[tauri::command]
+fn get_learning_status(
+    host: State<'_, learning_host::LearningHost>,
+) -> LearningHostStatus {
+    LearningHostStatus {
+        state: host.state_label(),
+        error: host.last_error(),
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct RuntimeStatus {
     app_version: &'static str,
     platform: &'static str,
     controller_backend: String,
     controller_connected: bool,
     implementation_stage: &'static str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HapticLearningDiagnostics {
+    dropped_haptic_completions: u64,
+    dropped_learning_observations: u64,
+}
+
+#[tauri::command]
+fn get_haptic_learning_diagnostics(
+    service: State<'_, controller::ControllerService>,
+) -> HapticLearningDiagnostics {
+    HapticLearningDiagnostics {
+        dropped_haptic_completions: service.dropped_haptic_completions(),
+        dropped_learning_observations: service.dropped_learning_observations(),
+    }
 }
 
 #[tauri::command]
@@ -278,6 +349,13 @@ async fn start_fivem_telemetry(
         .await.map_err(|e| e.to_string())??
         .ok_or("FiveM-GTA-Prozess wurde nicht gefunden.")?;
     let runtime = runtime.inner().clone();
+    // The FiveM audio path is governed by the same explicit per-profile
+    // consent as the generic session coordinator. No audio capture is started
+    // when the GTA/FiveM profile has no affirmative opt-in.
+    let profiles = get_game_profiles(app.clone()).await?;
+    let audio_capture_allowed = profiles.iter()
+        .find(|profile| profile.id == "gta-v")
+        .is_some_and(|profile| profile.audio_capture_enabled);
     // Load the edition-separated GTA references and persisted role stores away
     // from the UI thread, then start the shared capture session.
     let _reference_reports = load_gta_vehicle_reference(app.clone()).await?;
@@ -291,7 +369,7 @@ async fn start_fivem_telemetry(
         Ok(Some(parsed))
     }).await.map_err(|e| e.to_string())??;
     if let Some(store) = store { runtime.set_learning_store(store)?; }
-    runtime.start(pid)?;
+    runtime.start(pid, audio_capture_allowed)?;
     runtime.snapshot()
 }
 
@@ -393,6 +471,53 @@ async fn get_game_profiles(
     .map_err(|error| format!("Spielprofile konnten nicht geladen werden: {error}"))?
 }
 
+
+#[tauri::command]
+async fn set_game_audio_capture_consent(
+    app: tauri::AppHandle,
+    sessions: State<'_, games::session_coordinator::GameSessionCoordinator>,
+    telemetry: State<'_, games::telemetry_runtime::FiveMTelemetryRuntime>,
+    profile_id: String,
+    enabled: bool,
+) -> Result<(), String> {
+    if profile_id.trim().is_empty() {
+        return Err("Spielprofil-ID darf nicht leer sein.".into());
+    }
+    let telemetry = telemetry.inner().clone();
+    let telemetry_profile_id = profile_id.clone();
+    let dir = app.path().app_config_dir().map_err(|error| error.to_string())?;
+    let profiles = tauri::async_runtime::spawn_blocking(move || -> Result<Vec<games::profile::GameProfile>, String> {
+        std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+        let file = dir.join("profiles.json");
+        let mut profiles = if file.exists() {
+            let raw = std::fs::read_to_string(&file).map_err(|error| error.to_string())?;
+            serde_json::from_str::<Vec<games::profile::GameProfile>>(&raw)
+                .map_err(|error| format!("Gespeicherte Spielprofile sind beschädigt: {error}"))?
+        } else {
+            games::profile::default_profiles()
+        };
+        let profile = profiles.iter_mut().find(|profile| profile.id == profile_id)
+            .ok_or_else(|| format!("Spielprofil '{profile_id}' wurde nicht gefunden."))?;
+        profile.audio_capture_enabled = enabled;
+        let raw = serde_json::to_string_pretty(&profiles).map_err(|error| error.to_string())?;
+        std::fs::write(file, raw).map_err(|error| error.to_string())?;
+        Ok(profiles)
+    }).await.map_err(|error| format!("Audio-Freigabe konnte nicht gespeichert werden: {error}"))??;
+
+    // Reconcile the generic session coordinator first. Its acknowledgement
+    // guarantees that profile consent has been applied to all tracked processes
+    // before the FiveM-specific owner is updated. In particular, revoking consent
+    // must not leave a window in which a queued process-start notification can
+    // start a fresh generic capture using stale profile state.
+    let coordinator_result = sessions.update_profiles(profiles);
+    let telemetry_result = if telemetry_profile_id == "gta-v" {
+        telemetry.set_audio_capture_consent(enabled)
+    } else {
+        Ok(())
+    };
+    coordinator_result.and(telemetry_result)
+}
+
 #[tauri::command]
 async fn get_fivem_process_id() -> Result<Option<u32>, String> {
     tauri::async_runtime::spawn_blocking(games::detection::find_fivem_process_id)
@@ -425,7 +550,7 @@ async fn save_game_profile(
     profile.validate().map_err(str::to_string)?;
     let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
 
-    tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+    let profiles = tauri::async_runtime::spawn_blocking(move || -> Result<Vec<games::profile::GameProfile>, String> {
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let file = dir.join("profiles.json");
         let mut profiles = if file.exists() {
@@ -439,15 +564,38 @@ async fn save_game_profile(
             games::profile::default_profiles()
         };
         if let Some(existing) = profiles.iter_mut().find(|item| item.id == profile.id) {
+            // Audio consent is managed by its dedicated explicit opt-in command.
+            // Saving unrelated profile settings must not silently revoke it.
+            let audio_capture_enabled = existing.audio_capture_enabled;
             *existing = profile;
+            existing.audio_capture_enabled = audio_capture_enabled;
         } else {
+            let mut profile = profile;
+            // New profiles never inherit audio consent from caller-supplied data.
+            profile.audio_capture_enabled = false;
             profiles.push(profile);
         }
         let raw = serde_json::to_string_pretty(&profiles).map_err(|e| e.to_string())?;
-        std::fs::write(file, raw).map_err(|e| e.to_string())
+        std::fs::write(file, raw).map_err(|e| e.to_string())?;
+        Ok(profiles)
     })
     .await
-    .map_err(|error| format!("Spielprofil konnte nicht gespeichert werden: {error}"))?
+    .map_err(|error| format!("Spielprofil konnte nicht gespeichert werden: {error}"))??;
+
+    // Apply the new profile policy before changing process discovery filters.
+    // The coordinator acknowledgement closes the window in which a newly
+    // discovered process could otherwise be evaluated against stale consent.
+    if let Some(coordinator) = app.try_state::<games::session_coordinator::GameSessionCoordinator>() {
+        coordinator.update_profiles(profiles.clone())?;
+    }
+    #[cfg(target_os = "windows")]
+    if let Some(monitor) = app.try_state::<games::process_lifecycle_adapter::ProcessLifecycleMonitor>() {
+        monitor.update_executable_names(
+            profiles.iter().flat_map(|profile| profile.executable_names.iter().cloned()),
+        );
+    }
+
+    Ok(())
 }
 
 
@@ -500,6 +648,20 @@ pub fn run() {
     diagnostics::record("native", "run_entered");
     let controller_service = controller::ControllerService::new()
         .expect("HID-Controller-Dienst konnte nicht initialisiert werden");
+    let game_event_runtime = std::sync::Arc::new(
+        controller::game_event_runtime::GameEventRuntime::new(controller_service.clone()),
+    );
+    let (process_adapter, process_mapper) =
+        games::process_lifecycle_adapter::adapter_registration();
+    game_event_runtime
+        .register_adapter(
+            process_adapter,
+            games::event_core::SourceTrust::LocalProcess,
+            process_mapper,
+        )
+        .expect("process lifecycle adapter registration failed");
+    games::process_audio_adapter::register_with_runtime(&game_event_runtime)
+        .expect("process audio adapter registration failed");
 
     // Shared local telemetry runtime: bridge events and UI snapshots must use
     // the same session state. Both handles share the same bounded mutex state.
@@ -511,9 +673,74 @@ pub fn run() {
     diagnostics::record("native", "controller_service_created");
     let builder = tauri::Builder::default()
         .manage(controller_service)
+        .manage(game_event_runtime)
         .manage(telemetry_runtime.clone())
+        .manage(learning_host::LearningHost::default())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init());
+
+    let builder = builder.setup(|app| {
+        #[cfg(windows)]
+        {
+            let (profiles, executable_names) = match app.path().app_config_dir() {
+                Ok(config_dir) => {
+                    let profiles_path = config_dir.join("profiles.json");
+                    let profiles = std::fs::read_to_string(&profiles_path)
+                        .ok()
+                        .and_then(|raw| serde_json::from_str::<Vec<games::profile::GameProfile>>(&raw).ok())
+                        .unwrap_or_else(games::profile::default_profiles);
+                    let executable_names = profiles.iter()
+                        .flat_map(|profile| profile.executable_names.iter().cloned())
+                        .collect::<Vec<_>>();
+                    (profiles, executable_names)
+                }
+                Err(error) => {
+                    // Process tracking is optional; a config-path failure must
+                    // not prevent the controller app itself from starting.
+                    diagnostics::record(
+                        "process_lifecycle",
+                        &format!("config_dir_unavailable:{error}"),
+                    );
+                    (games::profile::default_profiles(), Vec::new())
+                }
+            };
+            let runtime = app.state::<std::sync::Arc<controller::game_event_runtime::GameEventRuntime>>()
+                .inner().clone();
+
+            match games::session_coordinator::GameSessionCoordinator::new(
+                runtime.clone(),
+                profiles,
+            ) {
+                Ok(coordinator) => {
+                    let observer = coordinator.observer();
+                    app.manage(coordinator);
+                    match games::process_lifecycle_adapter::ProcessLifecycleMonitor::start_with_observer(
+                        runtime.clone(),
+                        executable_names.clone(),
+                        observer,
+                    ) {
+                        Ok(monitor) => { app.manage(monitor); }
+                        Err(error) => {
+                            diagnostics::record("process_lifecycle", &format!("monitor_start_failed:{error}"));
+                        }
+                    }
+                }
+                Err(error) => {
+                    diagnostics::record("game_sessions", &format!("coordinator_start_failed:{error}"));
+                    match games::process_lifecycle_adapter::ProcessLifecycleMonitor::start(
+                        runtime,
+                        executable_names,
+                    ) {
+                        Ok(monitor) => { app.manage(monitor); }
+                        Err(error) => {
+                            diagnostics::record("process_lifecycle", &format!("monitor_start_failed:{error}"));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    });
 
     #[cfg(feature = "fivem-xinput")]
     let builder = builder
@@ -545,6 +772,9 @@ pub fn run() {
     #[cfg(feature = "fivem-xinput")]
     let builder = builder.invoke_handler(tauri::generate_handler![
         write_startup_diagnostic,
+        set_learning_enabled,
+        get_learning_status,
+        get_haptic_learning_diagnostics,
         get_haptic_settings,
         save_haptic_settings,
         get_runtime_status,
@@ -562,6 +792,7 @@ pub fn run() {
         remove_fivem_driver,
         get_fivem_xinput_status,
         get_game_profiles,
+        set_game_audio_capture_consent,
         get_running_game_profile,
         is_fivem_running,
         get_fivem_process_id,
@@ -577,6 +808,9 @@ pub fn run() {
     #[cfg(not(feature = "fivem-xinput"))]
     let builder = builder.invoke_handler(tauri::generate_handler![
         write_startup_diagnostic,
+        set_learning_enabled,
+        get_learning_status,
+        get_haptic_learning_diagnostics,
         get_haptic_settings,
         save_haptic_settings,
         get_runtime_status,
@@ -589,6 +823,7 @@ pub fn run() {
         apply_trigger_preset,
         test_controller_rumble,
         get_game_profiles,
+        set_game_audio_capture_consent,
         get_running_game_profile,
         get_fivem_process_id,
         start_fivem_telemetry,

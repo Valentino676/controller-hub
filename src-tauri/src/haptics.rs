@@ -73,17 +73,38 @@ pub enum EnqueueResult {
     Duplicate,
     Disabled,
     InvalidIntensity,
+    InvalidContext,
     Expired,
 }
 
-#[derive(Debug, Clone, Copy)]
+/// Minimal universal provenance retained from an accepted Event Core event.
+/// Raw payloads and adapter-specific identifiers deliberately stay outside the
+/// haptics and learning paths.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HapticLearningContext {
+    pub event_type: String,
+    pub effective_confidence: f32,
+}
+
+/// One selected event and its exact output decision. The context travels with
+/// the decision instead of being reconstructed from timestamps or queue order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HapticDecision {
+    pub output: HapticOutput,
+    pub learning_context: Option<HapticLearningContext>,
+    pub applied_intensity: f32,
+}
+
+#[derive(Debug, Clone)]
 struct QueuedEvent {
     event: HapticEvent,
     queued_at_ms: u64,
+    learning_context: Option<HapticLearningContext>,
 }
 
-/// Bounded, allocation-free-after-construction event buffer and deterministic
-/// rule evaluator. It does not spawn threads or perform I/O.
+/// Bounded deterministic rule evaluator. The legacy event path remains
+/// allocation-free after construction; correlated Event Core metadata is a
+/// bounded, owned sidecar. This module never spawns threads or performs I/O.
 pub struct HapticEngine {
     profile: HapticProfile,
     pending: VecDeque<QueuedEvent>,
@@ -126,6 +147,26 @@ impl HapticEngine {
     /// Enqueues one event. The caller supplies a monotonic millisecond clock;
     /// wall-clock timestamps must not be used.
     pub fn push(&mut self, event: HapticEvent, now_ms: u64) -> EnqueueResult {
+        self.push_correlated(event, None, now_ms)
+    }
+
+    /// Enqueue an event with provenance from the universal Event Core.
+    /// Validation and bounded-queue behavior are identical to the legacy API.
+    pub fn push_correlated(
+        &mut self,
+        event: HapticEvent,
+        learning_context: Option<HapticLearningContext>,
+        now_ms: u64,
+    ) -> EnqueueResult {
+        if learning_context.as_ref().is_some_and(|context| {
+            context.event_type.is_empty()
+                || context.event_type.len() > 96
+                || !context.event_type.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-')
+                || !context.effective_confidence.is_finite()
+                || !(0.0..=1.0).contains(&context.effective_confidence)
+        }) {
+            return EnqueueResult::InvalidContext;
+        }
         if !self.profile.enabled {
             return EnqueueResult::Disabled;
         }
@@ -150,7 +191,7 @@ impl HapticEngine {
             return EnqueueResult::Duplicate;
         }
 
-        let queued = QueuedEvent { event, queued_at_ms: event_at_ms };
+        let queued = QueuedEvent { event, queued_at_ms: event_at_ms, learning_context };
         let result = if self.pending.len() == MAX_PENDING_EVENTS {
             // Preserve high-value events under bursts: replace the oldest event
             // among the lowest priority, but never evict a higher-priority event.
@@ -180,6 +221,12 @@ impl HapticEngine {
     /// Evaluates the highest-priority non-expired event and returns one compact
     /// motor command. At most one event is consumed per call.
     pub fn next_output(&mut self, now_ms: u64) -> Option<HapticOutput> {
+        self.next_decision(now_ms).map(|decision| decision.output)
+    }
+
+    /// Select the highest-priority event while preserving its exact provenance.
+    /// Existing callers can continue using next_output without an API break.
+    pub fn next_decision(&mut self, now_ms: u64) -> Option<HapticDecision> {
         if !self.profile.enabled {
             self.pending.clear();
             return None;
@@ -195,9 +242,14 @@ impl HapticEngine {
         // until an unrelated future event wakes the evaluator.
         self.pending.clear();
         let event = queued.event;
+        let learning_context = queued.learning_context;
         let scaled = (event.intensity * self.profile.intensity).clamp(0.0, 1.0);
         if scaled < self.profile.minimum_intensity {
-            return Some(HapticOutput::SILENT);
+            return Some(HapticDecision {
+                output: HapticOutput::SILENT,
+                learning_context: None,
+                applied_intensity: scaled,
+            });
         }
 
         let (left, right, duration) = match event.kind {
@@ -208,11 +260,15 @@ impl HapticEngine {
             HapticEventKind::MenuNavigation => (0.18, 0.18, 18),
         };
 
-        Some(HapticOutput {
-            left_motor: (left * scaled * 255.0).round() as u8,
-            right_motor: (right * scaled * 255.0).round() as u8,
-            duration_ms: duration,
-            priority: event_priority(event.kind),
+        Some(HapticDecision {
+            output: HapticOutput {
+                left_motor: (left * scaled * 255.0).round() as u8,
+                right_motor: (right * scaled * 255.0).round() as u8,
+                duration_ms: duration,
+                priority: event_priority(event.kind),
+            },
+            learning_context,
+            applied_intensity: scaled,
         })
     }
 
@@ -256,6 +312,98 @@ mod tests {
 
     fn event(kind: HapticEventKind, intensity: f32, at: u64) -> HapticEvent {
         HapticEvent { kind, intensity, occurred_at_ms: at }
+    }
+
+    #[test]
+    fn correlated_decision_preserves_the_selected_event_context() {
+        let mut engine = enabled_engine();
+        let context = HapticLearningContext {
+            event_type: "combat.impact".into(),
+            effective_confidence: 0.9,
+        };
+        assert_eq!(
+            engine.push_correlated(
+                event(HapticEventKind::Impact, 0.8, 10),
+                Some(context.clone()),
+                10,
+            ),
+            EnqueueResult::Accepted,
+        );
+        let decision = engine.next_decision(10).unwrap();
+        assert_eq!(decision.learning_context, Some(context));
+        assert_eq!(decision.output, engine_output_for(HapticEventKind::Impact, 0.8));
+        assert!((decision.applied_intensity - 0.8).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn prioritized_burst_keeps_context_of_the_selected_event_only() {
+        let mut engine = enabled_engine();
+        let low_context = HapticLearningContext {
+            event_type: "world.impact".into(),
+            effective_confidence: 0.8,
+        };
+        let high_context = HapticLearningContext {
+            event_type: "player.damage".into(),
+            effective_confidence: 0.95,
+        };
+        assert_eq!(
+            engine.push_correlated(event(HapticEventKind::Impact, 0.7, 10), Some(low_context), 10),
+            EnqueueResult::Accepted,
+        );
+        assert_eq!(
+            engine.push_correlated(event(HapticEventKind::Damage, 0.9, 11), Some(high_context.clone()), 11),
+            EnqueueResult::Accepted,
+        );
+        let decision = engine.next_decision(11).unwrap();
+        assert_eq!(decision.learning_context, Some(high_context));
+        assert_eq!(decision.output.priority, event_priority(HapticEventKind::Damage));
+        assert_eq!(engine.pending_len(), 0);
+    }
+
+    #[test]
+    fn legacy_push_and_next_output_remain_compatible() {
+        let mut engine = enabled_engine();
+        assert_eq!(engine.push(event(HapticEventKind::Impact, 0.8, 10), 10), EnqueueResult::Accepted);
+        assert!(engine.next_output(10).is_some());
+    }
+
+    fn engine_output_for(kind: HapticEventKind, intensity: f32) -> HapticOutput {
+        let mut engine = enabled_engine();
+        engine.push(event(kind, intensity, 10), 10);
+        engine.next_output(10).unwrap()
+    }
+
+    #[test]
+    fn correlated_context_rejects_invalid_confidence_and_event_types() {
+        let mut engine = enabled_engine();
+        let invalid = HapticLearningContext {
+            event_type: "bad event".into(),
+            effective_confidence: 0.9,
+        };
+        assert_eq!(
+            engine.push_correlated(event(HapticEventKind::Impact, 0.8, 10), Some(invalid), 10),
+            EnqueueResult::InvalidContext,
+        );
+    }
+
+    #[test]
+    fn learning_provenance_does_not_change_the_haptic_output() {
+        let mut plain = enabled_engine();
+        let mut correlated = enabled_engine();
+        let input = event(HapticEventKind::Landing, 0.64, 15);
+        assert_eq!(plain.push(input, 15), EnqueueResult::Accepted);
+        assert_eq!(
+            correlated.push_correlated(
+                input,
+                Some(HapticLearningContext {
+                    event_type: "movement.landing".into(),
+                    effective_confidence: 0.88,
+                }),
+                15,
+            ),
+            EnqueueResult::Accepted,
+        );
+        assert_eq!(plain.next_output(15), correlated.next_decision(15).map(|d| d.output));
     }
 
     #[test]

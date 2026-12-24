@@ -1,0 +1,449 @@
+//! Game-independent process lifecycle normalization.
+//!
+//! This source reports only that a configured process appeared or disappeared.
+//! It does not claim that a process is producing gameplay telemetry and never
+//! maps lifecycle events to haptics.
+use crate::games::event_core::{
+    AcceptedGameEvent, AdapterDescriptor, AdapterInput, EventContext, GameAdapter,
+    EVENT_SCHEMA_VERSION,
+};
+use crate::controller::game_event_runtime::GameEventHapticMapper;
+use serde_json::json;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+pub const PROCESS_LIFECYCLE_ADAPTER_ID: &str = "windows.process.lifecycle";
+pub const PROCESS_LIFECYCLE_GAME_ID: &str = "local.processes";
+const PROCESS_SOURCE_ID: &str = "windows.process.snapshot";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProcessIdentity {
+    pub pid: u32,
+    pub executable: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProcessLifecycleChange {
+    Started(ProcessIdentity),
+    Exited(ProcessIdentity),
+}
+
+/// Bounded diff state. A PID whose executable changes is treated as an exit
+/// followed by a start, protecting against PID reuse.
+#[derive(Default)]
+pub struct ProcessLifecycleTracker {
+    active: BTreeMap<u32, String>,
+    sequence: u64,
+}
+
+impl ProcessLifecycleTracker {
+    pub fn update(
+        &mut self,
+        snapshot: impl IntoIterator<Item = ProcessIdentity>,
+    ) -> Vec<ProcessLifecycleChange> {
+        let mut next = BTreeMap::new();
+        for process in snapshot {
+            if process.pid != 0 && !process.executable.is_empty() {
+                next.entry(process.pid).or_insert(process.executable);
+            }
+        }
+
+        let mut changes = Vec::new();
+        for (pid, executable) in &self.active {
+            if next.get(pid) != Some(executable) {
+                changes.push(ProcessLifecycleChange::Exited(ProcessIdentity {
+                    pid: *pid,
+                    executable: executable.clone(),
+                }));
+            }
+        }
+        for (pid, executable) in &next {
+            if self.active.get(pid) != Some(executable) {
+                changes.push(ProcessLifecycleChange::Started(ProcessIdentity {
+                    pid: *pid,
+                    executable: executable.clone(),
+                }));
+            }
+        }
+        self.active = next;
+        changes
+    }
+
+    pub fn into_adapter_inputs(
+        &mut self,
+        changes: impl IntoIterator<Item = ProcessLifecycleChange>,
+        occurred_at_unix_ms: u64,
+    ) -> Vec<AdapterInput> {
+        changes.into_iter().map(|change| {
+            self.sequence = self.sequence.saturating_add(1);
+            let (event_type, process) = match change {
+                ProcessLifecycleChange::Started(process) => ("process.started", process),
+                ProcessLifecycleChange::Exited(process) => ("process.exited", process),
+            };
+            AdapterInput {
+                event_id: Some(format!("process-{}-{}-{}", process.pid, self.sequence, occurred_at_unix_ms)),
+                source_id: PROCESS_SOURCE_ID.into(),
+                sequence: Some(self.sequence),
+                occurred_at_unix_ms: Some(occurred_at_unix_ms),
+                event_type: event_type.into(),
+                confidence: 1.0,
+                context: EventContext::default(),
+                payload: json!({
+                    "pid": process.pid,
+                    "executable": process.executable,
+                }),
+            }
+        }).collect()
+    }
+}
+
+pub struct ProcessLifecycleAdapter;
+
+impl GameAdapter for ProcessLifecycleAdapter {
+    fn descriptor(&self) -> AdapterDescriptor {
+        AdapterDescriptor {
+            adapter_id: PROCESS_LIFECYCLE_ADAPTER_ID.into(),
+            game_id: PROCESS_LIFECYCLE_GAME_ID.into(),
+            protocol_versions: vec![EVENT_SCHEMA_VERSION],
+        }
+    }
+}
+
+/// Process lifecycle is context only; it must never trigger controller output.
+pub struct ProcessLifecycleNoHaptics;
+
+impl GameEventHapticMapper for ProcessLifecycleNoHaptics {
+    fn map_haptic(&self, _accepted: &AcceptedGameEvent) -> Option<crate::controller::game_event_runtime::HapticEventMapping> {
+        None
+    }
+}
+
+pub fn adapter_registration() -> (Arc<dyn GameAdapter>, Arc<dyn GameEventHapticMapper>) {
+    (Arc::new(ProcessLifecycleAdapter), Arc::new(ProcessLifecycleNoHaptics))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn process(pid: u32, executable: &str) -> ProcessIdentity {
+        ProcessIdentity { pid, executable: executable.into() }
+    }
+
+    #[test]
+    fn emits_only_new_processes_and_exits() {
+        let mut tracker = ProcessLifecycleTracker::default();
+        assert_eq!(
+            tracker.update([process(10, "game.exe")]),
+            vec![ProcessLifecycleChange::Started(process(10, "game.exe"))],
+        );
+        assert!(tracker.update([process(10, "game.exe")]).is_empty());
+        assert_eq!(
+            tracker.update([]),
+            vec![ProcessLifecycleChange::Exited(process(10, "game.exe"))],
+        );
+    }
+
+    #[test]
+    fn treats_pid_reuse_as_exit_then_start() {
+        let mut tracker = ProcessLifecycleTracker::default();
+        tracker.update([process(10, "old.exe")]);
+        assert_eq!(
+            tracker.update([process(10, "new.exe")]),
+            vec![
+                ProcessLifecycleChange::Exited(process(10, "old.exe")),
+                ProcessLifecycleChange::Started(process(10, "new.exe")),
+            ],
+        );
+    }
+
+    #[test]
+    fn ignores_zero_pid_and_empty_executable() {
+        let mut tracker = ProcessLifecycleTracker::default();
+        assert!(tracker.update([process(0, "system.exe"), process(11, "")]).is_empty());
+    }
+
+    #[test]
+    fn emits_monotonic_ordered_adapter_inputs() {
+        let mut tracker = ProcessLifecycleTracker::default();
+        let changes = tracker.update([process(42, "game.exe")]);
+        let inputs = tracker.into_adapter_inputs(changes, 50_000);
+        assert_eq!(inputs.len(), 1);
+        assert_eq!(inputs[0].event_type, "process.started");
+        assert_eq!(inputs[0].sequence, Some(1));
+        assert_eq!(inputs[0].occurred_at_unix_ms, Some(50_000));
+        assert_eq!(inputs[0].payload["pid"], 42);
+    }
+
+    #[test]
+    fn process_lifecycle_event_reaches_shared_event_core_without_haptics() {
+        let service = crate::controller::ControllerService::new()
+            .expect("controller service should initialize");
+        let runtime = crate::controller::game_event_runtime::GameEventRuntime::new(service);
+        let (adapter, mapper) = adapter_registration();
+        runtime.register_adapter(
+            adapter,
+            crate::games::event_core::SourceTrust::LocalProcess,
+            mapper,
+        ).expect("process adapter should register");
+
+        let mut tracker = ProcessLifecycleTracker::default();
+        let changes = tracker.update([process(77, "sample-game.exe")]);
+        let mut inputs = tracker.into_adapter_inputs(changes, 60_000);
+        let result = runtime.ingest(
+            PROCESS_LIFECYCLE_ADAPTER_ID,
+            inputs.remove(0),
+            60_000,
+        ).expect("process event should pass Event Core validation");
+
+        assert_eq!(result.accepted.event.event_type, "process.started");
+        assert_eq!(result.accepted.event.quality.trust, crate::games::event_core::SourceTrust::LocalProcess);
+        assert!(!result.haptic_submitted);
+        assert!(result.haptic_error.is_none());
+    }
+
+    #[test]
+    fn lifecycle_mapper_never_requests_haptics() {
+        let mapper = ProcessLifecycleNoHaptics;
+        let event = AcceptedGameEvent {
+            event: crate::games::event_core::NormalizedGameEvent {
+                schema_version: EVENT_SCHEMA_VERSION,
+                event_id: None,
+                game_id: PROCESS_LIFECYCLE_GAME_ID.into(),
+                adapter_id: PROCESS_LIFECYCLE_ADAPTER_ID.into(),
+                source_id: PROCESS_SOURCE_ID.into(),
+                sequence: None,
+                occurred_at_unix_ms: None,
+                event_type: "process.started".into(),
+                quality: crate::games::event_core::EventQuality::default(),
+                context: EventContext::default(),
+                payload: json!({}),
+            },
+            received_at_unix_ms: 50_000,
+            effective_confidence: 0.55,
+        };
+        assert!(mapper.map_haptic(&event).is_none());
+    }
+}
+
+
+#[cfg(windows)]
+mod windows_source {
+    use super::*;
+    use crate::controller::game_event_runtime::GameEventRuntime;
+    use crate::games::event_core::SourceTrust;
+    use std::collections::HashSet;
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::thread::{self, JoinHandle};
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
+    const MAX_PATH: usize = 260;
+    const POLL_INTERVAL: Duration = Duration::from_secs(2);
+
+    #[repr(C)]
+    struct ProcessEntry32W {
+        size: u32,
+        usage: u32,
+        process_id: u32,
+        default_heap_id: usize,
+        module_id: u32,
+        threads: u32,
+        parent_process_id: u32,
+        base_priority: i32,
+        flags: u32,
+        executable: [u16; MAX_PATH],
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateToolhelp32Snapshot(flags: u32, process_id: u32) -> *mut c_void;
+        fn Process32FirstW(snapshot: *mut c_void, entry: *mut ProcessEntry32W) -> i32;
+        fn Process32NextW(snapshot: *mut c_void, entry: *mut ProcessEntry32W) -> i32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+    }
+
+    fn enumerate_processes() -> Result<Vec<ProcessIdentity>, String> {
+        let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+        if snapshot as isize == -1 {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+
+        let mut entry = ProcessEntry32W {
+            size: std::mem::size_of::<ProcessEntry32W>() as u32,
+            usage: 0,
+            process_id: 0,
+            default_heap_id: 0,
+            module_id: 0,
+            threads: 0,
+            parent_process_id: 0,
+            base_priority: 0,
+            flags: 0,
+            executable: [0; MAX_PATH],
+        };
+
+        let mut processes = Vec::new();
+        let mut ok = unsafe { Process32FirstW(snapshot, &mut entry) } != 0;
+        while ok {
+            let end = entry.executable.iter().position(|unit| *unit == 0).unwrap_or(MAX_PATH);
+            let executable = String::from_utf16_lossy(&entry.executable[..end]);
+            if !executable.is_empty() {
+                processes.push(ProcessIdentity { pid: entry.process_id, executable });
+            }
+            ok = unsafe { Process32NextW(snapshot, &mut entry) } != 0;
+        }
+        let last_error = std::io::Error::last_os_error();
+        unsafe { CloseHandle(snapshot); }
+        // ERROR_NO_MORE_FILES is the only normal end condition. Returning a
+        // partial snapshot would falsely report every omitted process as exited.
+        if last_error.raw_os_error().unwrap_or(0) != 18 {
+            return Err(last_error.to_string());
+        }
+        Ok(processes)
+    }
+
+    fn unix_time_ms() -> u64 {
+        SystemTime::now().duration_since(UNIX_EPOCH)
+            .unwrap_or_default().as_millis().min(u64::MAX as u128) as u64
+    }
+
+    pub struct ProcessLifecycleMonitor {
+        stop: Arc<AtomicBool>,
+        worker: Option<JoinHandle<()>>,
+        tracked: Arc<std::sync::RwLock<HashSet<String>>>,
+    }
+
+    impl ProcessLifecycleMonitor {
+        /// Replace the executable allowlist without restarting the polling worker.
+        /// The next complete snapshot reconciles newly added and removed names.
+        pub fn update_executable_names(&self, executable_names: impl IntoIterator<Item = String>) {
+            let tracked = executable_names.into_iter()
+                .map(|name| name.to_ascii_lowercase())
+                .filter(|name| !name.is_empty())
+                .collect::<HashSet<_>>();
+            *self.tracked.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = tracked;
+        }
+    }
+
+    impl ProcessLifecycleMonitor {
+        pub fn start(
+            runtime: Arc<GameEventRuntime>,
+            executable_names: impl IntoIterator<Item = String>,
+        ) -> Result<Self, String> {
+            Self::start_with_observer(runtime, executable_names, Arc::new(|_| {}))
+        }
+
+        /// Starts process tracking and forwards lifecycle changes to a session
+        /// owner. The observer runs on this background worker, never on HID.
+        pub fn start_with_observer(
+            runtime: Arc<GameEventRuntime>,
+            executable_names: impl IntoIterator<Item = String>,
+            observer: Arc<dyn Fn(ProcessLifecycleChange) + Send + Sync>,
+        ) -> Result<Self, String> {
+            let tracked = Arc::new(std::sync::RwLock::new(
+                executable_names.into_iter()
+                    .map(|name| name.to_ascii_lowercase())
+                    .filter(|name| !name.is_empty())
+                    .collect::<HashSet<_>>(),
+            ));
+            let stop = Arc::new(AtomicBool::new(false));
+            let worker_stop = stop.clone();
+            let worker_tracked = Arc::clone(&tracked);
+            let worker = thread::Builder::new()
+                .name("process-lifecycle".into())
+                .spawn(move || {
+                    let mut tracker = ProcessLifecycleTracker::default();
+                    // Do not emit "started" events until a complete baseline
+                    // snapshot has succeeded. A transient Toolhelp failure must
+                    // never turn all already-running games into false starts.
+                    let baseline = loop {
+                        if worker_stop.load(Ordering::Acquire) {
+                            return;
+                        }
+                        match enumerate_processes() {
+                            Ok(snapshot) => break snapshot,
+                            Err(_) => {
+                                for _ in 0..20 {
+                                    if worker_stop.load(Ordering::Acquire) {
+                                        return;
+                                    }
+                                    thread::sleep(Duration::from_millis(100));
+                                }
+                            }
+                        }
+                    };
+                    let baseline_allowlist = worker_tracked.read()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+                    let baseline = baseline.into_iter()
+                        .filter(|process| baseline_allowlist.contains(&process.executable.to_ascii_lowercase()))
+                        .collect::<Vec<_>>();
+                    // Existing processes establish the initial session state but
+                    // do not create synthetic process.started Event Core events.
+                    for process in &baseline {
+                        observer(ProcessLifecycleChange::Started(process.clone()));
+                    }
+                    let _ = tracker.update(baseline);
+                    let mut active_allowlist = baseline_allowlist;
+
+                    while !worker_stop.load(Ordering::Acquire) {
+                        let mut waited = Duration::ZERO;
+                        while waited < POLL_INTERVAL && !worker_stop.load(Ordering::Acquire) {
+                            let slice = Duration::from_millis(100);
+                            thread::sleep(slice);
+                            waited += slice;
+                        }
+                        if worker_stop.load(Ordering::Acquire) {
+                            break;
+                        }
+                        let Ok(snapshot) = enumerate_processes() else {
+                            continue;
+                        };
+                        let current_allowlist = worker_tracked.read()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+                        let current_processes = snapshot.into_iter()
+                            .filter(|process| current_allowlist.contains(&process.executable.to_ascii_lowercase()))
+                            .collect::<Vec<_>>();
+                        if current_allowlist != active_allowlist {
+                            // A profile edit changes what we track; it does not
+                            // mean the old processes actually exited. Rebaseline
+                            // silently for Event Core and refresh session context.
+                            active_allowlist = current_allowlist;
+                            // Keep the source sequence monotonic across profile
+                            // edits. Refresh session context for both additions
+                            // and removals, but do not publish synthetic process
+                            // lifecycle events to Event Core for a filter change.
+                            for change in tracker.update(current_processes) {
+                                observer(change);
+                            }
+                            continue;
+                        }
+                        let changes = tracker.update(current_processes);
+                        let now = unix_time_ms();
+                        for change in &changes {
+                            observer(change.clone());
+                        }
+                        for input in tracker.into_adapter_inputs(changes, now) {
+                            // This worker is independent of HID input/output. A
+                            // failed or stale event is dropped rather than retried.
+                            let _ = runtime.ingest(PROCESS_LIFECYCLE_ADAPTER_ID, input, now);
+                        }
+                    }
+                })
+                .map_err(|error| format!("process lifecycle worker could not start: {error}"))?;
+            Ok(Self { stop, worker: Some(worker), tracked })
+        }
+    }
+
+    impl Drop for ProcessLifecycleMonitor {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Release);
+            if let Some(worker) = self.worker.take() {
+                let _ = worker.join();
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+pub use windows_source::ProcessLifecycleMonitor;
