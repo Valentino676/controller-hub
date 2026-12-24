@@ -133,7 +133,11 @@ pub fn recover_hidhide_on_startup(app: &tauri::AppHandle) -> Result<Option<Strin
             format!("HidHide-Wiederherstellung fehlgeschlagen: {detail}")
         });
     }
-    Ok(Some("HidHide-Wiederherstellung abgeschlossen; physischer Controller ist wieder freigegeben.".into()))
+    let status_path = state_path.with_file_name("hidhide-recovery-status.txt");
+    let status = std::fs::read_to_string(&status_path)
+        .map(|message| message.trim().to_string())
+        .unwrap_or_else(|_| "HidHide-Wiederherstellung abgeschlossen. Der genaue Gerätestatus konnte nicht ausgelesen werden.".into());
+    Ok(Some(status))
 }
 
 #[cfg(target_os = "windows")]
