@@ -5,7 +5,7 @@ use crate::haptics::HapticEventKind;
 use crate::games::telemetry_runtime::FiveMTelemetryRuntime;
 use std::io::{BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::{Arc, Mutex};
+use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -94,14 +94,24 @@ impl BridgeState {
 }
 
 pub fn start(service: ControllerService, telemetry: Arc<FiveMTelemetryRuntime>) -> Result<(), String> {
+    // Bind before starting either background worker. If the port is occupied,
+    // startup fails cleanly without leaving a watchdog thread behind.
+    let listener = TcpListener::bind(ADDRESS)
+        .map_err(|error| format!("FiveM-Bridge konnte {ADDRESS} nicht binden: {error}"))?;
     let state = Arc::new(BridgeState::new());
+    let shutdown = Arc::new(AtomicBool::new(false));
+
     let watchdog_state = Arc::clone(&state);
     let watchdog_service = service.clone();
+    let watchdog_shutdown = Arc::clone(&shutdown);
     thread::Builder::new().name("controller-hub-game-event-watchdog".into()).spawn(move || {
         let mut reset_sent = true;
         let mut next_reset_retry = Instant::now();
-        loop {
+        while !watchdog_shutdown.load(Ordering::Acquire) {
             thread::sleep(WATCHDOG_TICK);
+            if watchdog_shutdown.load(Ordering::Acquire) {
+                break;
+            }
             // Serialize watchdog reset with heartbeat refresh. Without holding
             // this lock through queue submission, a fresh driving event could
             // arrive after the stale check and then be overwritten by this reset.
@@ -128,22 +138,23 @@ pub fn start(service: ControllerService, telemetry: Arc<FiveMTelemetryRuntime>) 
         }
     }).map_err(|error| format!("FiveM-Watchdog konnte nicht gestartet werden: {error}"))?;
 
-    thread::Builder::new().name("controller-hub-game-event-bridge".into()).spawn(move || {
-        let listener = match TcpListener::bind(ADDRESS) {
-            Ok(listener) => listener,
-            Err(error) => {
-                crate::diagnostics::record("game_bridge", &format!("listener_unavailable address={ADDRESS} error={error}"));
-                return;
-            }
-        };
+    let bridge_shutdown = Arc::clone(&shutdown);
+    let bridge_state = Arc::clone(&state);
+    if let Err(error) = thread::Builder::new().name("controller-hub-game-event-bridge".into()).spawn(move || {
         crate::diagnostics::record("game_bridge", &format!("listening address={ADDRESS}"));
         for incoming in listener.incoming() {
+            if bridge_shutdown.load(Ordering::Acquire) {
+                break;
+            }
             match incoming {
-                Ok(stream) => handle_connection(stream, &service, &state, &telemetry),
+                Ok(stream) => handle_connection(stream, &service, &bridge_state, &telemetry),
                 Err(error) => crate::diagnostics::record("game_bridge", &format!("accept_failed error={error}")),
             }
         }
-    }).map_err(|error| format!("FiveM-Bridge konnte nicht gestartet werden: {error}"))?;
+    }) {
+        shutdown.store(true, Ordering::Release);
+        return Err(format!("FiveM-Bridge konnte nicht gestartet werden: {error}"));
+    }
     Ok(())
 }
 
