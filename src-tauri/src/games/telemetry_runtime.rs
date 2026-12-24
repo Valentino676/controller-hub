@@ -56,7 +56,7 @@ pub struct FiveMTelemetrySnapshot {
 pub struct FiveMTelemetryRuntime {
     session: Arc<Mutex<Option<ActiveSession>>>,
     learning: Arc<Mutex<VehicleLearningStores>>,
-    reference_edition: Arc<Mutex<super::vehicle_reference::GameEdition>>,
+    reference_edition: Arc<Mutex<super::super::vehicle_reference::GameEdition>>,
 }
 
 impl Default for FiveMTelemetryRuntime {
@@ -64,7 +64,7 @@ impl Default for FiveMTelemetryRuntime {
         Self {
             session: Arc::new(Mutex::new(None)),
             learning: Arc::new(Mutex::new(VehicleLearningStores::default())),
-            reference_edition: Arc::new(Mutex::new(super::vehicle_reference::GameEdition::Legacy)),
+            reference_edition: Arc::new(Mutex::new(super::super::vehicle_reference::GameEdition::Legacy)),
         }
     }
 }
@@ -217,13 +217,13 @@ impl FiveMTelemetryRuntime {
         Ok(())
     }
 
-    pub fn set_reference_edition(&self, edition: super::vehicle_reference::GameEdition) -> Result<(), String> {
+    pub fn set_reference_edition(&self, edition: super::super::vehicle_reference::GameEdition) -> Result<(), String> {
         *self.reference_edition.lock()
             .map_err(|_| "GTA-Editionsauswahl-Sperre beschädigt.".to_owned())? = edition;
         Ok(())
     }
 
-    pub fn reference_edition(&self) -> Result<super::vehicle_reference::GameEdition, String> {
+    pub fn reference_edition(&self) -> Result<super::super::vehicle_reference::GameEdition, String> {
         self.reference_edition.lock()
             .map(|edition| *edition)
             .map_err(|_| "GTA-Editionsauswahl-Sperre beschädigt.".to_owned())
@@ -567,9 +567,9 @@ mod tests {
     fn selected_reference_edition_is_shared_by_runtime_clones() {
         let runtime = FiveMTelemetryRuntime::default();
         let clone = runtime.clone();
-        runtime.set_reference_edition(super::vehicle_reference::GameEdition::Enhanced)
+        runtime.set_reference_edition(super::super::vehicle_reference::GameEdition::Enhanced)
             .expect("edition selection should update");
-        assert_eq!(clone.reference_edition().unwrap(), super::vehicle_reference::GameEdition::Enhanced);
+        assert_eq!(clone.reference_edition().unwrap(), super::super::vehicle_reference::GameEdition::Enhanced);
     }
 
     #[test]
