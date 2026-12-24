@@ -6,7 +6,7 @@ use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use serde::Serialize;
 use super::model::HidLatencyMetrics;
 use crate::haptics::{HapticEngine, HapticEvent, HapticEventKind, HapticLearningContext, HapticOutput, HapticProfile};
@@ -930,7 +930,7 @@ impl HidRuntime {
             api.refresh_devices().map_err(|error| error.to_string())?;
 
             let mut found = Vec::new();
-            let mut seen = std::collections::HashSet::new();
+            let mut seen = HashSet::new();
             let mut selected = None;
 
             for info in api.device_list() {
@@ -954,7 +954,8 @@ impl HidRuntime {
                     continue;
                 }
 
-                if !seen.insert((product_id, info.interface_number())) {
+                let device_path = info.path().to_owned();
+                if !seen.insert(device_path.clone()) {
                     continue;
                 }
 
@@ -970,7 +971,7 @@ impl HidRuntime {
                 });
 
                 if selected.is_none() {
-                    selected = Some((info.path().to_owned(), product_id));
+                    selected = Some((device_path, product_id));
                 }
             }
 
@@ -990,6 +991,14 @@ impl HidRuntime {
         };
 
         self.devices = found;
+        if self.devices.len() > 1 {
+            self.clear_active_device();
+            self.last_error = Some(
+                "Mehrere DualSense-Controller wurden erkannt. Diese Version verarbeitet derzeit nur einen aktiven Controller; bitte bis zur expliziten Geräteauswahl nur einen Controller angeschlossen lassen.".into(),
+            );
+            crate::diagnostics::record_async("hid", "multiple_dualsense_devices_detected_fail_closed");
+            return;
+        }
         self.last_error = None;
         crate::diagnostics::record_async(
             "hid",
@@ -1217,6 +1226,18 @@ mod tests {
             event_type: "player.damage".into(),
             effective_confidence: 0.9,
         }
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn identical_controller_models_on_distinct_hid_paths_are_not_deduplicated() {
+        let mut seen = HashSet::new();
+        let first = std::ffi::CStr::from_bytes_with_nul(b"HID\\\\VID_054C&PID_0CE6&MI_03\\\\7&ONE\\0").unwrap();
+        let second = std::ffi::CStr::from_bytes_with_nul(b"HID\\\\VID_054C&PID_0CE6&MI_03\\\\7&TWO\\0").unwrap();
+        assert!(seen.insert(first.to_owned()));
+        assert!(seen.insert(second.to_owned()));
+        assert!(!seen.insert(first.to_owned()));
+        assert_eq!(seen.len(), 2);
     }
 
     #[test]
