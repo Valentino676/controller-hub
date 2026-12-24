@@ -505,77 +505,95 @@ export default function App() {
       });
 
     let gameDetectionBusy = false;
-    // A single missed process snapshot must not tear down the virtual
-    // controller. FiveM can briefly change process state during loading or
-    // Windows process enumeration can return a transient incomplete snapshot.
-    let consecutiveFiveMMisses = 0;
-    const FIVE_M_MISSES_BEFORE_STOP = 3;
+    // Keep a short grace window for transient Windows process-list misses.
+    // Only verified compatibility targets are eligible for automatic XInput.
+    let consecutiveCompatibilityMisses = 0;
+    const COMPATIBILITY_MISSES_BEFORE_STOP = 3;
     const refreshActiveGame = async () => {
       if (gameDetectionBusy) return;
       gameDetectionBusy = true;
       try {
-        const [profile, fiveMDetected] = await Promise.all([
+        const [profile, compatibilityTarget, fiveMDetected] = await Promise.all([
           invoke<GameProfile | null>("get_running_game_profile"),
+          invoke<{ executable: string; strategy: "native_dual_sense" | "x_input_compatibility" | "unsupported"; reason: string } | null>("get_running_compatibility_target"),
           FIVEM_ENABLED ? invoke<boolean>("is_fivem_running") : Promise.resolve(false),
         ]);
         if (!mounted) return;
         setActiveGameProfile(profile);
-        if (FIVEM_ENABLED) {
-          if (fiveMDetected) {
-            consecutiveFiveMMisses = 0;
-          } else {
-            consecutiveFiveMMisses += 1;
-          }
-          if (fiveMDetected && !autoStartedSessionRef.current && !autoStartBusyRef.current) {
+
+        const needsXInput = compatibilityTarget?.strategy === "x_input_compatibility";
+        if (needsXInput) {
+          consecutiveCompatibilityMisses = 0;
+          if (!autoStartedSessionRef.current && !autoStartBusyRef.current) {
             autoStartBusyRef.current = true;
-            setFivemMessage("FiveM erkannt. XInput-Modus wird gestartet; bitte eine mögliche Windows-UAC-Abfrage bestätigen …");
             autoStartedSessionRef.current = true;
+            setFivemMessage(`${compatibilityTarget.executable} erkannt. XInput-Kompatibilität wird gestartet …`);
             try {
-              const result = await invoke<string>("start_fivem_xinput");
+              const result = await invoke<string>("start_xinput_compatibility");
               autoManagedSessionRef.current = true;
-              if (mounted) { setFivemRunning(true); setFivemMessage("Automatisch gestartet: " + result); }
-              try {
-                const snapshot = await invoke<FiveMTelemetrySnapshot>("start_fivem_telemetry");
-                if (mounted) { setTelemetry(snapshot); setTelemetryMessage(""); }
-              } catch (telemetryError) {
-                if (mounted) setTelemetryMessage("FiveM erkannt, aber Audio-Telemetrie konnte nicht gestartet werden: " + String(telemetryError));
+              if (mounted) {
+                setFivemRunning(true);
+                setFivemMessage("Automatisch gestartet: " + result);
               }
             } catch (error) {
               autoStartedSessionRef.current = false;
-              if (mounted) { setFivemRunning(false); setFivemMessage("Automatischer Start fehlgeschlagen: " + String(error)); }
-            } finally { autoStartBusyRef.current = false; }
-          } else if (!fiveMDetected && consecutiveFiveMMisses >= FIVE_M_MISSES_BEFORE_STOP) {
+              if (mounted) {
+                setFivemRunning(false);
+                setFivemMessage("Automatischer XInput-Start fehlgeschlagen: " + String(error));
+              }
+            } finally {
+              autoStartBusyRef.current = false;
+            }
+          }
+        } else {
+          consecutiveCompatibilityMisses += 1;
+          if (consecutiveCompatibilityMisses >= COMPATIBILITY_MISSES_BEFORE_STOP) {
             autoStartedSessionRef.current = false;
             if (fivemRunningRef.current && !autoStartBusyRef.current && autoManagedSessionRef.current) {
               autoStartBusyRef.current = true;
               try {
-                await invoke("stop_fivem_xinput");
+                await invoke("stop_xinput_compatibility");
                 let telemetryStopWarning = "";
-                try {
-                  await invoke("stop_fivem_telemetry");
-                } catch (telemetryStopError) {
-                  telemetryStopWarning = String(telemetryStopError);
+                if (FIVEM_ENABLED) {
+                  try {
+                    await invoke("stop_fivem_telemetry");
+                  } catch (telemetryStopError) {
+                    telemetryStopWarning = String(telemetryStopError);
+                  }
                 }
                 autoManagedSessionRef.current = false;
                 if (mounted) {
                   setFivemRunning(false);
                   setTelemetry(null);
-                  setFivemMessage("FiveM wurde beendet. XInput und lokale Telemetrie wurden gestoppt.");
-                  if (telemetryStopWarning) {
-                    setTelemetryMessage("Warnung beim Trigger-Reset: " + telemetryStopWarning);
-                  }
+                  setFivemMessage("Kein unterstütztes Spiel mehr erkannt. XInput wurde gestoppt.");
+                  if (telemetryStopWarning) setTelemetryMessage("Warnung beim Trigger-Reset: " + telemetryStopWarning);
                 }
               } catch (error) {
                 if (mounted) setFivemMessage("Automatisches Stoppen fehlgeschlagen: " + String(error));
-              } finally { autoStartBusyRef.current = false; }
+              } finally {
+                autoStartBusyRef.current = false;
+              }
             }
           }
         }
+
+        // FiveM telemetry remains a separate game adapter. It never decides
+        // whether the generic XInput compatibility layer is started.
+        if (FIVEM_ENABLED && fiveMDetected && needsXInput && !telemetry?.running) {
+          try {
+            const snapshot = await invoke<FiveMTelemetrySnapshot>("start_fivem_telemetry");
+            if (mounted) { setTelemetry(snapshot); setTelemetryMessage(""); }
+          } catch (telemetryError) {
+            if (mounted) setTelemetryMessage("FiveM erkannt, aber Audio-Telemetrie konnte nicht gestartet werden: " + String(telemetryError));
+          }
+        }
       } catch {
-        // A failed process-list read must not be interpreted as FiveM closing.
-      } finally { gameDetectionBusy = false; }
+        // A failed process-list read must not be interpreted as a game closing.
+      } finally {
+        gameDetectionBusy = false;
+      }
     };
-    // Check often enough to attach the virtual controller shortly after FiveM starts.
+    // Attach the virtual controller shortly after a verified compatible game starts.
     const gameDetectionStartup = window.setTimeout(() => { void refreshActiveGame(); }, 3000);
     const gameDetectionTimer = window.setInterval(() => { void refreshActiveGame(); }, 5000);
 
