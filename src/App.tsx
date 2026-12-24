@@ -533,7 +533,7 @@ export default function App() {
           if (!autoStartedSessionRef.current && !autoStartBusyRef.current) {
             autoStartBusyRef.current = true;
             autoStartedSessionRef.current = true;
-            setFivemMessage(`${compatibilityTarget.executable} erkannt. XInput-Kompatibilität wird gestartet …`);
+            setCompatibilityMessage(`${compatibilityTarget.executable} erkannt. XInput-Kompatibilität wird gestartet …`);
             try {
               const result = await invoke<string>("start_xinput_compatibility");
               autoManagedSessionRef.current = true;
@@ -568,7 +568,7 @@ export default function App() {
                   setCompatibilityMessage("Kein unterstütztes Spiel mehr erkannt. XInput wurde gestoppt.");
                 }
               } catch (error) {
-                if (mounted) setFivemMessage("Automatisches Stoppen fehlgeschlagen: " + String(error));
+                if (mounted) setCompatibilityMessage("Automatisches Stoppen fehlgeschlagen: " + String(error));
               } finally {
                 autoStartBusyRef.current = false;
               }
