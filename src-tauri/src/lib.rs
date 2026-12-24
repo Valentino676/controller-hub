@@ -574,8 +574,11 @@ async fn start_fivem_telemetry(
         let dir = app_for_store.path().app_config_dir().map_err(|e| e.to_string())?;
         let file = dir.join("fivem_vehicle_profiles.json");
         if !file.exists() { return Ok(None); }
-        let raw = std::fs::read_to_string(file).map_err(|e| format!("Fahrzeug-Lernprofile konnten nicht gelesen werden: {e}"))?;
-        let parsed = serde_json::from_str(&raw).map_err(|e| format!("Fahrzeug-Lernprofile sind beschädigt: {e}"))?;
+        let raw = read_bounded_text(&file, games::profile::MAX_PROFILE_STORE_BYTES)
+            .map_err(|error| format!("Fahrzeug-Lernprofile konnten nicht sicher gelesen werden: {error}"))?;
+        let parsed: games::vehicle_learning::VehicleLearningStores =
+            serde_json::from_str(&raw).map_err(|e| format!("Fahrzeug-Lernprofile sind beschädigt: {e}"))?;
+        parsed.validate()?;
         Ok(Some(parsed))
     }).await.map_err(|e| e.to_string())??;
     if let Some(store) = store { runtime.set_learning_store(store)?; }
