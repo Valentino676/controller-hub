@@ -392,13 +392,23 @@ internal static class Program
         Array.Clear(report);
         report[0] = 0x01;
         report[8] = (byte)(0x08 | 0x20 | 0x40);
-        report[9] = (byte)(0x01 | 0x20 | 0x40);
+        report[9] = (byte)(0x01 | 0x10 | 0x20 | 0x40);
         report[10] = 0x03;
         var combined = MapDualSenseReport(report, profile);
         var expectedCombined = HMButton.A | HMButton.B | HMButton.LeftBumper |
             HMButton.Start | HMButton.LeftStick | HMButton.Guide | HMButton.Back;
         if (!combined.HasValue || combined.Value.Buttons != expectedCombined)
             return Fail("Kombinierte Button-Eingaben oder Touchpad-Click/View werden falsch gemappt.");
+
+        // Touchpad click is deliberately separate from Create and does not
+        // emit a second View/Back press.
+        Array.Clear(report);
+        report[0] = 0x01;
+        report[8] = 0x08;
+        report[10] = 0x02;
+        var touchpadOnly = MapDualSenseReport(report, profile);
+        if (!touchpadOnly.HasValue || touchpadOnly.Value.Buttons != HMButton.None)
+            return Fail("Touchpad-Klick darf nicht zusätzlich Create/View auslösen.");
 
         var dpadCases = new[]
         {
