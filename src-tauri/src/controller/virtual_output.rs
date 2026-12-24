@@ -681,6 +681,7 @@ fn run_elevated_helper_command(
     if arguments.is_empty() {
         return Err("Es wurde kein Helper-Befehl angegeben.".into());
     }
+    wait_for_helper_processes_exit(12)?;
     let resource_dir = app.path().resource_dir().map_err(|error| error.to_string())?;
     let candidates = [
         resource_dir.join("controller-hub-xinput-helper.exe"),
