@@ -7,9 +7,10 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use std::collections::VecDeque;
+use serde::Serialize;
 use super::model::HidLatencyMetrics;
 use crate::haptics::{HapticEngine, HapticEvent, HapticEventKind, HapticLearningContext, HapticOutput, HapticProfile};
-use crate::learning_engine::{HapticOutcome, HapticTechnicalMetrics, LearningIngress, SubmitResult};
+use crate::learning_engine::{HapticOutcome, HapticTechnicalMetrics, LearningIngress, SubmitResult, UserFeedback};
 use crate::games::event_core::AcceptedGameEvent;
 use super::output_worker::{OutputCommand, OutputWorkerHandle};
 
@@ -24,6 +25,8 @@ pub struct ControllerService {
     haptics_enabled: Arc<AtomicBool>,
     haptics_intensity: Arc<AtomicU8>,
     learning_enabled: Arc<AtomicBool>,
+    learning_ingress: Arc<Mutex<Option<LearningIngress>>>,
+    pending_haptic_feedback: Arc<Mutex<Option<PendingHapticFeedback>>>,
     worker: Arc<WorkerHandle>,
     output: Arc<OutputWorkerHandle>,
     latest_report: Arc<(Mutex<Option<([u8; 64], std::time::Instant)>>, Condvar)>,
@@ -165,7 +168,6 @@ struct WorkerHandle {
 
 pub(super) enum HapticWorkerCommand {
     SetProfile(HapticProfile),
-    SetLearningIngress(Option<LearningIngress>),
     Event(HapticEvent, Option<HapticLearningContext>),
     OutputCompleted(HapticOutputCompletion),
     Shutdown,
@@ -183,46 +185,58 @@ pub(super) struct HapticOutputCompletion {
 }
 
 const HAPTIC_OUTPUT_DEADLINE: Duration = Duration::from_millis(500);
+const HAPTIC_FEEDBACK_TTL: Duration = Duration::from_secs(30);
 static LEARNING_OBSERVATION_DROPS: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
 
+#[derive(Debug, Clone)]
+struct PendingHapticFeedback {
+    request_id: u64,
+    event_type: String,
+    effective_confidence: f32,
+    applied_intensity: f32,
+    technical: HapticTechnicalMetrics,
+    created_at: Instant,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingHapticFeedbackStatus {
+    pub request_id: u64,
+    pub event_type: String,
+    pub expires_in_ms: u64,
+}
+
 fn record_haptic_completion(
     completion: HapticOutputCompletion,
-    learning_ingress: Option<&LearningIngress>,
-    learning_enabled: bool,
-) -> Option<SubmitResult> {
-    let submit_result = if learning_enabled {
-        if let (Some(ingress), Some(context)) = (learning_ingress, completion.learning_context.as_ref()) {
-            Some(ingress.submit(
-                &context.event_type,
-                context.effective_confidence,
-                HapticOutcome {
-                    applied_intensity: completion.applied_intensity,
-                    technical: HapticTechnicalMetrics {
-                        delivered: completion.delivered,
-                        deadline_missed: completion.deadline_missed,
-                        dispatch_latency_ms: completion.dispatch_latency_ms,
-                    },
-                    user_feedback: None,
-                },
-            ))
-        } else {
-            None
-        }
+    pending_feedback: &Arc<Mutex<Option<PendingHapticFeedback>>>,
+    learning_enabled: &AtomicBool,
+) {
+    // The latest correlated completion is kept briefly for an explicit rating.
+    // Re-check consent while holding the mailbox lock so disabling cannot race
+    // with a late completion and resurrect a feedback candidate.
+    let mut pending_feedback = pending_feedback.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let pending = if learning_enabled.load(Ordering::Acquire) {
+        completion.learning_context.map(|context| PendingHapticFeedback {
+            request_id: completion.request_id,
+            event_type: context.event_type,
+            effective_confidence: context.effective_confidence,
+            applied_intensity: completion.applied_intensity,
+            technical: HapticTechnicalMetrics {
+                delivered: completion.delivered,
+                deadline_missed: completion.deadline_missed,
+                dispatch_latency_ms: completion.dispatch_latency_ms,
+            },
+            created_at: Instant::now(),
+        })
     } else {
         None
     };
+    *pending_feedback = pending;
+    drop(pending_feedback);
 
-    if submit_result.is_some_and(|result| !matches!(
-        result,
-        SubmitResult::Queued | SubmitResult::Disabled | SubmitResult::Paused | SubmitResult::LowConfidence
-    )) {
-        LEARNING_OBSERVATION_DROPS.fetch_add(1, Ordering::Relaxed);
-    }
-
-    // Successful rumble completions are the normal hot path. Do not perform
-    // synchronous file I/O for every pulse on the Haptic Worker; retain
-    // diagnostics only for exceptional delivery outcomes.
+    // Successful rumble completions are the normal hot path. Diagnostics only
+    // retain exceptional delivery outcomes; no raw game payload is persisted.
     if !completion.delivered || completion.deadline_missed {
         crate::diagnostics::record_async(
             "haptics_output",
@@ -236,7 +250,6 @@ fn record_haptic_completion(
             ),
         );
     }
-    submit_result
 }
 
 struct HapticWorkerHandle {
@@ -248,9 +261,11 @@ impl HapticWorkerHandle {
     fn new(
         output_sender: mpsc::SyncSender<OutputCommand>,
         learning_enabled: Arc<AtomicBool>,
+        pending_feedback: Arc<Mutex<Option<PendingHapticFeedback>>>,
     ) -> Result<Self, String> {
         let (sender, receiver) = mpsc::sync_channel::<HapticWorkerCommand>(32);
         let worker_learning_enabled = Arc::clone(&learning_enabled);
+        let worker_pending_feedback = Arc::clone(&pending_feedback);
         let completion_sender = sender.clone();
         let join = thread::Builder::new()
             .name("controller-hub-haptics".into())
@@ -258,17 +273,15 @@ impl HapticWorkerHandle {
                 let mut engine = HapticEngine::new(HapticProfile::default());
                 let clock_origin = Instant::now();
                 let mut next_request_id = 1u64;
-                let mut learning_ingress: Option<LearningIngress> = None;
                 while let Ok(command) = receiver.recv() {
                     match command {
                         HapticWorkerCommand::OutputCompleted(completion) => {
                             let _ = record_haptic_completion(
                                 completion,
-                                learning_ingress.as_ref(),
-                                worker_learning_enabled.load(Ordering::Acquire),
+                                &worker_pending_feedback,
+                                &worker_learning_enabled,
                             );
                         },
-                        HapticWorkerCommand::SetLearningIngress(ingress) => learning_ingress = ingress,
                         HapticWorkerCommand::SetProfile(profile) => {
                             let disable = !profile.enabled;
                             engine.set_profile(profile);
@@ -304,11 +317,10 @@ impl HapticWorkerHandle {
                                     Ok(HapticWorkerCommand::OutputCompleted(completion)) => {
                                         let _ = record_haptic_completion(
                                             completion,
-                                            learning_ingress.as_ref(),
-                                            worker_learning_enabled.load(Ordering::Acquire),
+                                            &worker_pending_feedback,
+                                            &worker_learning_enabled,
                                         );
                                     },
-                                    Ok(HapticWorkerCommand::SetLearningIngress(ingress)) => learning_ingress = ingress,
                                     Ok(HapticWorkerCommand::SetProfile(profile)) => {
                                         let disable = !profile.enabled;
                                         engine.set_profile(profile);
@@ -367,14 +379,6 @@ impl HapticWorkerHandle {
             })
             .map_err(|error| format!("Haptik-Worker konnte nicht gestartet werden: {error}"))?;
         Ok(Self { sender, join: Mutex::new(Some(join)) })
-    }
-
-    fn set_learning_ingress(&self, ingress: Option<LearningIngress>) -> Result<(), String> {
-        // Lifecycle changes are issued from the settings/control plane, never
-        // from HID workers. Deliver them reliably rather than dropping a detach
-        // when the bounded haptics queue is briefly full.
-        self.sender.send(HapticWorkerCommand::SetLearningIngress(ingress))
-            .map_err(|error| format!("Learning-Verbindung konnte nicht aktualisiert werden: {error}"))
     }
 
     fn set_profile(&self, profile: HapticProfile) -> Result<(), String> {
@@ -484,7 +488,13 @@ impl ControllerService {
             .map_err(|error| format!("HID-Controller-Dienst konnte nicht gestartet werden: {error}"))?;
 
         let learning_enabled = Arc::new(AtomicBool::new(false));
-        let haptics = Arc::new(HapticWorkerHandle::new(output_sender, Arc::clone(&learning_enabled))?);
+        let learning_ingress = Arc::new(Mutex::new(None));
+        let pending_haptic_feedback = Arc::new(Mutex::new(None));
+        let haptics = Arc::new(HapticWorkerHandle::new(
+            output_sender,
+            Arc::clone(&learning_enabled),
+            Arc::clone(&pending_haptic_feedback),
+        )?);
         let haptics_enabled = Arc::new(AtomicBool::new(false));
         let haptics_intensity = Arc::new(AtomicU8::new(70));
 
@@ -496,6 +506,8 @@ impl ControllerService {
             haptics_enabled,
             haptics_intensity,
             learning_enabled,
+            learning_ingress,
+            pending_haptic_feedback,
             worker: Arc::new(WorkerHandle {
                 sender,
                 join: Mutex::new(Some(join)),
@@ -612,17 +624,81 @@ impl ControllerService {
         Ok(())
     }
 
-    /// Connect or disconnect the optional learning ingress on the haptics worker.
+    /// Attach the optional learning ingress for explicit user-rated completions.
     pub fn set_learning_ingress(&self, ingress: Option<LearningIngress>) -> Result<(), String> {
-        if ingress.is_some() {
-            self.haptics.set_learning_ingress(ingress)?;
+        if let Some(ingress) = ingress {
+            *self.learning_ingress.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(ingress);
             self.learning_enabled.store(true, Ordering::Release);
-            Ok(())
         } else {
-            // Stop attaching learning metadata immediately; a queued stale
-            // ingress also becomes harmless when the host disables its state.
             self.learning_enabled.store(false, Ordering::Release);
-            self.haptics.set_learning_ingress(None)
+            *self.learning_ingress.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+            *self.pending_haptic_feedback.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        }
+        Ok(())
+    }
+
+    pub fn pending_haptic_feedback(&self) -> Option<PendingHapticFeedbackStatus> {
+        let mut pending = self.pending_haptic_feedback
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let item = pending.as_ref()?;
+        let elapsed = item.created_at.elapsed();
+        if elapsed >= HAPTIC_FEEDBACK_TTL {
+            *pending = None;
+            return None;
+        }
+        Some(PendingHapticFeedbackStatus {
+            request_id: item.request_id,
+            event_type: item.event_type.clone(),
+            expires_in_ms: HAPTIC_FEEDBACK_TTL.saturating_sub(elapsed).as_millis() as u64,
+        })
+    }
+
+    pub fn submit_haptic_feedback(&self, request_id: u64, feedback: UserFeedback) -> Result<(), String> {
+        if !self.learning_enabled.load(Ordering::Acquire) {
+            return Err("Learning ist deaktiviert.".into());
+        }
+        let ingress = self.learning_ingress
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+            .ok_or("Learning-Verbindung ist nicht verfügbar.")?;
+        let mut pending = self.pending_haptic_feedback
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !self.learning_enabled.load(Ordering::Acquire) {
+            *pending = None;
+            return Err("Learning ist deaktiviert.".into());
+        }
+        let item = pending.as_ref().ok_or("Es gibt keine offene Haptik-Bewertung.")?;
+        if item.request_id != request_id {
+            return Err("Diese Haptik-Bewertung ist nicht mehr aktuell.".into());
+        }
+        if item.created_at.elapsed() >= HAPTIC_FEEDBACK_TTL {
+            *pending = None;
+            return Err("Das Zeitfenster für diese Haptik-Bewertung ist abgelaufen.".into());
+        }
+        let item = pending.take().expect("pending feedback checked above");
+        let result = ingress.submit(
+            &item.event_type,
+            item.effective_confidence,
+            HapticOutcome {
+                applied_intensity: item.applied_intensity,
+                technical: item.technical,
+                user_feedback: Some(feedback),
+            },
+        );
+        match result {
+            SubmitResult::Queued => Ok(()),
+            SubmitResult::QueueFull | SubmitResult::QueueBusy => {
+                *pending = Some(item);
+                LEARNING_OBSERVATION_DROPS.fetch_add(1, Ordering::Relaxed);
+                Err("Learning-Warteschlange ist gerade ausgelastet. Bitte erneut versuchen.".into())
+            }
+            other => {
+                LEARNING_OBSERVATION_DROPS.fetch_add(1, Ordering::Relaxed);
+                Err(format!("Haptik-Feedback konnte nicht übernommen werden: {other:?}"))
+            }
         }
     }
 
@@ -1115,43 +1191,101 @@ mod tests {
     }
 
     #[test]
-    fn successful_hid_completion_is_queued_as_learning_observation() {
-        let (_engine, ingress) = enabled_learning();
-        assert_eq!(
-            super::record_haptic_completion(completion(true, Some(damage_context())), Some(&ingress), true),
-            Some(crate::learning_engine::SubmitResult::Queued),
-        );
+    fn successful_hid_completion_waits_for_explicit_feedback() {
+        let pending = std::sync::Arc::new(std::sync::Mutex::new(None));
+        super::record_haptic_completion(completion(true, Some(damage_context())), &pending, &std::sync::atomic::AtomicBool::new(true));
+        let item = pending.lock().unwrap();
+        assert_eq!(item.as_ref().map(|value| value.request_id), Some(17));
+        assert_eq!(item.as_ref().map(|value| value.event_type.as_str()), Some("player.damage"));
     }
 
     #[test]
-    fn failed_hid_write_is_queued_as_failed_technical_observation() {
-        let (_engine, ingress) = enabled_learning();
-        assert_eq!(
-            super::record_haptic_completion(completion(false, Some(damage_context())), Some(&ingress), true),
-            Some(crate::learning_engine::SubmitResult::Queued),
-        );
+    fn failed_hid_write_can_be_rated_but_is_not_positive_delivery() {
+        let pending = std::sync::Arc::new(std::sync::Mutex::new(None));
+        super::record_haptic_completion(completion(false, Some(damage_context())), &pending, &std::sync::atomic::AtomicBool::new(true));
+        let item = pending.lock().unwrap();
+        assert_eq!(item.as_ref().map(|value| value.technical.delivered), Some(false));
     }
 
     #[test]
-    fn disabled_learning_does_not_submit_a_completion_observation() {
-        let (_engine, ingress) = enabled_learning();
-        assert_eq!(
-            super::record_haptic_completion(completion(true, Some(damage_context())), Some(&ingress), false),
-            None,
-        );
+    fn disabled_learning_does_not_retain_a_completion_for_feedback() {
+        let pending = std::sync::Arc::new(std::sync::Mutex::new(None));
+        super::record_haptic_completion(completion(true, Some(damage_context())), &pending, &std::sync::atomic::AtomicBool::new(false));
+        assert!(pending.lock().unwrap().is_none());
     }
 
     #[test]
-    fn missing_event_context_never_creates_a_learning_observation() {
-        let (_engine, ingress) = enabled_learning();
-        assert_eq!(
-            super::record_haptic_completion(completion(true, None), Some(&ingress), true),
-            None,
-        );
+    fn missing_event_context_never_creates_a_feedback_candidate() {
+        let pending = std::sync::Arc::new(std::sync::Mutex::new(None));
+        super::record_haptic_completion(completion(true, None), &pending, &std::sync::atomic::AtomicBool::new(true));
+        assert!(pending.lock().unwrap().is_none());
     }
 
     #[test]
-    fn full_learning_queue_drops_observation_without_waiting_for_worker() {
+    fn explicit_feedback_creates_one_learning_observation() {
+        let (_engine, ingress) = enabled_learning();
+        let service = ControllerService::new().expect("controller service should start");
+        service.set_learning_ingress(Some(ingress.clone())).unwrap();
+        super::record_haptic_completion(
+            completion(true, Some(damage_context())),
+            &service.pending_haptic_feedback,
+            &std::sync::atomic::AtomicBool::new(true),
+        );
+        service.submit_haptic_feedback(17, crate::learning_engine::UserFeedback::Positive)
+            .expect("explicit feedback should enter learning");
+        assert_eq!(ingress.pending_observation_count(), 1);
+    }
+
+    #[test]
+    fn stale_feedback_request_is_rejected_without_consuming_newer_completion() {
+        let (_engine, ingress) = enabled_learning();
+        let service = ControllerService::new().expect("controller service should start");
+        service.set_learning_ingress(Some(ingress.clone())).unwrap();
+        super::record_haptic_completion(
+            completion(true, Some(damage_context())),
+            &service.pending_haptic_feedback,
+            &std::sync::atomic::AtomicBool::new(true),
+        );
+        assert!(service.submit_haptic_feedback(16, crate::learning_engine::UserFeedback::Positive).is_err());
+        assert_eq!(service.pending_haptic_feedback().map(|item| item.request_id), Some(17));
+    }
+
+    #[test]
+    fn disabling_learning_discards_unrated_feedback() {
+        let (_engine, ingress) = enabled_learning();
+        let service = ControllerService::new().expect("controller service should start");
+        service.set_learning_ingress(Some(ingress)).unwrap();
+        super::record_haptic_completion(
+            completion(true, Some(damage_context())),
+            &service.pending_haptic_feedback,
+            &std::sync::atomic::AtomicBool::new(true),
+        );
+        assert!(service.pending_haptic_feedback().is_some());
+        service.set_learning_ingress(None).unwrap();
+        assert!(service.pending_haptic_feedback().is_none());
+    }
+
+    #[test]
+    fn expired_feedback_candidate_is_not_exposed() {
+        let service = ControllerService::new().expect("controller service should start");
+        service.set_learning_ingress(Some(enabled_learning().1)).unwrap();
+        *service.pending_haptic_feedback.lock().unwrap() = Some(super::PendingHapticFeedback {
+            request_id: 17,
+            event_type: "player.damage".into(),
+            effective_confidence: 0.9,
+            applied_intensity: 0.7,
+            technical: crate::learning_engine::HapticTechnicalMetrics {
+                delivered: true,
+                deadline_missed: false,
+                dispatch_latency_ms: 2.5,
+            },
+            created_at: std::time::Instant::now() - super::HAPTIC_FEEDBACK_TTL,
+        });
+        assert!(service.pending_haptic_feedback().is_none());
+    }
+
+    #[test]
+    fn full_learning_queue_keeps_feedback_available_for_retry() {
         let (_engine, ingress) = enabled_learning();
         let outcome = crate::learning_engine::HapticOutcome {
             applied_intensity: 0.5,
@@ -1165,10 +1299,15 @@ mod tests {
         for _ in 0..crate::learning_engine::MAX_PENDING_OBSERVATIONS {
             assert_eq!(ingress.submit("player.damage", 0.9, outcome), crate::learning_engine::SubmitResult::Queued);
         }
-        assert_eq!(
-            super::record_haptic_completion(completion(true, Some(damage_context())), Some(&ingress), true),
-            Some(crate::learning_engine::SubmitResult::QueueFull),
+        let service = ControllerService::new().expect("controller service should start");
+        service.set_learning_ingress(Some(ingress)).unwrap();
+        super::record_haptic_completion(
+            completion(true, Some(damage_context())),
+            &service.pending_haptic_feedback,
+            &std::sync::atomic::AtomicBool::new(true),
         );
+        assert!(service.submit_haptic_feedback(17, crate::learning_engine::UserFeedback::Positive).is_err());
+        assert_eq!(service.pending_haptic_feedback().map(|item| item.request_id), Some(17));
     }
 
     struct TestGameAdapter;
@@ -1224,14 +1363,18 @@ mod tests {
         ).expect("accepted event should enter the haptic worker");
 
         let deadline = Instant::now() + Duration::from_secs(2);
-        while ingress.pending_observation_count() == 0 && Instant::now() < deadline {
+        let pending = loop {
+            if let Some(pending) = service.pending_haptic_feedback() {
+                break Some(pending);
+            }
+            if Instant::now() >= deadline { break None; }
             thread::sleep(Duration::from_millis(5));
-        }
-        assert_eq!(
-            ingress.pending_observation_count(),
-            1,
-            "the HID output completion should create exactly one learning observation",
-        );
+        };
+        let pending = pending.expect("HID completion should expose a short-lived feedback candidate");
+        assert_eq!(ingress.pending_observation_count(), 0, "completion alone must not train the model");
+        service.submit_haptic_feedback(pending.request_id, crate::learning_engine::UserFeedback::Positive)
+            .expect("explicit user feedback should create the learning observation");
+        assert_eq!(ingress.pending_observation_count(), 1);
         service.set_learning_ingress(None)
             .expect("learning ingress should detach cleanly");
     }

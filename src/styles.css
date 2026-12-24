@@ -883,6 +883,8 @@ body { background: var(--hub-bg); }
 .settings-list { gap: 10px; }
 .settings-row { padding: 16px 18px; }
 .settings-row b { color: #b7d8ff; font-size: 10px; }
+.haptic-feedback-actions { display: flex !important; flex-direction: row !important; flex-wrap: wrap; gap: 8px; align-items: center; }
+.haptic-feedback-actions .console-primary-button { min-width: 76px; }
 .latency-status-card { padding: 17px 19px; }
 .latency-metric-grid { gap: 12px; }
 .latency-metric-card { min-height: 118px; padding: 16px; }
