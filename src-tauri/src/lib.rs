@@ -6,7 +6,7 @@ mod games;
 mod learning_engine;
 mod learning_host;
 mod haptics;
-#[cfg(feature = "xinput-compatibility")]
+#[cfg(feature = "fivem-telemetry")]
 mod fivem_bridge;
 
 
@@ -269,7 +269,7 @@ async fn test_controller_rumble(
 #[cfg(feature = "xinput-compatibility")]
 use controller::virtual_output::VirtualOutputState;
 
-#[cfg(feature = "xinput-compatibility")]
+#[cfg(feature = "fivem-telemetry")]
 #[tauri::command]
 // Run helper/driver initialization away from Tauri's main UI thread.
 async fn start_fivem_xinput(
@@ -386,7 +386,7 @@ async fn install_hidhide_driver(app: tauri::AppHandle) -> Result<String, String>
         .map_err(|error| format!("HidHide-Installation konnte nicht ausgeführt werden: {error}"))?
 }
 
-#[cfg(feature = "xinput-compatibility")]
+#[cfg(feature = "fivem-telemetry")]
 #[tauri::command]
 async fn install_fivem_driver(app: tauri::AppHandle) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || controller::virtual_output::install_driver(app))
@@ -394,13 +394,13 @@ async fn install_fivem_driver(app: tauri::AppHandle) -> Result<String, String> {
         .map_err(|error| format!("Treiberinstallation konnte nicht ausgeführt werden: {error}"))?
 }
 
-#[cfg(feature = "xinput-compatibility")]
+#[cfg(feature = "fivem-telemetry")]
 #[tauri::command]
 fn stop_fivem_xinput(output: State<'_, VirtualOutputState>) -> Result<(), String> {
     output.stop()
 }
 
-#[cfg(feature = "xinput-compatibility")]
+#[cfg(feature = "fivem-telemetry")]
 #[tauri::command]
 fn remove_fivem_driver(
     app: tauri::AppHandle,
@@ -409,17 +409,17 @@ fn remove_fivem_driver(
     controller::virtual_output::uninstall(app, output.inner())
 }
 
-#[cfg(feature = "xinput-compatibility")]
+#[cfg(feature = "fivem-telemetry")]
 #[tauri::command]
 fn get_fivem_xinput_status(output: State<'_, VirtualOutputState>) -> bool {
     output.is_running()
 }
 
 
-#[cfg(all(target_os = "windows", feature = "xinput-compatibility"))]
+#[cfg(all(target_os = "windows", feature = "fivem-telemetry"))]
 static GTA_REFERENCE_IMPORT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-#[cfg(all(target_os = "windows", feature = "xinput-compatibility"))]
+#[cfg(all(target_os = "windows", feature = "fivem-telemetry"))]
 #[tauri::command]
 async fn import_gta_vehicle_reference(
     app: tauri::AppHandle,
@@ -503,7 +503,7 @@ async fn import_gta_vehicle_reference(
     }).await.map_err(|e| e.to_string())?
 }
 
-#[cfg(all(target_os = "windows", feature = "xinput-compatibility"))]
+#[cfg(all(target_os = "windows", feature = "fivem-telemetry"))]
 #[tauri::command]
 async fn load_gta_vehicle_reference(
     app: tauri::AppHandle,
@@ -529,7 +529,7 @@ async fn load_gta_vehicle_reference(
     }).await.map_err(|e| e.to_string())?
 }
 
-#[cfg(all(target_os = "windows", feature = "xinput-compatibility"))]
+#[cfg(all(target_os = "windows", feature = "fivem-telemetry"))]
 #[tauri::command]
 async fn start_fivem_telemetry(
     app: tauri::AppHandle,
@@ -563,7 +563,7 @@ async fn start_fivem_telemetry(
     runtime.snapshot()
 }
 
-#[cfg(all(target_os = "windows", feature = "xinput-compatibility"))]
+#[cfg(all(target_os = "windows", feature = "fivem-telemetry"))]
 #[tauri::command]
 async fn stop_fivem_telemetry(
     service: State<'_, controller::ControllerService>,
@@ -589,13 +589,13 @@ async fn stop_fivem_telemetry(
     .map_err(|error| format!("FiveM-Telemetrie konnte nicht sicher beendet werden: {error}"))?
 }
 
-#[cfg(all(target_os = "windows", feature = "xinput-compatibility"))]
+#[cfg(all(target_os = "windows", feature = "fivem-telemetry"))]
 #[tauri::command]
 fn get_fivem_telemetry_snapshot(
     runtime: State<'_, games::telemetry_runtime::FiveMTelemetryRuntime>,
 ) -> Result<games::telemetry_runtime::FiveMTelemetrySnapshot, String> { runtime.snapshot() }
 
-#[cfg(feature = "xinput-compatibility")]
+#[cfg(feature = "fivem-telemetry")]
 #[tauri::command]
 fn set_gta_vehicle_reference_edition(
     runtime: State<'_, games::telemetry_runtime::FiveMTelemetryRuntime>,
@@ -609,7 +609,7 @@ fn set_gta_vehicle_reference_edition(
     runtime.set_reference_edition(edition)
 }
 
-#[cfg(all(target_os = "windows", feature = "xinput-compatibility"))]
+#[cfg(all(target_os = "windows", feature = "fivem-telemetry"))]
 fn replace_file_and_publish_transactionally<F>(
     staged: &std::path::Path,
     target: &std::path::Path,
@@ -679,7 +679,7 @@ fn replace_file_atomically(source: &std::path::Path, destination: &std::path::Pa
     }
 }
 
-#[cfg(all(target_os = "windows", feature = "xinput-compatibility"))]
+#[cfg(all(target_os = "windows", feature = "fivem-telemetry"))]
 #[tauri::command]
 async fn label_fivem_vehicle(
     app: tauri::AppHandle,
@@ -771,14 +771,14 @@ async fn set_game_audio_capture_consent(
     coordinator_result.and(telemetry_result)
 }
 
-#[cfg(feature = "xinput-compatibility")]
+#[cfg(feature = "fivem-telemetry")]
 #[tauri::command]
 async fn get_fivem_process_id() -> Result<Option<u32>, String> {
     tauri::async_runtime::spawn_blocking(games::detection::find_fivem_process_id)
         .await.map_err(|error| format!("FiveM-PID-Erkennung konnte nicht abgeschlossen werden: {error}"))?
 }
 
-#[cfg(feature = "xinput-compatibility")]
+#[cfg(feature = "fivem-telemetry")]
 #[tauri::command]
 async fn is_fivem_running() -> Result<bool, String> {
     tauri::async_runtime::spawn_blocking(games::detection::is_fivem_running)
@@ -979,7 +979,7 @@ pub fn run() {
     // Keep the small runtime state available to the general game-profile
     // consent coordinator. The FiveM network listener itself is feature-gated.
     let telemetry_runtime = games::telemetry_runtime::FiveMTelemetryRuntime::default();
-    #[cfg(feature = "xinput-compatibility")]
+    #[cfg(feature = "fivem-telemetry")]
     if let Err(error) = fivem_bridge::start(
         controller_service.clone(),
         std::sync::Arc::new(telemetry_runtime.clone()),
@@ -1120,24 +1120,38 @@ pub fn run() {
         get_xinput_compatibility_status,
         get_hidhide_recovery_status,
         recover_hidhide_now,
+        #[cfg(feature = "fivem-telemetry")]
         start_fivem_xinput,
+        #[cfg(feature = "fivem-telemetry")]
         install_fivem_driver,
         install_hidhide_driver,
+        #[cfg(feature = "fivem-telemetry")]
         stop_fivem_xinput,
+        #[cfg(feature = "fivem-telemetry")]
         remove_fivem_driver,
+        #[cfg(feature = "fivem-telemetry")]
         get_fivem_xinput_status,
         get_game_profiles,
         set_game_audio_capture_consent,
         get_running_game_profile,
         get_running_compatibility_target,
+        #[cfg(feature = "fivem-telemetry")]
         is_fivem_running,
+        #[cfg(feature = "fivem-telemetry")]
         get_fivem_process_id,
+        #[cfg(feature = "fivem-telemetry")]
         start_fivem_telemetry,
+        #[cfg(feature = "fivem-telemetry")]
         stop_fivem_telemetry,
+        #[cfg(feature = "fivem-telemetry")]
         get_fivem_telemetry_snapshot,
+        #[cfg(feature = "fivem-telemetry")]
         set_gta_vehicle_reference_edition,
+        #[cfg(feature = "fivem-telemetry")]
         import_gta_vehicle_reference,
+        #[cfg(feature = "fivem-telemetry")]
         load_gta_vehicle_reference,
+        #[cfg(feature = "fivem-telemetry")]
         label_fivem_vehicle,
         save_game_profile
     ]);
@@ -1176,7 +1190,7 @@ pub fn run() {
 }
 
 
-#[cfg(all(test, target_os = "windows", feature = "xinput-compatibility"))]
+#[cfg(all(test, target_os = "windows", feature = "fivem-telemetry"))]
 mod vehicle_reference_transaction_tests {
     use super::replace_file_and_publish_transactionally;
     use std::path::PathBuf;
