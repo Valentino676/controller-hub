@@ -204,11 +204,11 @@ internal static class HidHideMask
     public static bool SelfTestGlobalCloakRestoreRequiresOwnedEntry()
     {
         return !ShouldDisableGlobalCloak(true, Array.Empty<string>(), Array.Empty<string>()) &&
-            !ShouldDisableGlobalCloak(true, new[] { @"HID\\VID_054C&PID_0CE6&MI_03\\7&STALE" }, Array.Empty<string>()) &&
-            !ShouldDisableGlobalCloak(true, new[] { @"HID\\VID_054C&PID_0CE6&MI_03\\7&OWNED" },
-                new[] { @"HID\\VID_054C&PID_0CE6&MI_03\\7&OWNED", @"HID\\VID_054C&PID_0CE6&MI_03\\7&USER" }) &&
-            ShouldDisableGlobalCloak(true, new[] { @"HID\\VID_054C&PID_0CE6&MI_03\\7&OWNED" },
-                new[] { @"HID\\VID_054C&PID_0CE6&MI_03\\7&OWNED" });
+            !ShouldDisableGlobalCloak(true, new[] { @"HID\VID_054C&PID_0CE6&MI_03\7&STALE" }, Array.Empty<string>()) &&
+            !ShouldDisableGlobalCloak(true, new[] { @"HID\VID_054C&PID_0CE6&MI_03\7&OWNED" },
+                new[] { @"HID\VID_054C&PID_0CE6&MI_03\7&OWNED", @"HID\VID_054C&PID_0CE6&MI_03\7&USER" }) &&
+            ShouldDisableGlobalCloak(true, new[] { @"HID\VID_054C&PID_0CE6&MI_03\7&OWNED" },
+                new[] { @"HID\VID_054C&PID_0CE6&MI_03\7&OWNED" });
     }
 
     public static bool SelfTestDisconnectedRecoverySkipsDeviceRestart()
