@@ -806,7 +806,7 @@ pub fn run() {
         .manage(VirtualOutputState::default())
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                // Never terminate the helper while FiveM is active.
+                // Never terminate a live virtual-controller helper without confirming its shutdown.
                 api.prevent_close();
                 let output = window.state::<VirtualOutputState>().inner().clone();
                 let app = window.app_handle().clone();
