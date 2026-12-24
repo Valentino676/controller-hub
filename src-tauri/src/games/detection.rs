@@ -108,31 +108,36 @@ pub fn detect_running_compatibility_target(
         })
     }).collect::<Vec<_>>();
 
+    Ok(choose_compatibility_target(matched))
+}
+
+fn choose_compatibility_target(
+    mut matched: Vec<(String, super::compatibility::CompatibilityDecision)>,
+) -> Option<super::compatibility::RunningCompatibilityTarget> {
     if matched.is_empty() {
-        return Ok(None);
+        return None;
     }
 
     // Multiple running games can request different input routes. Choosing the
     // first tasklist row would make routing dependent on process-list order.
-    // Fail closed instead: the frontend must stop virtual XInput whenever the
-    // result is unsupported/ambiguous.
+    // Fail closed instead: the frontend stops virtual XInput for ambiguity.
     let first_strategy = matched[0].1.strategy.clone();
     if matched.iter().any(|(_, decision)| decision.strategy != first_strategy) {
         let names = matched.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", ");
-        return Ok(Some(super::compatibility::RunningCompatibilityTarget {
+        return Some(super::compatibility::RunningCompatibilityTarget {
             executable: names,
             strategy: super::compatibility::InputStrategy::Unsupported,
             reason: "Mehrere erkannte Spiele verlangen unterschiedliche Eingabestrategien. XInput wird zur Vermeidung doppelter Eingaben nicht automatisch gestartet.".into(),
-        }));
+        });
     }
 
     matched.sort_by(|left, right| left.0.to_ascii_lowercase().cmp(&right.0.to_ascii_lowercase()));
     let (executable, decision) = matched.remove(0);
-    Ok(Some(super::compatibility::RunningCompatibilityTarget {
+    Some(super::compatibility::RunningCompatibilityTarget {
         executable,
         strategy: decision.strategy,
         reason: decision.reason,
-    }))
+    })
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -301,5 +306,45 @@ mod process_id_tests {
     fn rejects_invalid_or_zero_pid() {
         assert_eq!(parse_tasklist_csv_row("\"FiveM.exe\",\"abc\""), None);
         assert_eq!(parse_tasklist_csv_row("\"FiveM.exe\",\"0\""), None);
+    }
+}
+
+
+#[cfg(test)]
+mod compatibility_route_tests {
+    use super::choose_compatibility_target;
+    use crate::games::compatibility::{CompatibilityDecision, InputStrategy};
+
+    fn decision(strategy: InputStrategy) -> CompatibilityDecision {
+        CompatibilityDecision {
+            strategy,
+            reason: "test".into(),
+            may_show_playstation_glyphs: false,
+        }
+    }
+
+    #[test]
+    fn conflicting_running_game_routes_fail_closed() {
+        let selected = choose_compatibility_target(vec![
+            ("native.exe".into(), decision(InputStrategy::NativeDualSense)),
+            ("legacy.exe".into(), decision(InputStrategy::XInputCompatibility)),
+        ]).expect("matched targets");
+        assert_eq!(selected.strategy, InputStrategy::Unsupported);
+        assert!(selected.reason.contains("unterschiedliche Eingabestrategien"));
+    }
+
+    #[test]
+    fn multiple_games_with_same_route_keep_that_route() {
+        let selected = choose_compatibility_target(vec![
+            ("legacy-b.exe".into(), decision(InputStrategy::XInputCompatibility)),
+            ("legacy-a.exe".into(), decision(InputStrategy::XInputCompatibility)),
+        ]).expect("matched targets");
+        assert_eq!(selected.strategy, InputStrategy::XInputCompatibility);
+        assert_eq!(selected.executable, "legacy-a.exe");
+    }
+
+    #[test]
+    fn no_verified_game_returns_no_route() {
+        assert!(choose_compatibility_target(Vec::new()).is_none());
     }
 }
