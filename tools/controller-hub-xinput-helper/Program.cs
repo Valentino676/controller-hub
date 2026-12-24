@@ -9,6 +9,23 @@ internal static class Program
 {
     private const int ReportLength = 64;
 
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetNamedPipeClientProcessId(
+        Microsoft.Win32.SafeHandles.SafePipeHandle pipe,
+        out uint clientProcessId);
+
+    private static bool TryGetExpectedClientPid(string pipeName, out int processId)
+    {
+        processId = 0;
+        var parts = pipeName.Split('-');
+        return parts.Length == 4 &&
+            parts[0] == "controllerhub" &&
+            parts[1] == "xinput" &&
+            int.TryParse(parts[2], out processId) &&
+            processId > 0 &&
+            ulong.TryParse(parts[3], out _);
+    }
+
     private static int Main(string[] args)
     {
         if (args.Length == 1 && args[0] == "--self-test") return RunSelfTests();
@@ -33,6 +50,11 @@ internal static class Program
         var startupLog = args[3];
         var appPath = args[5];
         var maskStatePath = args[7];
+        if (!TryGetExpectedClientPid(args[1], out var expectedClientPid))
+        {
+            Console.Error.WriteLine("Ungültiger oder nicht authentifizierbarer Pipe-Name.");
+            return 2;
+        }
 
         try
         {
@@ -55,6 +77,27 @@ internal static class Program
                 PipeOptions.None, 4096, 4096, pipeSecurity);
             using (var connectTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(30)))
                 pipe.WaitForConnectionAsync(connectTimeout.Token).GetAwaiter().GetResult();
+
+            // The pipe DACL limits access to this user SID, but other processes
+            // under the same account could still race the legitimate client.
+            // Bind the connection to the exact parent PID encoded by the app
+            // and verify that PID is running the executable supplied as appPath.
+            if (!GetNamedPipeClientProcessId(pipe.SafePipeHandle, out var clientPid))
+                throw new System.ComponentModel.Win32Exception(
+                    System.Runtime.InteropServices.Marshal.GetLastWin32Error(),
+                    "Der Named-Pipe-Client konnte nicht authentifiziert werden.");
+            if (clientPid != (uint)expectedClientPid)
+                throw new UnauthorizedAccessException("Ein fremder Prozess hat die Helper-Pipe vor Controller Hub geöffnet.");
+            using (var clientProcess = Process.GetProcessById(expectedClientPid))
+            {
+                var clientExecutable = clientProcess.MainModule?.FileName
+                    ?? throw new UnauthorizedAccessException("Der ausführende Controller-Hub-Prozesspfad konnte nicht gelesen werden.");
+                if (!string.Equals(
+                    Path.GetFullPath(clientExecutable),
+                    Path.GetFullPath(appPath),
+                    StringComparison.OrdinalIgnoreCase))
+                    throw new UnauthorizedAccessException("Der Pipe-Client stimmt nicht mit dem erwarteten Controller-Hub-Programm überein.");
+            }
 
             WritePipeLine(pipe, "HELLO:" + Environment.ProcessId);
             var outputForwardingEnabled = 0;
@@ -408,6 +451,9 @@ internal static class Program
     {
         if (!HidHideMask.SelfTestCorruptRecoveryState())
             return Fail("Beschädigte HidHide-Wiederherstellungsdaten wurden nicht sicher beibehalten.");
+        if (!TryGetExpectedClientPid("controllerhub-xinput-123-456789", out var expectedPid) || expectedPid != 123 ||
+            TryGetExpectedClientPid("controllerhub-xinput-invalid-456789", out _))
+            return Fail("Helper-Pipe akzeptiert keine eindeutige erwartete Client-Prozess-ID.");
         if (!HidHideMask.SelfTestDisconnectedRecoverySkipsDeviceRestart())
             return Fail("HidHide-Wiederherstellung ohne angeschlossenen Controller hat unerwartet einen Gerätestart ausgelöst.");
         if (!HidHideMask.SelfTestGlobalCloakRestoreRequiresOwnedEntry())
