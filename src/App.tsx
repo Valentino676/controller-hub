@@ -627,8 +627,29 @@ export default function App() {
               autoStartBusyRef.current = false;
             }
           }
-        } else if (universalMode && !usbDualSenseConnected && !compatibilityRunningRef.current) {
-          setCompatibilityMessage("Warte auf einen verbundenen DualSense per USB …");
+        } else if (universalMode && !usbDualSenseConnected) {
+          if (compatibilityRunningRef.current && autoManagedSessionRef.current && !autoStartBusyRef.current) {
+            // Do not leave a stale virtual gamepad behind after the physical
+            // DualSense disconnects. Only stop sessions that this auto-manager owns.
+            autoStartBusyRef.current = true;
+            try {
+              await invoke("stop_xinput_compatibility");
+              autoStartedSessionRef.current = false;
+              autoManagedSessionRef.current = false;
+              if (mounted) {
+                setCompatibilityRunning(false);
+                setCompatibilityGame(null);
+                setCompatibilityMessage("DualSense getrennt. Die virtuelle XInput-Ausgabe wurde beendet.");
+              }
+            } catch (error) {
+              // Keep ownership flags set so the next poll retries the safe stop.
+              if (mounted) setCompatibilityMessage("DualSense getrennt, aber der virtuelle Controller konnte nicht beendet werden: " + String(error));
+            } finally {
+              autoStartBusyRef.current = false;
+            }
+          } else if (!compatibilityRunningRef.current) {
+            setCompatibilityMessage("Warte auf einen verbundenen DualSense per USB …");
+          }
         }
 
         // FiveM telemetry is independent from the universal XInput mode.
