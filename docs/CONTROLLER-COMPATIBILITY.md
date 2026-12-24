@@ -1,38 +1,37 @@
-# Controller compatibility routing
+# Controller compatibility modes
 
-Controller Hub separates game detection from user-editable controller profiles. The compatibility router is a small capability catalogue used only to decide which input path is safe for a running executable.
+Controller Hub provides two explicit, persistent controller routing modes. The selected mode is independent of user-editable game profiles and of the FiveM adapter.
 
-## Routing rules
+## Universal XInput mode (default)
 
-1. **Verified native DualSense support**: use the physical controller and suppress the virtual XInput device.
-2. **Verified generic gamepad / XInput support**: start the virtual Xbox-compatible device and forward DualSense input.
-3. **Unknown or unsupported capability**: do not create a virtual device. This avoids duplicate input in games that already consume native controller input.
+- The mode is enabled by default and stored in `controller_compatibility.json`.
+- When a supported DualSense is connected over USB, Controller Hub starts its virtual Xbox/XInput output without requiring a known executable or a per-game profile.
+- The virtual controller is available system-wide to games that support XInput. The router no longer gates compatibility on the small GTA/FiveM executable catalogue.
+- Games that do not implement controller input are not given keyboard/mouse emulation; they remain unchanged for this stage.
+- The current helper accepts DualSense USB devices. Bluetooth forwarding is not yet implemented and must not be described as supported.
 
-The executable catalogue lives in `src-tauri/src/games/compatibility.rs`. Add a title only after its controller input path has been verified. Detection is independent of editable user profiles.
+## Native DualSense mode
 
-## Current verified XInput targets
+- Turn Universal XInput mode off in **Profiles → Controller-Kompatibilitätsmodus**.
+- Controller Hub stops the virtual XInput helper and leaves the physical DualSense available to the game.
+- Native controller support, PlayStation glyphs and game-provided DualSense features can then be used where the game and its platform support them.
+- The setting persists across restarts. If helper shutdown fails, the error is surfaced and the app continues trying to stop the owned session safely.
 
-- `GTAIV.exe`
-- `GTAIV_EFLC.exe`
-- `GTA5.exe`
-- `GTA5_Enhanced.exe`
-- FiveM's actual `FiveM_b..._GTAProcess.exe` process
+## Haptics in both modes
 
-The FiveM launcher process by itself is not a game session and does not start XInput.
+The Controller Hub haptic evaluator and its HID output worker are separate from the virtual XInput helper. The worker targets the physical DualSense directly, so Controller Hub effects are not architecturally gated on XInput being enabled.
 
-## Session lifecycle
+This does **not** yet prove seamless simultaneous mixing with a game's own native DualSense output. Native games may send their own HID output reports, and concurrent report arbitration/priority has not been validated. Do not claim that game-native haptics and Controller Hub effects are already mixed without conflicts until that work and physical testing are complete. The required next step is a shared output policy that preserves native game effects and schedules Controller Hub effects without blocking input.
 
-The generic session manager starts the virtual device when a verified XInput target appears. It tolerates three consecutive missing process snapshots before stopping, so a transient Windows process-list miss does not immediately tear down the controller.
+## FiveM adapter
 
-FiveM-specific telemetry remains an optional game adapter. It does not own or decide the generic XInput session.
-
-## Explicit non-goal for this stage
-
-Games that do not provide controller input are intentionally left unchanged. Keyboard/mouse emulation or per-game input translation needs a separate design and must not be mixed into the generic XInput compatibility path.
+FiveM telemetry remains an optional game-specific adapter. It is not responsible for deciding whether the universal XInput helper runs.
 
 ## Validation still required
 
 - Windows CI and helper self-tests.
-- Physical DualSense USB and Bluetooth input validation.
-- Native-input duplicate checks for games added to the catalogue.
-- Game start, loading transition, crash, and clean-exit lifecycle tests.
+- Physical DualSense USB input/output tests in both modes.
+- Verify that native game input is not duplicated when Universal XInput mode is disabled.
+- Verify HID output coexistence and define arbitration for native game haptics.
+- Bluetooth input/output support.
+- Game start, loading transition, crash and clean-exit lifecycle tests.
