@@ -54,6 +54,10 @@ internal static class HidHideMask
             }
             if (!cloakEnabled) args.Add("--cloak-on");
             if (args.Count > 0) Run(cli, args.ToArray());
+            // HidHide applies filter state to device stacks. Restart only the
+            // DualSense HID child nodes so the new cloak is effective without
+            // restarting an arbitrary USB composite parent.
+            RestartDeviceStacks(paths);
             return $"HidHide aktiv. {paths.Count} DualSense-Gerätepfad(e) erkannt; Controller Hub bleibt auf der Ausnahmeliste.";
         }
         catch
@@ -96,7 +100,46 @@ internal static class HidHideMask
             args.Add("--cloak-off");
 
         if (args.Count > 0) Run(cli, args.ToArray());
+        RestartDeviceStacks(state.AddedDevicePaths);
         File.Delete(statePath);
+    }
+
+
+    private static void RestartDeviceStacks(IEnumerable<string> paths)
+    {
+        var systemRoot = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        var pnputil = Path.Combine(systemRoot, "System32", "pnputil.exe");
+        if (!File.Exists(pnputil))
+            throw new InvalidOperationException("pnputil.exe fehlt; die HidHide-Geräteänderung kann nicht sicher aktiviert werden.");
+
+        foreach (var devicePath in paths.Where(path => path.StartsWith(@"HID\\", StringComparison.OrdinalIgnoreCase))
+                     .Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            var start = new ProcessStartInfo(pnputil)
+            {
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true
+            };
+            start.ArgumentList.Add("/restart-device");
+            start.ArgumentList.Add(devicePath);
+            using var process = Process.Start(start)
+                ?? throw new InvalidOperationException("Windows konnte pnputil zum Neustart des DualSense-Gerätestacks nicht starten.");
+            var stdoutTask = process.StandardOutput.ReadToEndAsync();
+            var stderrTask = process.StandardError.ReadToEndAsync();
+            if (!process.WaitForExit(20000))
+            {
+                try { process.Kill(true); } catch { }
+                throw new InvalidOperationException("Der Neustart des DualSense-Gerätestacks hat das Zeitlimit überschritten. Bitte Controller einmal ab- und wieder anstecken.");
+            }
+            var stdout = stdoutTask.GetAwaiter().GetResult();
+            var stderr = stderrTask.GetAwaiter().GetResult();
+            if (process.ExitCode != 0)
+                throw new InvalidOperationException(
+                    "Windows konnte den DualSense-Gerätestack nicht neu starten. Bitte Controller einmal ab- und wieder anstecken. " +
+                    (string.IsNullOrWhiteSpace(stderr) ? stdout.Trim() : stderr.Trim()));
+        }
     }
 
     private static List<string> FindDualSensePaths(JsonElement root)
