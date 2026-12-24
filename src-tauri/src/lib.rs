@@ -259,8 +259,24 @@ async fn start_xinput_compatibility(
 
 #[cfg(feature = "xinput-compatibility")]
 #[tauri::command]
-fn stop_xinput_compatibility(output: State<'_, VirtualOutputState>) -> Result<(), String> {
-    output.stop()
+async fn stop_xinput_compatibility(
+    app: tauri::AppHandle,
+    output: State<'_, VirtualOutputState>,
+) -> Result<String, String> {
+    let output = output.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        output.stop()?;
+        let dir = app.path().app_local_data_dir().map_err(|error| error.to_string())?;
+        let status_path = dir.join("hidhide-recovery-status.txt");
+        if status_path.exists() {
+            return std::fs::read_to_string(status_path)
+                .map(|status| status.trim().to_string())
+                .map_err(|error| format!("HidHide-Wiederherstellungsstatus konnte nicht gelesen werden: {error}"));
+        }
+        Ok("XInput-Helper beendet. Es liegt keine ausstehende HidHide-Wiederherstellung vor.".into())
+    })
+    .await
+    .map_err(|error| format!("XInput-Stopp konnte nicht abgeschlossen werden: {error}"))?
 }
 
 #[cfg(feature = "xinput-compatibility")]
