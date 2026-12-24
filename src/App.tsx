@@ -743,7 +743,7 @@ export default function App() {
 
   const startFiveM = async () => {
     const accepted = window.confirm(
-      "FiveM-XInput-Modus starten?\n\nDafür muss der HIDMaestro-Treiber bereits über Updates geprüft und bei Bedarf installiert worden sein. Windows zeigt für den erhöhten XInput-Helfer eine UAC-Abfrage an. Der Helfer ist in dieser Entwicklungsversion nicht Authenticode-signiert und kann als unbekannter Herausgeber angezeigt werden. Secure Boot und die Windows-Treibersignaturprüfung bleiben aktiviert.\n\nNur fortfahren, wenn du den Start des Helfers ausdrücklich erlaubst."
+      "FiveM-XInput-Modus starten?\n\nDafür müssen HIDMaestro (virtueller Xbox-Controller) und HidHide (Maskierung des physischen DualSense) unter Updates installiert sein. Windows zeigt für den erhöhten XInput-Helfer eine UAC-Abfrage an. Der Helfer ist in dieser Entwicklungsversion nicht Authenticode-signiert und kann als unbekannter Herausgeber angezeigt werden. Secure Boot und die Windows-Treibersignaturprüfung bleiben aktiviert.\n\nNur fortfahren, wenn du den Start des Helfers ausdrücklich erlaubst."
     );
     if (!accepted) return;
     setFivemMessage("FiveM-XInput wird gestartet. Bitte eine mögliche Windows-UAC-Abfrage prüfen …");
