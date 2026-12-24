@@ -367,6 +367,17 @@ async fn recover_hidhide_now(app: tauri::AppHandle) -> Result<String, String> {
 #[tauri::command]
 async fn get_hidhide_recovery_status(app: tauri::AppHandle) -> Result<String, String> {
     #[cfg(target_os = "windows")]
+    {
+        let legacy_state = app.path().app_local_data_dir()
+            .map_err(|error| error.to_string())?
+            .join("hidhide-mask-state.json");
+        if legacy_state.exists() {
+            return Ok(
+                "Alter HidHide-Wiederherstellungsdatensatz aus einer früheren Version in AppData gefunden. Aus Sicherheitsgründen nicht automatisch ausgeführt; bitte manuell prüfen.".into()
+            );
+        }
+    }
+    #[cfg(target_os = "windows")]
     let state_path = controller::virtual_output::hidhide_state_path()?;
     #[cfg(not(target_os = "windows"))]
     let state_path = app.path().app_local_data_dir()
