@@ -53,7 +53,6 @@ internal static class Program
             WritePipeLine(pipe, "HELLO:" + Environment.ProcessId);
 
             var maskStatus = HidHideMask.Enable(appPath, maskStatePath);
-            WritePipeLine(pipe, "MASKED:" + maskStatus);
             try
             {
                 using var context = new HMContext();
@@ -73,7 +72,7 @@ internal static class Program
                 var driverVersion = controller.DriverVersion?.ToString();
                 if (string.IsNullOrWhiteSpace(driverVersion))
                     throw new InvalidOperationException("Die gestartete HIDMaestro-Instanz hat keine aktive Treiberversion gemeldet.");
-                WritePipeLine(pipe, "READY:Treiber vorhanden · Version " + driverVersion);
+                WritePipeLine(pipe, "READY:Treiber vorhanden · Version " + driverVersion + " · " + maskStatus);
 
                 var report = new byte[ReportLength];
                 var stageMetrics = new HelperStageMetrics(startupLog);
