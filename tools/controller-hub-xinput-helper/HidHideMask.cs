@@ -144,21 +144,17 @@ internal static class HidHideMask
             Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86)
         }.Where(path => !string.IsNullOrWhiteSpace(path));
 
-        var isPerMachine = installRoots.Any(root =>
+        var normalizedRoots = installRoots.Select(Path.GetFullPath).ToArray();
+        var installRoot = normalizedRoots.FirstOrDefault(root =>
         {
-            var prefix = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+            var prefix = root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
                 + Path.DirectorySeparatorChar;
             return fullPath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
         });
-        if (!isPerMachine)
+        if (installRoot is null)
             throw new InvalidOperationException(
                 "Erhöhte Controller-Hub-Funktionen benötigen eine Per-Machine-Installation unter Program Files.");
 
-        if ((File.GetAttributes(fullPath) & FileAttributes.ReparsePoint) != 0)
-            throw new InvalidOperationException("Controller-Hub-Anwendungsdatei darf kein Symlink sein.");
-
-        var security = new FileInfo(fullPath)
-            .GetAccessControl(AccessControlSections.Access);
         var untrusted = new HashSet<SecurityIdentifier>
         {
             new(WellKnownSidType.WorldSid, null),
@@ -167,16 +163,57 @@ internal static class HidHideMask
         };
         const FileSystemRights writeRights =
             FileSystemRights.Write | FileSystemRights.Modify | FileSystemRights.FullControl |
-            FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership;
-        foreach (FileSystemAccessRule rule in security.GetAccessRules(true, true, typeof(SecurityIdentifier)))
+            FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership |
+            FileSystemRights.Delete | FileSystemRights.DeleteSubdirectoriesAndFiles |
+            FileSystemRights.CreateFiles | FileSystemRights.CreateDirectories;
+
+        static void RejectUntrustedWriteRules(
+            AuthorizationRuleCollection rules,
+            HashSet<SecurityIdentifier> untrustedSids,
+            FileSystemRights forbiddenRights,
+            string description)
         {
-            if (rule.AccessControlType == AccessControlType.Allow &&
-                rule.IdentityReference is SecurityIdentifier sid &&
-                untrusted.Contains(sid) &&
-                (rule.FileSystemRights & writeRights) != 0)
-                throw new InvalidOperationException(
-                    "Controller-Hub-Anwendungsdatei ist für normale Benutzer beschreibbar.");
+            foreach (FileSystemAccessRule rule in rules)
+            {
+                if (rule.AccessControlType == AccessControlType.Allow &&
+                    rule.IdentityReference is SecurityIdentifier sid &&
+                    untrustedSids.Contains(sid) &&
+                    (rule.FileSystemRights & forbiddenRights) != 0)
+                    throw new InvalidOperationException(
+                        $"Controller-Hub-{description} ist für normale Benutzer beschreibbar.");
+            }
         }
+
+        if ((File.GetAttributes(fullPath) & FileAttributes.ReparsePoint) != 0)
+            throw new InvalidOperationException("Controller-Hub-Anwendungsdatei darf kein Symlink sein.");
+        var fileSecurity = new FileInfo(fullPath)
+            .GetAccessControl(AccessControlSections.Access);
+        RejectUntrustedWriteRules(
+            fileSecurity.GetAccessRules(true, true, typeof(SecurityIdentifier)),
+            untrusted, writeRights, "Programmdatei");
+
+        var currentDirectory = new DirectoryInfo(Path.GetDirectoryName(fullPath)!);
+        while (currentDirectory is not null)
+        {
+            if ((currentDirectory.Attributes & FileAttributes.ReparsePoint) != 0)
+                throw new InvalidOperationException(
+                    "Controller-Hub-Installationsverzeichnisse dürfen keine Junctions oder Symlinks enthalten.");
+            var directorySecurity = currentDirectory
+                .GetAccessControl(AccessControlSections.Access);
+            RejectUntrustedWriteRules(
+                directorySecurity.GetAccessRules(true, true, typeof(SecurityIdentifier)),
+                untrusted, writeRights, "Installationsverzeichnis");
+
+            if (string.Equals(
+                Path.GetFullPath(currentDirectory.FullName).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+                installRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+                StringComparison.OrdinalIgnoreCase))
+                break;
+            currentDirectory = currentDirectory.Parent;
+        }
+
+        if (currentDirectory is null)
+            throw new InvalidOperationException("Program Files-Installationswurzel konnte nicht sicher validiert werden.");
     }
 
     public static void EnsureHelperRuntimeIsProtected()
