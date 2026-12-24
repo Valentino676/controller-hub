@@ -922,7 +922,12 @@ pub fn run() {
     let telemetry_runtime = games::telemetry_runtime::FiveMTelemetryRuntime::default();
     // Both bridge and Tauri state share the same bounded runtime interior.
     // The bridge is independent of the HID input worker.
-    fivem_bridge::start(controller_service.clone(), std::sync::Arc::new(telemetry_runtime.clone()));
+    if let Err(error) = fivem_bridge::start(
+        controller_service.clone(),
+        std::sync::Arc::new(telemetry_runtime.clone()),
+    ) {
+        diagnostics::record("game_bridge", &format!("startup_failed: {error}"));
+    }
 
     diagnostics::record("native", "controller_service_created");
     let builder = tauri::Builder::default()
