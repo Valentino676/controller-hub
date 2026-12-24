@@ -447,37 +447,12 @@ async fn import_gta_vehicle_reference(
             staged.write_all(&raw).map_err(|error| error.to_string())?;
             staged.sync_all().map_err(|error| error.to_string())?;
         }
-        let previous = if target.exists() {
-            Some(std::fs::read(&target).map_err(|error| error.to_string())?)
-        } else {
-            None
-        };
-
-        // Commit disk state first. If publishing the already-validated registry
-        // fails, restore the previous file (or remove the new one) before
-        // returning an error, so disk and memory cannot silently diverge.
-        replace_file_atomically(&temp, &target)?;
-        if let Err(registry_error) = games::vehicle_reference::set_reference_databases(databases) {
-            let rollback_result: Result<(), String> = match previous {
-                Some(previous_bytes) => (|| -> Result<(), String> {
-                    use std::io::Write;
-                    let mut rollback = std::fs::OpenOptions::new()
-                        .write(true)
-                        .create_new(true)
-                        .open(&rollback_temp)
-                        .map_err(|error| error.to_string())?;
-                    rollback.write_all(&previous_bytes).map_err(|error| error.to_string())?;
-                    rollback.sync_all().map_err(|error| error.to_string())?;
-                    drop(rollback);
-                    replace_file_atomically(&rollback_temp, &target)
-                })(),
-                None => std::fs::remove_file(&target).map_err(|error| error.to_string()),
-            };
-            return match rollback_result {
-                Ok(()) => Err(format!("Fahrzeugreferenz-Registry konnte nicht aktualisiert werden; Datei wurde zurückgesetzt: {registry_error}")),
-                Err(rollback_error) => Err(format!("KRITISCH: Registry-Update fehlgeschlagen: {registry_error}; Dateizurücksetzung fehlgeschlagen: {rollback_error}. Rollback-Datei: {}", rollback_temp.display())),
-            };
-        }
+        // Commit disk state and publish the in-memory registry as one
+        // recoverable transaction. A failed registry publish restores the
+        // previous file or removes the newly-created file.
+        replace_file_and_publish_transactionally(&temp, &target, &rollback_temp, || {
+            games::vehicle_reference::set_reference_databases(databases)
+        })?;
         Ok(report)
     }).await.map_err(|e| e.to_string())?
 }
@@ -587,6 +562,46 @@ fn set_gta_vehicle_reference_edition(
         _ => return Err("GTA-Edition muss legacy oder enhanced sein.".into()),
     };
     runtime.set_reference_edition(edition)
+}
+
+#[cfg(target_os = "windows")]
+fn replace_file_and_publish_transactionally<F>(
+    staged: &std::path::Path,
+    target: &std::path::Path,
+    rollback_temp: &std::path::Path,
+    publish: F,
+) -> Result<(), String>
+where
+    F: FnOnce() -> Result<(), String>,
+{
+    let previous = if target.exists() {
+        Some(std::fs::read(target).map_err(|error| error.to_string())?)
+    } else {
+        None
+    };
+    replace_file_atomically(staged, target)?;
+    if let Err(publish_error) = publish() {
+        let rollback_result: Result<(), String> = match previous {
+            Some(previous_bytes) => (|| -> Result<(), String> {
+                use std::io::Write;
+                let mut rollback = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(rollback_temp)
+                    .map_err(|error| error.to_string())?;
+                rollback.write_all(&previous_bytes).map_err(|error| error.to_string())?;
+                rollback.sync_all().map_err(|error| error.to_string())?;
+                drop(rollback);
+                replace_file_atomically(rollback_temp, target)
+            })(),
+            None => std::fs::remove_file(target).map_err(|error| error.to_string()),
+        };
+        return match rollback_result {
+            Ok(()) => Err(format!("Registry-Veröffentlichung fehlgeschlagen; Datei wurde zurückgesetzt: {publish_error}")),
+            Err(rollback_error) => Err(format!("KRITISCH: Registry-Veröffentlichung fehlgeschlagen: {publish_error}; Dateizurücksetzung fehlgeschlagen: {rollback_error}. Rollback-Datei: {}", rollback_temp.display())),
+        };
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "windows")]
