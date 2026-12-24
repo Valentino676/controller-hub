@@ -118,23 +118,30 @@ pub fn detect_running_compatibility_target(
             matched.iter().any(|(executable, _)| executable_matches(pattern, executable))
         });
         if !profile_is_catalogued {
-            let decision = if profile.preferred_strategy == "compatibility" {
-                super::compatibility::decide(
-                    super::compatibility::NativeSupport::VerifiedGenericOnly,
-                    backend_available,
-                )
-            } else {
-                super::compatibility::CompatibilityDecision {
-                    strategy: super::compatibility::InputStrategy::Unsupported,
-                    reason: "Für dieses Spiel gibt es noch keinen verifizierten nativen DualSense-Katalogeintrag. Das Profil bevorzugt native Eingabe; XInput bleibt zur Vermeidung doppelter Controller-Eingaben deaktiviert. Stelle das Profil bei Bedarf ausdrücklich auf Kompatibilitätsmodus.".into(),
-                    may_show_playstation_glyphs: false,
-                }
-            };
+            let decision = profile_fallback_decision(&profile, backend_available);
             matched.push((profile.display_name, decision));
         }
     }
 
     Ok(choose_compatibility_target(matched))
+}
+
+fn profile_fallback_decision(
+    profile: &GameProfile,
+    backend_available: bool,
+) -> super::compatibility::CompatibilityDecision {
+    if profile.preferred_strategy == "compatibility" {
+        super::compatibility::decide(
+            super::compatibility::NativeSupport::VerifiedGenericOnly,
+            backend_available,
+        )
+    } else {
+        super::compatibility::CompatibilityDecision {
+            strategy: super::compatibility::InputStrategy::Unsupported,
+            reason: "Für dieses Spiel gibt es noch keinen verifizierten nativen DualSense-Katalogeintrag. Das Profil bevorzugt native Eingabe; XInput bleibt zur Vermeidung doppelter Controller-Eingaben deaktiviert. Stelle das Profil bei Bedarf ausdrücklich auf Kompatibilitätsmodus.".into(),
+            may_show_playstation_glyphs: false,
+        }
+    }
 }
 
 fn choose_compatibility_target(
@@ -373,5 +380,44 @@ mod compatibility_route_tests {
     #[test]
     fn no_verified_game_returns_no_route() {
         assert!(choose_compatibility_target(Vec::new()).is_none());
+    }
+}
+
+
+#[cfg(test)]
+mod profile_route_tests {
+    use super::profile_fallback_decision;
+    use crate::games::{compatibility::InputStrategy, profile::GameProfile};
+
+    fn profile(preferred_strategy: &str) -> GameProfile {
+        GameProfile {
+            id: "custom-game".into(),
+            display_name: "Custom Game".into(),
+            executable_names: vec!["custom-game.exe".into()],
+            preferred_strategy: preferred_strategy.into(),
+            deadzone_left: 0.08,
+            deadzone_right: 0.08,
+            invert_x: false,
+            invert_y: false,
+            audio_capture_enabled: false,
+        }
+    }
+
+    #[test]
+    fn native_first_profile_blocks_unverified_xinput() {
+        let decision = profile_fallback_decision(&profile("native_first"), true);
+        assert_eq!(decision.strategy, InputStrategy::Unsupported);
+    }
+
+    #[test]
+    fn explicit_compatibility_profile_selects_xinput() {
+        let decision = profile_fallback_decision(&profile("compatibility"), true);
+        assert_eq!(decision.strategy, InputStrategy::XInputCompatibility);
+    }
+
+    #[test]
+    fn compatibility_profile_reports_missing_backend() {
+        let decision = profile_fallback_decision(&profile("compatibility"), false);
+        assert_eq!(decision.strategy, InputStrategy::Unsupported);
     }
 }
