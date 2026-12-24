@@ -246,7 +246,7 @@ struct HapticWorkerHandle {
 
 impl HapticWorkerHandle {
     fn new(
-        output_sender: mpsc::Sender<OutputCommand>,
+        output_sender: mpsc::SyncSender<OutputCommand>,
         learning_enabled: Arc<AtomicBool>,
     ) -> Result<Self, String> {
         let (sender, receiver) = mpsc::sync_channel::<HapticWorkerCommand>(32);
@@ -410,7 +410,7 @@ static OUTPUT_CHANNEL_FAILURE_REPORTED: AtomicBool = AtomicBool::new(false);
 /// Report a disconnected output worker once rather than silently dropping
 /// feedback or flooding diagnostics on repeated haptic events.
 fn send_output_command(
-    sender: &mpsc::Sender<OutputCommand>,
+    sender: &mpsc::SyncSender<OutputCommand>,
     command: OutputCommand,
     source: &'static str,
 ) {
@@ -661,7 +661,7 @@ impl Drop for WorkerHandle {
 
 fn worker_loop(
     receiver: mpsc::Receiver<WorkerCommand>,
-    output_sender: mpsc::Sender<OutputCommand>,
+    output_sender: mpsc::SyncSender<OutputCommand>,
     latest_report: Arc<(Mutex<Option<([u8; 64], std::time::Instant)>>, Condvar)>,
     state_cache: Arc<Mutex<ControllerState>>,
     latency_metrics: Arc<Mutex<LatencyAccumulator>>,
@@ -713,7 +713,7 @@ struct HidRuntime {
     active_product_id: Option<u16>,
     #[cfg(target_os = "windows")]
     next_scan: Instant,
-    output_sender: mpsc::Sender<OutputCommand>,
+    output_sender: mpsc::SyncSender<OutputCommand>,
     latest_report: Arc<(Mutex<Option<([u8; 64], std::time::Instant)>>, Condvar)>,
     latency_metrics: Arc<Mutex<LatencyAccumulator>>,
 }
@@ -722,7 +722,7 @@ impl HidRuntime {
     fn new(
         latest_report: Arc<(Mutex<Option<([u8; 64], std::time::Instant)>>, Condvar)>,
         latency_metrics: Arc<Mutex<LatencyAccumulator>>,
-        output_sender: mpsc::Sender<OutputCommand>,
+        output_sender: mpsc::SyncSender<OutputCommand>,
     ) -> Self {
         Self {
             devices: Vec::new(),
