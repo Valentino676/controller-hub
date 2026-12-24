@@ -2,6 +2,7 @@ pub mod compatibility;
 pub mod profile;
 pub mod detection;
 pub mod audio_features;
+#[cfg(feature = "fivem-telemetry")]
 pub mod audio_source_attribution;
 pub mod process_audio;
 pub mod process_audio_adapter;
