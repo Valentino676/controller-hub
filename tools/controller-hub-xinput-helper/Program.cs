@@ -31,6 +31,9 @@ internal static class Program
         if (args.Length == 1 && args[0] == "--self-test") return RunSelfTests();
         if (args.Length == 2 && args[0] == "--install-driver" && !string.IsNullOrWhiteSpace(args[1]))
             return InstallDriverOnly(args[1]);
+        if (args.Length == 3 && args[0] == "--uninstall-driver" &&
+            !string.IsNullOrWhiteSpace(args[1]) && !string.IsNullOrWhiteSpace(args[2]))
+            return UninstallDriverOnly(args[1], args[2]);
         if (args.Length == 3 && args[0] == "--install-hidhide" &&
             !string.IsNullOrWhiteSpace(args[1]) && !string.IsNullOrWhiteSpace(args[2]))
             return InstallHidHideOnly(args[1], args[2]);
@@ -259,6 +262,46 @@ internal static class Program
             var result = HidHideSetup.Install(installerPath);
             Console.WriteLine(result);
             return result.Contains("Neustart", StringComparison.OrdinalIgnoreCase) ? 3010 : 0;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine(ex.GetType().Name + ": " + ex.Message);
+            return 1;
+        }
+    }
+
+    private static int UninstallDriverOnly(string uninstallerPath, string appPath)
+    {
+        try
+        {
+            if (!new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator))
+                throw new UnauthorizedAccessException("Die HIDMaestro-Deinstallation benötigt Administratorrechte.");
+            HidHideMask.EnsureHelperRuntimeIsProtected();
+            HidHideMask.EnsureControllerHubAppPathIsProtected(appPath);
+            var installerDirectory = Path.GetDirectoryName(uninstallerPath)
+                ?? throw new InvalidOperationException("Uninstaller-Verzeichnis ist ungültig.");
+            var expected = Path.GetFullPath(Path.Combine(installerDirectory, "HIDMaestroUninstall.exe"));
+            if (!string.Equals(Path.GetFullPath(uninstallerPath), expected, StringComparison.OrdinalIgnoreCase) ||
+                !File.Exists(expected) ||
+                (File.GetAttributes(expected) & FileAttributes.ReparsePoint) != 0)
+                throw new InvalidOperationException("HIDMaestro-Uninstaller ist ungültig oder nicht vertrauenswürdig.");
+
+            using var process = Process.Start(new ProcessStartInfo
+            {
+                FileName = expected,
+                UseShellExecute = false,
+                WorkingDirectory = installerDirectory,
+                CreateNoWindow = true
+            }) ?? throw new InvalidOperationException("HIDMaestro-Uninstaller konnte nicht gestartet werden.");
+            if (!process.WaitForExit(120000))
+            {
+                try { process.Kill(true); } catch { }
+                throw new TimeoutException("HIDMaestro-Uninstaller hat nach 120 Sekunden nicht geantwortet.");
+            }
+            if (process.ExitCode != 0)
+                throw new InvalidOperationException($"HIDMaestro-Uninstaller meldet Exitcode {process.ExitCode}.");
+            Console.WriteLine("HIDMaestro-Deinstallation wurde abgeschlossen.");
+            return 0;
         }
         catch (Exception ex)
         {
