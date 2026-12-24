@@ -7,11 +7,61 @@ use std::thread::JoinHandle;
 use super::service::ControllerService;
 
 #[cfg(target_os = "windows")]
+fn windows_program_data_dir() -> Result<std::path::PathBuf, String> {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStringExt;
+
+    #[repr(C)]
+    struct Guid {
+        data1: u32,
+        data2: u16,
+        data3: u16,
+        data4: [u8; 8],
+    }
+
+    const FOLDERID_PROGRAM_DATA: Guid = Guid {
+        data1: 0x62AB5D82,
+        data2: 0xFDC1,
+        data3: 0x4DC3,
+        data4: [0xA9, 0xDD, 0x07, 0x0D, 0x1D, 0x49, 0x5D, 0x97],
+    };
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn SHGetKnownFolderPath(
+            folder_id: *const Guid,
+            flags: u32,
+            token: isize,
+            path: *mut *mut u16,
+        ) -> i32;
+    }
+    #[link(name = "ole32")]
+    extern "system" {
+        fn CoTaskMemFree(memory: *mut c_void);
+    }
+
+    let mut raw_path: *mut u16 = std::ptr::null_mut();
+    let result = unsafe {
+        SHGetKnownFolderPath(&FOLDERID_PROGRAM_DATA, 0, 0, &mut raw_path)
+    };
+    if result < 0 || raw_path.is_null() {
+        return Err(format!("Windows-ProgramData-Pfad konnte nicht ermittelt werden (HRESULT 0x{:08X}).", result as u32));
+    }
+
+    let mut length = 0usize;
+    unsafe {
+        while *raw_path.add(length) != 0 {
+            length += 1;
+        }
+    }
+    let path = unsafe { std::ffi::OsString::from_wide(std::slice::from_raw_parts(raw_path, length)) };
+    unsafe { CoTaskMemFree(raw_path.cast()) };
+    Ok(std::path::PathBuf::from(path))
+}
+
+#[cfg(target_os = "windows")]
 pub fn hidhide_state_path() -> Result<std::path::PathBuf, String> {
-    let program_data = std::env::var_os("ProgramData")
-        .map(std::path::PathBuf::from)
-        .ok_or_else(|| "Windows-ProgramData-Pfad konnte nicht ermittelt werden.".to_string())?;
-    Ok(program_data
+    Ok(windows_program_data_dir()?
         .join("ControllerHub")
         .join("Recovery")
         .join("hidhide-mask-state.json"))
@@ -271,9 +321,7 @@ pub fn start(
     // ACL is created and protected by the elevated PowerShell bootstrap. The
     // normal user account receives read/execute only, so it cannot replace the
     // image after the UAC consent dialog but before Windows loads it.
-    let program_data = std::env::var_os("ProgramData")
-        .map(std::path::PathBuf::from)
-        .ok_or_else(|| "Windows-ProgramData-Pfad konnte nicht ermittelt werden.".to_string())?;
+    let program_data = windows_program_data_dir()?;
     let controller_hub_data = program_data.join("ControllerHub");
     let helper_runtime_dir = controller_hub_data.join("HelperRuntime");
     let recovery_dir = controller_hub_data.join("Recovery");
