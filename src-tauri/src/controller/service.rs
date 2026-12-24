@@ -741,6 +741,12 @@ impl ControllerService {
         self.output.set_vehicle_triggers(throttle, brake)
     }
 
+    /// Forward game-originated XInput vibration directly to the physical
+    /// DualSense output worker. This bypasses the Haptic Intelligence queue.
+    pub fn forward_game_rumble(&self, left: u8, right: u8) -> Result<(), String> {
+        self.output.set_game_rumble(left, right)
+    }
+
     pub fn test_rumble(&self) -> Result<(), String> {
         let (reply, response) = mpsc::sync_channel(1);
         self.output
