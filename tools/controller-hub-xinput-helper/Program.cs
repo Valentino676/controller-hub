@@ -36,20 +36,18 @@ internal static class Program
             return VerifyHidHideInstaller(args[1]);
         if (args.Length == 2 && args[0] == "--restore-hidhide" && !string.IsNullOrWhiteSpace(args[1]))
             return RestoreHidHideOnly(args[1]);
-        if (args.Length != 8 || args[0] != "--pipe" ||
+        if (args.Length != 6 || args[0] != "--pipe" ||
             string.IsNullOrWhiteSpace(args[1]) ||
             args[1].Any(c => !char.IsAsciiLetterOrDigit(c) && c != '-') ||
-            args[2] != "--startup-log" || string.IsNullOrWhiteSpace(args[3]) ||
-            args[4] != "--app-path" || string.IsNullOrWhiteSpace(args[5]) ||
-            args[6] != "--mask-state" || string.IsNullOrWhiteSpace(args[7]))
+            args[2] != "--app-path" || string.IsNullOrWhiteSpace(args[3]) ||
+            args[4] != "--mask-state" || string.IsNullOrWhiteSpace(args[5]))
         {
             Console.Error.WriteLine("Ungültige Startparameter.");
             return 2;
         }
 
-        var startupLog = args[3];
-        var appPath = args[5];
-        var maskStatePath = args[7];
+        var appPath = args[3];
+        var maskStatePath = args[5];
         if (!TryGetExpectedClientPid(args[1], out var expectedClientPid))
         {
             Console.Error.WriteLine("Ungültiger oder nicht authentifizierbarer Pipe-Name.");
@@ -156,7 +154,6 @@ internal static class Program
                 }
 
                 var report = new byte[ReportLength];
-                var stageMetrics = new HelperStageMetrics(startupLog);
                 while (true)
                 {
                     try { pipe.ReadExactly(report); }
@@ -165,16 +162,9 @@ internal static class Program
                     // Measure only work after the complete report reaches the
                     // elevated helper. Aggregation is in-memory; disk I/O occurs
                     // once per reporting window, never on every controller input.
-                    var mappingStarted = Stopwatch.GetTimestamp();
                     var state = MapDualSenseReport(report, profile);
-                    var mappingTicks = Stopwatch.GetTimestamp() - mappingStarted;
                     if (state.HasValue)
-                    {
-                        var submitStarted = Stopwatch.GetTimestamp();
                         controller.SubmitState(state.Value);
-                        var submitTicks = Stopwatch.GetTimestamp() - submitStarted;
-                        stageMetrics.Record(mappingTicks, submitTicks);
-                    }
                 }
             }
             catch (Exception ex)
@@ -198,12 +188,7 @@ internal static class Program
                 }
                 catch (Exception cleanupError)
                 {
-                    try
-                    {
-                        File.AppendAllText(startupLog,
-                            "HIDHIDE_CLEANUP_FAILED: " + cleanupError + Environment.NewLine,
-                            Encoding.UTF8);
-                    }
+                    try { WritePipeLine(pipe, "ERROR:HidHideCleanup:" + cleanupError.Message); }
                     catch { }
                     throw;
                 }
@@ -212,11 +197,6 @@ internal static class Program
         }
         catch (Exception ex)
         {
-            try
-            {
-                File.AppendAllText(startupLog, ex + Environment.NewLine, Encoding.UTF8);
-            }
-            catch { }
             Console.Error.WriteLine(ex);
             return 1;
         }
@@ -309,54 +289,6 @@ internal static class Program
         {
             Console.Error.WriteLine(ex.GetType().Name + ": " + ex.Message);
             return 1;
-        }
-    }
-
-    private sealed class HelperStageMetrics
-    {
-        private readonly string _logPath;
-        private long _samples;
-        private long _mappingTicks;
-        private long _submitTicks;
-        private long _maxMappingTicks;
-        private long _maxSubmitTicks;
-        private long _windowStarted = Stopwatch.GetTimestamp();
-
-        public HelperStageMetrics(string logPath) => _logPath = logPath;
-
-        public void Record(long mappingTicks, long submitTicks)
-        {
-            _samples++;
-            _mappingTicks += mappingTicks;
-            _submitTicks += submitTicks;
-            _maxMappingTicks = Math.Max(_maxMappingTicks, mappingTicks);
-            _maxSubmitTicks = Math.Max(_maxSubmitTicks, submitTicks);
-
-            if (Stopwatch.GetElapsedTime(_windowStarted) < TimeSpan.FromSeconds(5))
-                return;
-
-            var frequency = (double)Stopwatch.Frequency;
-            var mappingAverageMs = _samples == 0 ? 0 : _mappingTicks * 1000.0 / frequency / _samples;
-            var submitAverageMs = _samples == 0 ? 0 : _submitTicks * 1000.0 / frequency / _samples;
-            var mappingMaxMs = _maxMappingTicks * 1000.0 / frequency;
-            var submitMaxMs = _maxSubmitTicks * 1000.0 / frequency;
-            try
-            {
-                File.AppendAllText(_logPath,
-                    $"helper_latency samples={_samples} map_avg_ms={mappingAverageMs:F4} map_max_ms={mappingMaxMs:F4} submit_avg_ms={submitAverageMs:F4} submit_max_ms={submitMaxMs:F4}{Environment.NewLine}",
-                    Encoding.UTF8);
-            }
-            catch
-            {
-                // Diagnostics must never interrupt controller forwarding.
-            }
-
-            _samples = 0;
-            _mappingTicks = 0;
-            _submitTicks = 0;
-            _maxMappingTicks = 0;
-            _maxSubmitTicks = 0;
-            _windowStarted = Stopwatch.GetTimestamp();
         }
     }
 
