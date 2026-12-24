@@ -98,6 +98,17 @@ pub fn recover_hidhide_on_startup(app: &tauri::AppHandle) -> Result<Option<Strin
         return Ok(None);
     }
 
+    // The previous helper may still be running briefly after its client
+    // disappears. Never launch a second elevated recovery helper against a
+    // live session; wait for the process to release its pipe first.
+    for _ in 0..40 {
+        if !helper_process_exists()? { break; }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    if helper_process_exists()? {
+        return Err("Der vorherige XInput-Helper läuft noch. Die HidHide-Wiederherstellung wurde aus Sicherheitsgründen nicht parallel gestartet.".into());
+    }
+
     let helper = app.path()
         .resolve("resources/controller-hub-xinput-helper.exe", tauri::path::BaseDirectory::Resource)
         .map_err(|error| format!("Recovery-Helper konnte nicht gefunden werden: {error}"))?;
