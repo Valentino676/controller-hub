@@ -414,13 +414,24 @@ fn send_output_command(
     command: OutputCommand,
     source: &'static str,
 ) {
-    if sender.send(command).is_err()
-        && !OUTPUT_CHANNEL_FAILURE_REPORTED.swap(true, Ordering::Relaxed)
-    {
-        crate::diagnostics::record_async(
-            "hid_output",
-            &format!("output_worker_channel_disconnected source={source}"),
-        );
+    match sender.try_send(command) {
+        Ok(()) => {}
+        Err(mpsc::TrySendError::Full(_)) => {
+            if !OUTPUT_CHANNEL_FAILURE_REPORTED.swap(true, Ordering::Relaxed) {
+                crate::diagnostics::record_async(
+                    "hid_output",
+                    &format!("output_worker_queue_full source={source}"),
+                );
+            }
+        }
+        Err(mpsc::TrySendError::Disconnected(_)) => {
+            if !OUTPUT_CHANNEL_FAILURE_REPORTED.swap(true, Ordering::Relaxed) {
+                crate::diagnostics::record_async(
+                    "hid_output",
+                    &format!("output_worker_channel_disconnected source={source}"),
+                );
+            }
+        }
     }
 }
 
@@ -558,8 +569,8 @@ impl ControllerService {
         let (reply, response) = mpsc::sync_channel(1);
         self.output
             .sender
-            .send(OutputCommand::ApplyTriggerPreset { name, reply })
-            .map_err(|error| format!("HID-Controller-Dienst ist nicht erreichbar: {error}"))?;
+            .try_send(OutputCommand::ApplyTriggerPreset { name, reply })
+            .map_err(|error| format!("HID-Controller-Dienst ist nicht erreichbar oder ausgelastet: {error}"))?;
         response
             .recv_timeout(Duration::from_secs(2))
             .map_err(|error| format!("Zeitüberschreitung beim Senden des Trigger-Befehls: {error}"))?
@@ -576,7 +587,7 @@ impl ControllerService {
         self.haptics_enabled.store(enabled, Ordering::Release);
         self.haptics_intensity.store(intensity_percent, Ordering::Release);
         if !enabled {
-            self.output.sender.send(OutputCommand::VehicleTriggers { throttle: 0, brake: 0 })
+            self.output.set_vehicle_triggers(0, 0)
                 .map_err(|error| format!("Trigger-Reset beim Deaktivieren fehlgeschlagen: {error}"))?;
         }
         Ok(())
@@ -625,23 +636,22 @@ impl ControllerService {
             return Err("Ungültige Fahrzeug-Triggerdaten.".into());
         }
         if !self.haptics_enabled.load(Ordering::Acquire) {
-            self.output.sender.send(OutputCommand::VehicleTriggers { throttle: 0, brake: 0 })
+            self.output.set_vehicle_triggers(0, 0)
                 .map_err(|error| format!("Trigger-Reset fehlgeschlagen: {error}"))?;
             return Ok(());
         }
         let intensity = f32::from(self.haptics_intensity.load(Ordering::Acquire)) / 100.0;
         let throttle = (throttle.clamp(0.0, 1.0) * intensity * 255.0).round() as u8;
         let brake = (brake.clamp(0.0, 1.0) * intensity * 255.0).round() as u8;
-        self.output.sender.send(OutputCommand::VehicleTriggers { throttle, brake })
-            .map_err(|error| format!("Fahrzeug-Trigger konnten nicht übergeben werden: {error}"))
+        self.output.set_vehicle_triggers(throttle, brake)
     }
 
     pub fn test_rumble(&self) -> Result<(), String> {
         let (reply, response) = mpsc::sync_channel(1);
         self.output
             .sender
-            .send(OutputCommand::TestRumble(reply))
-            .map_err(|error| format!("HID-Controller-Dienst ist nicht erreichbar: {error}"))?;
+            .try_send(OutputCommand::TestRumble(reply))
+            .map_err(|error| format!("HID-Controller-Dienst ist nicht erreichbar oder ausgelastet: {error}"))?;
         response
             .recv_timeout(Duration::from_secs(2))
             .map_err(|error| format!("Zeitüberschreitung beim Starten des Rumble-Tests: {error}"))?
