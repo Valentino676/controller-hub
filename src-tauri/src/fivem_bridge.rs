@@ -17,6 +17,7 @@ const MAX_REQUEST_LINE_BYTES: usize = 256;
 const MAX_REQUESTS_PER_SECOND: u32 = 30;
 const VEHICLE_WATCHDOG: Duration = Duration::from_millis(750);
 const WATCHDOG_TICK: Duration = Duration::from_millis(100);
+const REQUEST_DEADLINE: Duration = Duration::from_secs(2);
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
