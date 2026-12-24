@@ -169,12 +169,18 @@ internal static class HidHideMask
             ReadState(cli, "--cloak-state") == "--cloak-on")
             throw new InvalidOperationException("Der von Controller Hub aktivierte HidHide-Gerätefilter konnte nicht deaktiviert werden.");
 
-        var physicalControllerPresent = state.AddedDevicePaths.Any(path =>
+        using var inventoryAfter = JsonDocument.Parse(Run(cli, "--dev-gaming"));
+        var dualSensePathsAfter = FindDualSensePaths(inventoryAfter.RootElement);
+        var physicalControllerPresent = dualSensePathsAfter.Any(path =>
             path.StartsWith("HID\\", StringComparison.OrdinalIgnoreCase) && IsDevicePresent(path));
+        var dualSenseStillMasked = dualSensePathsAfter.Any(path =>
+            remainingDevicesAfter.Contains(path, StringComparer.OrdinalIgnoreCase));
         File.Delete(statePath);
-        var status = physicalControllerPresent
-            ? "HIDHIDE_RESTORED_VISIBLE: HidHide-Einträge entfernt und der angeschlossene DualSense-Gerätestack neu gestartet. Der physische Controller ist wieder freigegeben."
-            : "HIDHIDE_RESTORED_UNPLUGGED: HidHide-Einträge entfernt und geprüft. Der DualSense ist aktuell nicht angeschlossen/aufgeführt und wird beim nächsten Verbinden wieder sichtbar.";
+        var status = !physicalControllerPresent
+            ? "HIDHIDE_RESTORED_UNPLUGGED: HidHide-Einträge entfernt. Der DualSense ist aktuell nicht angeschlossen/aufgeführt und wird beim nächsten Verbinden wieder sichtbar."
+            : dualSenseStillMasked
+                ? "HIDHIDE_RESTORED_USER_MASKED: Die von Controller Hub hinzugefügten Einträge wurden entfernt. Ein bereits vorher bestehender HidHide-Eintrag maskiert den angeschlossenen DualSense weiterhin; Controller Hub hat diese Benutzereinstellung unverändert gelassen."
+                : "HIDHIDE_RESTORED_VISIBLE: HidHide-Einträge entfernt und der angeschlossene DualSense-Gerätestack neu gestartet. Der physische Controller ist wieder freigegeben.";
         var statusPath = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(statePath))!, "hidhide-recovery-status.txt");
         File.WriteAllText(statusPath, status, System.Text.Encoding.UTF8);
         return status;
