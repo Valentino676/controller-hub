@@ -54,9 +54,9 @@ internal static class HidHideMask
             }
             if (!cloakEnabled) args.Add("--cloak-on");
             if (args.Count > 0) Run(cli, args.ToArray());
-            // HidHide applies filter state to device stacks. Restart only the
-            // DualSense HID child nodes so the new cloak is effective without
-            // restarting an arbitrary USB composite parent.
+            // HidHide requires the HID child and its exact USB base-container
+            // instance to be hidden for XInput clients. Restart only paths
+            // returned for the matched DualSense, never an unrelated USB parent.
             RestartDeviceStacks(paths);
             return $"HidHide aktiv. {paths.Count} DualSense-Gerätepfad(e) erkannt; Controller Hub bleibt auf der Ausnahmeliste.";
         }
@@ -112,7 +112,9 @@ internal static class HidHideMask
         if (!File.Exists(pnputil))
             throw new InvalidOperationException("pnputil.exe fehlt; die HidHide-Geräteänderung kann nicht sicher aktiviert werden.");
 
-        foreach (var devicePath in paths.Where(path => path.StartsWith("HID\\", StringComparison.OrdinalIgnoreCase))
+        foreach (var devicePath in paths.Where(path =>
+                         path.StartsWith("HID\\", StringComparison.OrdinalIgnoreCase) ||
+                         path.StartsWith("USB\\", StringComparison.OrdinalIgnoreCase))
                      .Distinct(StringComparer.OrdinalIgnoreCase))
         {
             var start = new ProcessStartInfo(pnputil)
@@ -161,9 +163,11 @@ internal static class HidHideMask
                     present.ValueKind == JsonValueKind.False) continue;
                 result.Add(path);
 
-                // Some XInput devices expose a companion XUSB node. Include it
-                // only when the inventory explicitly reports one; do not hide
-                // an arbitrary USB parent of this composite HID device.
+                // HidHide requires the USB base-container instance as well as
+                // the HID child for XInput clients, which can open the parent
+                // path and bypass a HID-child-only cloak.
+                var baseContainerPath = GetString(device, "baseContainerDeviceInstancePath");
+                if (!string.IsNullOrWhiteSpace(baseContainerPath)) result.Add(baseContainerPath);
                 var xusbPath = GetString(device, "xusbDeviceInstancePath");
                 if (!string.IsNullOrWhiteSpace(xusbPath)) result.Add(xusbPath);
             }
