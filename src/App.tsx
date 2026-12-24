@@ -174,12 +174,16 @@ export default function App() {
   const [hardwareMessage, setHardwareMessage] = useState("");
   const [fivemRunning, setFivemRunning] = useState(false);
   const [compatibilityRunning, setCompatibilityRunning] = useState(false);
+  const [universalXInputEnabled, setUniversalXInputEnabled] = useState(true);
+  const [compatibilitySettingsLoading, setCompatibilitySettingsLoading] = useState(true);
+  const [compatibilitySettingsBusy, setCompatibilitySettingsBusy] = useState(false);
   const [compatibilityGame, setCompatibilityGame] = useState<string | null>(null);
   const [compatibilityMessage, setCompatibilityMessage] = useState("");
+  const universalXInputEnabledRef = useRef(universalXInputEnabled);
+  universalXInputEnabledRef.current = universalXInputEnabled;
   const compatibilityRunningRef = useRef(compatibilityRunning);
   compatibilityRunningRef.current = compatibilityRunning;
   const autoStartBusyRef = useRef(false);
-  const manualCompatibilityDisabledRef = useRef(false);
   const autoStartedSessionRef = useRef(false);
   const autoManagedSessionRef = useRef(false);
   const fivemRunningRef = useRef(fivemRunning);
@@ -392,6 +396,52 @@ export default function App() {
     }
   };
 
+  const persistCompatibilityMode = async (enabled: boolean) => {
+    if (compatibilitySettingsBusy) return;
+    setCompatibilitySettingsBusy(true);
+    setCompatibilityMessage("");
+    try {
+      await invoke("save_controller_compatibility_settings", { settings: { universalXInputEnabled: enabled } });
+      universalXInputEnabledRef.current = enabled;
+      setUniversalXInputEnabled(enabled);
+      if (!enabled) {
+        await invoke("stop_xinput_compatibility");
+        autoStartedSessionRef.current = false;
+        autoManagedSessionRef.current = false;
+        setCompatibilityRunning(false);
+        setCompatibilityGame(null);
+        setCompatibilityMessage("Nativer DualSense-Modus aktiv. Der virtuelle Xbox-Controller wurde beendet.");
+      } else {
+        autoStartedSessionRef.current = false;
+        setCompatibilityMessage("Universeller XInput-Modus aktiviert. Warte auf den DualSense …");
+      }
+    } catch (error) {
+      setCompatibilityMessage("Kompatibilitätsmodus konnte nicht geändert werden: " + String(error));
+      try {
+        const saved = await invoke<{ universalXInputEnabled: boolean }>("get_controller_compatibility_settings");
+        universalXInputEnabledRef.current = saved.universalXInputEnabled;
+        setUniversalXInputEnabled(saved.universalXInputEnabled);
+      } catch { /* retain the last confirmed UI state */ }
+    } finally {
+      setCompatibilitySettingsBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    let mounted = true;
+    void invoke<{ universalXInputEnabled: boolean }>("get_controller_compatibility_settings")
+      .then((settings) => {
+        if (!mounted) return;
+        universalXInputEnabledRef.current = settings.universalXInputEnabled;
+        setUniversalXInputEnabled(settings.universalXInputEnabled);
+      })
+      .catch((error) => {
+        if (mounted) setCompatibilityMessage("Kompatibilitätseinstellung konnte nicht geladen werden: " + String(error));
+      })
+      .finally(() => { if (mounted) setCompatibilitySettingsLoading(false); });
+    return () => { mounted = false; };
+  }, []);
+
   useEffect(() => {
     let mounted = true;
     const diagnostic = (component: string, message: string) => {
@@ -511,82 +561,75 @@ export default function App() {
       });
 
     let gameDetectionBusy = false;
-    // Keep a short grace window for transient Windows process-list misses.
-    // Only verified compatibility targets are eligible for automatic XInput.
-    let consecutiveCompatibilityMisses = 0;
     let fiveMTelemetryStarted = false;
-    const COMPATIBILITY_MISSES_BEFORE_STOP = 3;
     const refreshActiveGame = async () => {
       if (gameDetectionBusy) return;
       gameDetectionBusy = true;
       try {
-        const [profile, compatibilityTarget, fiveMDetected] = await Promise.all([
+        const [profile, fiveMDetected, controllerState] = await Promise.all([
           invoke<GameProfile | null>("get_running_game_profile"),
-          invoke<{ executable: string; strategy: "native_dual_sense" | "x_input_compatibility" | "unsupported"; reason: string } | null>("get_running_compatibility_target"),
           FIVEM_ENABLED ? invoke<boolean>("is_fivem_running") : Promise.resolve(false),
+          invoke<ControllerState>("get_controller_state"),
         ]);
         if (!mounted) return;
         setActiveGameProfile(profile);
 
-        const needsXInput = compatibilityTarget?.strategy === "x_input_compatibility";
-        if (needsXInput) {
-          consecutiveCompatibilityMisses = 0;
-          if (!manualCompatibilityDisabledRef.current && !autoStartedSessionRef.current && !autoStartBusyRef.current) {
+        // Universal mode is system-wide and deliberately independent of a
+        // curated executable list. It stays ready for any XInput-capable game.
+        const universalMode = universalXInputEnabledRef.current;
+        if (universalMode && controllerState.devices.length > 0) {
+          if (!autoStartedSessionRef.current && !autoStartBusyRef.current) {
             autoStartBusyRef.current = true;
             autoStartedSessionRef.current = true;
-            setCompatibilityMessage(`${compatibilityTarget.executable} erkannt. XInput-Kompatibilität wird gestartet …`);
+            setCompatibilityMessage("DualSense erkannt. Universelle XInput-Ausgabe wird gestartet …");
             try {
               const result = await invoke<string>("start_xinput_compatibility");
               autoManagedSessionRef.current = true;
               if (mounted) {
                 setCompatibilityRunning(true);
-                setCompatibilityGame(compatibilityTarget.executable);
-                setCompatibilityMessage("Automatisch gestartet: " + result);
+                setCompatibilityGame("Systemweit");
+                setCompatibilityMessage("Universelle XInput-Ausgabe aktiv: " + result);
               }
             } catch (error) {
               autoStartedSessionRef.current = false;
               if (mounted) {
                 setCompatibilityRunning(false);
                 setCompatibilityGame(null);
-                setCompatibilityMessage("Automatischer XInput-Start fehlgeschlagen: " + String(error));
+                setCompatibilityMessage("XInput-Ausgabe konnte nicht gestartet werden: " + String(error));
               }
             } finally {
               autoStartBusyRef.current = false;
             }
           }
-        } else {
-          consecutiveCompatibilityMisses += 1;
-          if (consecutiveCompatibilityMisses >= COMPATIBILITY_MISSES_BEFORE_STOP) {
-            autoStartedSessionRef.current = false;
-            manualCompatibilityDisabledRef.current = false;
-            if (compatibilityRunningRef.current && !autoStartBusyRef.current && autoManagedSessionRef.current) {
-              autoStartBusyRef.current = true;
-              try {
-                await invoke("stop_xinput_compatibility");
-                autoManagedSessionRef.current = false;
-                if (mounted) {
-                  setCompatibilityRunning(false);
-                  setCompatibilityGame(null);
-                  setCompatibilityMessage("Kein unterstütztes Spiel mehr erkannt. XInput wurde gestoppt.");
-                }
-              } catch (error) {
-                if (mounted) setCompatibilityMessage("Automatisches Stoppen fehlgeschlagen: " + String(error));
-              } finally {
-                autoStartBusyRef.current = false;
+        } else if (!universalMode) {
+          autoStartedSessionRef.current = false;
+          if (compatibilityRunningRef.current && !autoStartBusyRef.current) {
+            autoStartBusyRef.current = true;
+            try {
+              await invoke("stop_xinput_compatibility");
+              autoManagedSessionRef.current = false;
+              if (mounted) {
+                setCompatibilityRunning(false);
+                setCompatibilityGame(null);
               }
+            } catch (error) {
+              if (mounted) setCompatibilityMessage("Virtueller Controller konnte nicht beendet werden: " + String(error));
+            } finally {
+              autoStartBusyRef.current = false;
             }
           }
+        } else if (controllerState.devices.length === 0 && !compatibilityRunningRef.current) {
+          setCompatibilityMessage("Warte auf einen verbundenen DualSense per USB …");
         }
 
-        // FiveM telemetry remains a separate game adapter. It never decides
-        // whether the generic XInput compatibility layer is started.
-        if (FIVEM_ENABLED && fiveMDetected && needsXInput && !fiveMTelemetryStarted) {
+        // FiveM telemetry is independent from the universal XInput mode.
+        if (FIVEM_ENABLED && fiveMDetected && !fiveMTelemetryStarted) {
           try {
             const snapshot = await invoke<FiveMTelemetrySnapshot>("start_fivem_telemetry");
             fiveMTelemetryStarted = true;
             if (mounted) { setTelemetry(snapshot); setTelemetryMessage(""); }
           } catch (telemetryError) {
-            if (mounted) setTelemetryMessage("FiveM erkannt, aber Audio-Telemetrie konnte nicht gestartet werden: " + String(telemetryError));
+            if (mounted) setTelemetryMessage("FiveM erkannt, aber Telemetrie konnte nicht gestartet werden: " + String(telemetryError));
           }
         } else if (FIVEM_ENABLED && !fiveMDetected && fiveMTelemetryStarted) {
           try {
@@ -1186,29 +1229,20 @@ export default function App() {
             {profileError && <p className="profile-error">{profileError}</p>}
             <section className="tester-card tester-output-card">
               <div className="tester-card-heading">
-                <div><div className="console-eyebrow">UNIVERSAL CONTROLLER COMPATIBILITY</div><h2>Automatische Controller-Kompatibilität</h2></div>
-                <span className={"tester-output-tag " + (compatibilityRunning ? "channel-state" : "")}>{compatibilityRunning ? "AKTIV" : "BEREIT"}</span>
+                <div><div className="console-eyebrow">UNIVERSAL CONTROLLER COMPATIBILITY</div><h2>Controller-Kompatibilitätsmodus</h2></div>
+                <span className={"tester-output-tag " + (compatibilityRunning ? "channel-state" : "")}>{compatibilityRunning ? "XINPUT AKTIV" : universalXInputEnabled ? "BEREIT" : "NATIV"}</span>
               </div>
               <p className="tester-footnote">
-                Controller Hub erkennt verifizierte Spiele automatisch. Wenn ein Spiel einen generischen Gamepad-Eingang erwartet, wird der DualSense als virtueller Xbox-Controller bereitgestellt. Spiele ohne bestätigte Controller-Kompatibilität bleiben vorerst unverändert.
+                Aktiviert die systemweite virtuelle Xbox-Steuerung für alle Spiele, die XInput unterstützen – unabhängig von einer Spieleliste. Deaktiviert nutzt den physischen DualSense direkt und beendet die virtuelle Ausgabe.
               </p>
-              {compatibilityGame && <p className="output-feedback">Aktives Spiel: {compatibilityGame}</p>}
+              <div className="tester-card-heading">
+                <div><strong>{universalXInputEnabled ? "Universeller XInput-Modus" : "Native DualSense-Unterstützung"}</strong><p className="tester-footnote">{universalXInputEnabled ? "Der virtuelle Xbox-Controller wird bei verbundenem DualSense automatisch gestartet." : "Die virtuelle Xbox-Ausgabe bleibt aus. Native Controller-Unterstützung des Spiels kann verwendet werden."}</p></div>
+                <button className={"haptic-v2-switch " + (universalXInputEnabled ? "on" : "")} role="switch" aria-checked={universalXInputEnabled} aria-label="Universelle XInput-Kompatibilität aktivieren oder deaktivieren" disabled={compatibilitySettingsLoading || compatibilitySettingsBusy} onClick={() => void persistCompatibilityMode(!universalXInputEnabled)}>
+                  <span />
+                </button>
+              </div>
+              {compatibilityGame && compatibilityRunning && <p className="output-feedback">Ausgabe: {compatibilityGame}</p>}
               {compatibilityMessage && <p className="output-feedback">{compatibilityMessage}</p>}
-              {compatibilityRunning && <div className="output-actions">
-                <button className="test-action" onClick={async () => {
-                  try {
-                    await invoke("stop_xinput_compatibility");
-                    autoManagedSessionRef.current = false;
-                    autoStartedSessionRef.current = false;
-                    manualCompatibilityDisabledRef.current = true;
-                    setCompatibilityRunning(false);
-                    setCompatibilityGame(null);
-                    setCompatibilityMessage("XInput-Kompatibilität manuell gestoppt.");
-                  } catch (error) {
-                    setCompatibilityMessage("Stoppen fehlgeschlagen: " + String(error));
-                  }
-                }}>Kompatibilität stoppen</button>
-              </div>}
             </section>
             {FIVEM_ENABLED && <section className="tester-card tester-output-card profile-fivem-card">
               <div className="tester-card-heading">
