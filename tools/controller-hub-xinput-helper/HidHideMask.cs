@@ -176,10 +176,10 @@ internal static class HidHideMask
         var dualSenseStillMasked = dualSensePathsAfter.Any(path =>
             remainingDevicesAfter.Contains(path, StringComparer.OrdinalIgnoreCase));
         var status = !physicalControllerPresent
-            ? "HIDHIDE_RESTORED_UNPLUGGED: HidHide-Einträge entfernt. Der DualSense ist aktuell nicht angeschlossen/aufgeführt und wird beim nächsten Verbinden wieder sichtbar."
+            ? "HIDHIDE_RESTORED_UNPLUGGED: Controller-Hub-eigene HidHide-Einträge entfernt. Aktuell wurde kein angeschlossener DualSense-PnP-Knoten nachgewiesen."
             : dualSenseStillMasked
-                ? "HIDHIDE_RESTORED_USER_MASKED: Die von Controller Hub hinzugefügten Einträge wurden entfernt. Ein bereits vorher bestehender HidHide-Eintrag maskiert den angeschlossenen DualSense weiterhin; Controller Hub hat diese Benutzereinstellung unverändert gelassen."
-                : "HIDHIDE_RESTORED_VISIBLE: HidHide-Einträge entfernt und der angeschlossene DualSense-Gerätestack neu gestartet. Der physische Controller ist wieder freigegeben.";
+                ? "HIDHIDE_RESTORED_USER_MASKED: Controller-Hub-eigene Einträge entfernt. Mindestens eine bereits vorher vorhandene HidHide-Regel betrifft weiterhin den DualSense."
+                : "HIDHIDE_RESTORED_RULES_REMOVED_PNP_PRESENT: Controller-Hub-eigene HidHide-Regeln entfernt und DualSense-PnP-Knoten nach dem Gerätestack-Neustart wieder vorhanden. Ein erfolgreicher Zugriff aus jeder Anwendung ist damit nicht bestätigt.";
         var statusPath = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(statePath))!, "hidhide-recovery-status.txt");
         File.WriteAllText(statusPath, status, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
         File.Delete(statePath);
@@ -202,22 +202,30 @@ internal static class HidHideMask
         Func<string, bool> isPresent,
         Action<string> restart)
     {
-        foreach (var devicePath in paths.Where(path =>
-                         path.StartsWith("HID\\", StringComparison.OrdinalIgnoreCase) ||
-                         path.StartsWith("USB\\", StringComparison.OrdinalIgnoreCase))
-                     .Distinct(StringComparer.OrdinalIgnoreCase))
+        foreach (var devicePath in paths
+                     .Where(IsSupportedDualSenseInstancePath)
+                     .Distinct(StringComparer.OrdinalIgnoreCase)
+                     .OrderBy(path => path.StartsWith("USB\\", StringComparison.OrdinalIgnoreCase) ? 0 : 1))
         {
             if (isPresent(devicePath)) restart(devicePath);
         }
     }
 
+    private static bool IsSupportedDualSenseInstancePath(string path) =>
+        !string.IsNullOrWhiteSpace(path) &&
+        Regex.IsMatch(path,
+            @"^(HID|USB)\\VID_054C&PID_(0CE6|0DF2)(?:&[^\\]+)*\\[^\\]+$",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
     private static void RestartDeviceStacks(IEnumerable<string> paths)
     {
-        var candidates = paths.Where(path =>
-                path.StartsWith("HID\\", StringComparison.OrdinalIgnoreCase) ||
-                path.StartsWith("USB\\", StringComparison.OrdinalIgnoreCase))
-            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        if (!candidates.Any(IsDevicePresent)) return;
+        var candidates = paths
+            .Where(IsSupportedDualSenseInstancePath)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(path => path.StartsWith("USB\\", StringComparison.OrdinalIgnoreCase) ? 0 : 1)
+            .ToArray();
+        var presentBefore = candidates.Where(IsDevicePresent).ToArray();
+        if (presentBefore.Length == 0) return;
 
         var systemRoot = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
         var pnputil = Path.Combine(systemRoot, "System32", "pnputil.exe");
@@ -248,9 +256,23 @@ internal static class HidHideMask
             var stderr = stderrTask.GetAwaiter().GetResult();
             if (process.ExitCode != 0)
                 throw new InvalidOperationException(
-                    "Windows konnte den DualSense-Gerätestack nicht neu starten. Bitte Controller einmal ab- und wieder anstecken. " +
+                    "Windows konnte den validierten DualSense-Geräteknoten nicht neu starten. Bitte Controller einmal ab- und wieder anstecken. " +
                     (string.IsNullOrWhiteSpace(stderr) ? stdout.Trim() : stderr.Trim()));
         });
+
+        // PnPUtil's zero exit code only confirms that the command completed.
+        // Confirm that every previously present target node has re-enumerated.
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        var missing = presentBefore.Where(path => !IsDevicePresent(path)).ToArray();
+        while (missing.Length > 0 && DateTime.UtcNow < deadline)
+        {
+            Thread.Sleep(100);
+            missing = presentBefore.Where(path => !IsDevicePresent(path)).ToArray();
+        }
+        if (missing.Length > 0)
+            throw new InvalidOperationException(
+                "Windows hat nach dem PnP-Neustart nicht alle zuvor vorhandenen DualSense-Geräteknoten erneut bereitgestellt: " +
+                string.Join("; ", missing) + ". Die Wiederherstellung bleibt offen; bitte Controller ab- und wieder anstecken.");
     }
 
     private static List<string> FindDualSensePaths(JsonElement root)
@@ -265,9 +287,7 @@ internal static class HidHideMask
             {
                 var path = GetString(device, "deviceInstancePath");
                 if (string.IsNullOrWhiteSpace(path)) continue;
-                var isDualSense = path.Contains("VID_054C&PID_0CE6", StringComparison.OrdinalIgnoreCase) ||
-                                  path.Contains("VID_054C&PID_0DF2", StringComparison.OrdinalIgnoreCase);
-                if (!isDualSense) continue;
+                if (!IsSupportedDualSenseInstancePath(path)) continue;
                 if (device.TryGetProperty("present", out var present) &&
                     present.ValueKind == JsonValueKind.False) continue;
                 result.Add(path);
@@ -276,9 +296,11 @@ internal static class HidHideMask
                 // the HID child for XInput clients, which can open the parent
                 // path and bypass a HID-child-only cloak.
                 var baseContainerPath = GetString(device, "baseContainerDeviceInstancePath");
-                if (!string.IsNullOrWhiteSpace(baseContainerPath)) result.Add(baseContainerPath);
-                var xusbPath = GetString(device, "xusbDeviceInstancePath");
-                if (!string.IsNullOrWhiteSpace(xusbPath)) result.Add(xusbPath);
+                if (IsSupportedDualSenseInstancePath(baseContainerPath ?? string.Empty))
+                    result.Add(baseContainerPath!);
+                // Do not cloak an arbitrary XUSB companion path: it can refer
+                // to a virtual Xbox node rather than the physical Sony device.
+                // Only exact Sony HID/USB instance IDs are eligible here.
             }
         }
         return result.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
