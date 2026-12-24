@@ -182,6 +182,19 @@ test('Windows validation runs tests for universal XInput and FiveM feature sets'
   assert.match(workflow, /cargo test --locked --manifest-path src-tauri\/Cargo\.toml --features fivem-xinput/);
 });
 
+test('elevated operations require a protected per-machine installation', () => {
+  const config = readFileSync(resolve('src-tauri/tauri.conf.json'), 'utf8');
+  const virtualOutput = readFileSync(resolve('src-tauri/src/controller/virtual_output.rs'), 'utf8');
+  const helper = readFileSync(resolve('tools/controller-hub-xinput-helper/HidHideMask.cs'), 'utf8');
+  const program = readFileSync(resolve('tools/controller-hub-xinput-helper/Program.cs'), 'utf8');
+  assert.match(config, /"installMode":\s*"perMachine"/);
+  assert.match(virtualOutput, /ensure_per_machine_install/);
+  assert.match(helper, /EnsureControllerHubAppPathIsProtected/);
+  assert.match(helper, /ProgramFilesX86/);
+  assert.match(program, /args\.Length == 2 && args\[0\] == "--install-driver"/);
+  assert.match(program, /args\.Length == 3 && args\[0\] == "--restore-hidhide"/);
+});
+
 test('development updates require an explicit publish marker or manual dispatch', () => {
   const workflow = readFileSync(resolve('.github/workflows/dev-update.yml'), 'utf8');
   assert.match(
