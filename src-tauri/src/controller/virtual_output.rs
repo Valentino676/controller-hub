@@ -619,6 +619,193 @@ fn powershell_executable() -> Result<std::path::PathBuf, String> {
 }
 
 #[cfg(target_os = "windows")]
+#[derive(serde::Deserialize)]
+struct ElevatedHelperCommandResult {
+    exit_code: i32,
+    stdout: String,
+    stderr: String,
+}
+
+#[cfg(target_os = "windows")]
+fn quote_windows_argument(value: &str) -> String {
+    let mut quoted = String::from("\"");
+    let mut backslashes = 0usize;
+    for character in value.chars() {
+        match character {
+            '\\\\' => backslashes += 1,
+            '\"' => {
+                quoted.push_str(&"\\\\".repeat(backslashes * 2 + 1));
+                quoted.push('\"');
+                backslashes = 0;
+            }
+            _ => {
+                quoted.push_str(&"\\\\".repeat(backslashes));
+                backslashes = 0;
+                quoted.push(character);
+            }
+        }
+    }
+    quoted.push_str(&"\\\\".repeat(backslashes * 2));
+    quoted.push('\"');
+    quoted
+}
+
+#[cfg(target_os = "windows")]
+fn ps_single_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "''"))
+}
+
+#[cfg(target_os = "windows")]
+fn run_elevated_helper_command(
+    app: &tauri::AppHandle,
+    arguments: &[String],
+) -> Result<ElevatedHelperCommandResult, String> {
+    use std::process::Command;
+    use tauri::Manager;
+
+    if arguments.is_empty() {
+        return Err("Es wurde kein Helper-Befehl angegeben.".into());
+    }
+    let resource_dir = app.path().resource_dir().map_err(|error| error.to_string())?;
+    let candidates = [
+        resource_dir.join("controller-hub-xinput-helper.exe"),
+        resource_dir.join("resources").join("controller-hub-xinput-helper.exe"),
+    ];
+    let source = candidates.iter().find(|candidate| candidate.is_file()).cloned()
+        .ok_or_else(|| format!(
+            "Der Controller-Hub-Helper fehlt. Geprüft: {}",
+            candidates.iter().map(|candidate| candidate.display().to_string()).collect::<Vec<_>>().join("; ")
+        ))?;
+
+    let program_data = windows_program_data_dir()?;
+    let root = program_data.join("ControllerHub");
+    let runtime = root.join("HelperRuntime");
+    let recovery = root.join("Recovery");
+    let staged = runtime.join("controller-hub-xinput-helper.exe");
+    let result_file = runtime.join("helper-command-result.json");
+    let stdout_file = runtime.join("helper-command-stdout.txt");
+    let stderr_file = runtime.join("helper-command-stderr.txt");
+
+    let escaped_source = ps_single_quote(&source.to_string_lossy());
+    let escaped_runtime = ps_single_quote(&runtime.to_string_lossy());
+    let escaped_recovery = ps_single_quote(&recovery.to_string_lossy());
+    let escaped_staged = ps_single_quote(&staged.to_string_lossy());
+    let escaped_result = ps_single_quote(&result_file.to_string_lossy());
+    let escaped_stdout = ps_single_quote(&stdout_file.to_string_lossy());
+    let escaped_stderr = ps_single_quote(&stderr_file.to_string_lossy());
+    let ps_arguments = arguments.iter()
+        .map(|argument| ps_single_quote(&quote_windows_argument(argument)))
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    let inner = r#"
+$ErrorActionPreference = 'Stop'
+$source = __SOURCE__
+$runtime = __RUNTIME__
+$recovery = __RECOVERY__
+$staged = __STAGED__
+$resultFile = __RESULT__
+$stdoutFile = __STDOUT__
+$stderrFile = __STDERR__
+$arguments = @(__ARGUMENTS__)
+
+function Protect-Directory([string]$path) {
+    if (Test-Path -LiteralPath $path) {
+        $item = Get-Item -LiteralPath $path -Force
+        if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "Protected directory must not be a junction or symbolic link: $path"
+        }
+    } else {
+        [System.IO.Directory]::CreateDirectory($path) | Out-Null
+    }
+    $acl = New-Object System.Security.AccessControl.DirectorySecurity
+    $acl.SetAccessRuleProtection($true, $false)
+    $admins = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544')
+    $system = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-18')
+    $users = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-545')
+    $inherit = [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit
+    $acl.SetOwner($admins)
+    $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($admins, [System.Security.AccessControl.FileSystemRights]::FullControl, $inherit, [System.Security.AccessControl.PropagationFlags]::None, [System.Security.AccessControl.AccessControlType]::Allow)) | Out-Null
+    $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($system, [System.Security.AccessControl.FileSystemRights]::FullControl, $inherit, [System.Security.AccessControl.PropagationFlags]::None, [System.Security.AccessControl.AccessControlType]::Allow)) | Out-Null
+    $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($users, [System.Security.AccessControl.FileSystemRights]::ReadAndExecute, $inherit, [System.Security.AccessControl.PropagationFlags]::None, [System.Security.AccessControl.AccessControlType]::Allow)) | Out-Null
+    Set-Acl -LiteralPath $path -AclObject $acl
+    $verified = Get-Item -LiteralPath $path -Force
+    if (($verified.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+        throw "Protected directory changed into a reparse point: $path"
+    }
+}
+
+function Assert-NotReparseFile([string]$path) {
+    if (Test-Path -LiteralPath $path) {
+        $item = Get-Item -LiteralPath $path -Force
+        if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "Protected file must not be a junction or symbolic link: $path"
+        }
+    }
+}
+
+$root = Split-Path -Parent $runtime
+Protect-Directory $root
+Protect-Directory $runtime
+Protect-Directory $recovery
+Assert-NotReparseFile $source
+Assert-NotReparseFile $staged
+Assert-NotReparseFile $resultFile
+Assert-NotReparseFile $stdoutFile
+Assert-NotReparseFile $stderrFile
+foreach ($path in @($resultFile, $stdoutFile, $stderrFile)) {
+    if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force }
+}
+
+Copy-Item -LiteralPath $source -Destination $staged -Force
+$sourceHash = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
+$stagedHash = (Get-FileHash -LiteralPath $staged -Algorithm SHA256).Hash
+if ($sourceHash -ne $stagedHash) { throw 'Elevated helper staging hash mismatch.' }
+
+$helperProcess = Start-Process -FilePath $staged -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput $stdoutFile -RedirectStandardError $stderrFile
+$helperStdout = if (Test-Path -LiteralPath $stdoutFile) { [System.IO.File]::ReadAllText($stdoutFile) } else { '' }
+$helperStderr = if (Test-Path -LiteralPath $stderrFile) { [System.IO.File]::ReadAllText($stderrFile) } else { '' }
+$record = [ordered]@{ exit_code = $helperProcess.ExitCode; stdout = $helperStdout; stderr = $helperStderr }
+$json = ConvertTo-Json -InputObject $record -Compress -Depth 3
+[System.IO.File]::WriteAllText($resultFile, $json, [System.Text.UTF8Encoding]::new($false))
+"#;
+    let inner = inner
+        .replace("__SOURCE__", &escaped_source)
+        .replace("__RUNTIME__", &escaped_runtime)
+        .replace("__RECOVERY__", &escaped_recovery)
+        .replace("__STAGED__", &escaped_staged)
+        .replace("__RESULT__", &escaped_result)
+        .replace("__STDOUT__", &escaped_stdout)
+        .replace("__STDERR__", &escaped_stderr)
+        .replace("__ARGUMENTS__", &ps_arguments);
+
+    let escaped_result = result_file.to_string_lossy().replace('\'', "''");
+    let script = format!(
+        "$ErrorActionPreference = 'Stop'; try {{ $inner = @'\n{inner}\n'@; $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($inner)); $adminShell = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @('-NoProfile','-NonInteractive','-EncodedCommand',$encoded) -WindowStyle Hidden -Verb RunAs -Wait -PassThru; if ($adminShell.ExitCode -ne 0) {{ throw ('Elevated helper command failed with exit code ' + $adminShell.ExitCode) }}; Get-Content -Raw -LiteralPath '{escaped_result}' | Write-Output }} catch {{ [Console]::Error.WriteLine('START_ERROR: ' + $_.Exception.Message); exit 23 }}"
+    );
+
+    let output = Command::new(powershell_executable()?)
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .output()
+        .map_err(|error| format!("Windows-UAC konnte nicht gestartet werden: {error}"))?;
+    if !output.status.success() {
+        let detail = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(if detail.is_empty() {
+            "Die Administratorfreigabe wurde abgebrochen oder der Helper konnte nicht gestartet werden.".into()
+        } else {
+            format!("Erhöhter Helper konnte nicht gestartet werden: {detail}")
+        });
+    }
+    serde_json::from_slice(&output.stdout).map_err(|error| {
+        format!(
+            "Ergebnis des erhöhten Helpers ist ungültig: {error}. stdout={} stderr={}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )
+    })
+}
+
+#[cfg(target_os = "windows")]
 fn process_query(script: &str, process_label: &str) -> Result<bool, String> {
     use std::process::Command;
     let powershell = powershell_executable()?;
