@@ -156,10 +156,12 @@ test('stable updater build cannot invoke the FiveM-only shutdown command', () =>
   assert.ok(releaseConfig.bundle.resources.includes('resources/HIDMaestroUninstall.exe'));
 });
 
-test('game process detection does not flash a console window and titlebar supports explicit dragging', () => {
+test('game process detection uses native snapshots and titlebar supports explicit dragging', () => {
   const detection = readFileSync(resolve('src-tauri/src/games/detection.rs'), 'utf8');
-  assert.match(detection, /CREATE_NO_WINDOW/);
-  assert.match(detection, /creation_flags\(CREATE_NO_WINDOW\)/);
+  const processLifecycle = readFileSync(resolve('src-tauri/src/games/process_lifecycle_adapter.rs'), 'utf8');
+  assert.match(detection, /process_lifecycle_adapter::enumerate_running_processes/);
+  assert.doesNotMatch(detection, /Command::new\("tasklist"\)/);
+  assert.match(processLifecycle, /CreateToolhelp32Snapshot/);
   const app = readFileSync(resolve('src/App.tsx'), 'utf8');
   assert.match(app, /appWindow\.startDragging\(\)/);
 });
