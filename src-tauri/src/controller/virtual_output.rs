@@ -200,13 +200,20 @@ pub fn start(
     let startup_log = helper_runtime_dir.join("helper-startup.log");
     // Remove previous output so a failed launch can never display stale diagnostics.
     let _ = std::fs::remove_file(&startup_log);
+    let app_executable = std::env::current_exe()
+        .map_err(|error| format!("Controller-Hub-Anwendungspfad konnte nicht ermittelt werden: {error}"))?;
+    let mask_state = app.path().app_local_data_dir()
+        .map_err(|error| format!("Maskierungsstatus-Verzeichnis konnte nicht ermittelt werden: {error}"))?
+        .join("hidhide-mask-state.json");
     let escaped_helper = helper.to_string_lossy().replace('\'', "''");
     let escaped_startup_log = startup_log.to_string_lossy().replace('\'', "''");
-    // Start-Process -Verb RunAs uses the ShellExecute parameter set and cannot
-    // be combined with RedirectStandardOutput/RedirectStandardError. The
-    // elevated helper writes pre-pipe startup exceptions to its own log instead.
+    let escaped_app = app_executable.to_string_lossy().replace('\'', "''");
+    let escaped_mask_state = mask_state.to_string_lossy().replace('\'', "''");
+    // The helper configures HidHide before exposing the virtual controller.
+    // Controller Hub itself is whitelisted so its HID input/output workers
+    // continue to access the physical DualSense.
     let script = format!(
-        "$ErrorActionPreference = 'Stop'; try {{ $p = Start-Process -FilePath '{escaped_helper}' -ArgumentList @('--pipe','{pipe_name}','--startup-log','\"{escaped_startup_log}\"') -WindowStyle Hidden -Verb RunAs -PassThru; [Console]::Out.WriteLine('PID:' + $p.Id) }} catch {{ [Console]::Error.WriteLine('START_ERROR: ' + $_.Exception.Message); exit 23 }}"
+        "$ErrorActionPreference = 'Stop'; try {{ $p = Start-Process -FilePath '{escaped_helper}' -ArgumentList @('--pipe','{pipe_name}','--startup-log','\"{escaped_startup_log}\"','--app-path','\"{escaped_app}\"','--mask-state','\"{escaped_mask_state}\"') -WindowStyle Hidden -Verb RunAs -PassThru; [Console]::Out.WriteLine('PID:' + $p.Id) }} catch {{ [Console]::Error.WriteLine('START_ERROR: ' + $_.Exception.Message); exit 23 }}"
     );
 
     let powershell = powershell_executable()?;
