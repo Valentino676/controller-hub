@@ -1,4 +1,10 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+
+pub const MAX_GAME_PROFILES: usize = 128;
+pub const MAX_EXECUTABLE_NAMES_PER_PROFILE: usize = 32;
+pub const MAX_PROFILE_FIELD_BYTES: usize = 128;
+pub const MAX_PROFILE_STORE_BYTES: u64 = 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -18,12 +24,17 @@ pub struct GameProfile {
 
 impl GameProfile {
     pub fn validate(&self) -> Result<(), &'static str> {
-        if self.id.trim().is_empty() || self.display_name.trim().is_empty() {
-            return Err("Profile ID and display name are required");
+        if self.id.trim().is_empty() || self.display_name.trim().is_empty()
+            || self.id.len() > MAX_PROFILE_FIELD_BYTES
+            || self.display_name.len() > MAX_PROFILE_FIELD_BYTES
+        {
+            return Err("Profile ID and display name are required and must be at most 128 bytes");
         }
         if self.executable_names.is_empty()
+            || self.executable_names.len() > MAX_EXECUTABLE_NAMES_PER_PROFILE
             || self.executable_names.iter().any(|name| {
                 name.trim().is_empty()
+                    || name.len() > MAX_PROFILE_FIELD_BYTES
                     || name.contains('/')
                     || name.contains('\\')
                     || !name.to_ascii_lowercase().ends_with(".exe")
@@ -43,6 +54,20 @@ impl GameProfile {
     }
 }
 
+
+pub fn validate_profiles(profiles: &[GameProfile]) -> Result<(), String> {
+    if profiles.len() > MAX_GAME_PROFILES {
+        return Err(format!("Profile store exceeds the {MAX_GAME_PROFILES} profile limit."));
+    }
+    let mut ids = HashSet::with_capacity(profiles.len());
+    for profile in profiles {
+        profile.validate().map_err(str::to_string)?;
+        if !ids.insert(profile.id.to_ascii_lowercase()) {
+            return Err(format!("Duplicate game profile ID: {}", profile.id));
+        }
+    }
+    Ok(())
+}
 
 #[cfg(test)]
 mod tests {
