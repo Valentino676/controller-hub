@@ -117,6 +117,53 @@ internal static class HidHideMask
         }
     }
 
+    public static void EnsureControllerHubAppPathIsProtected(string appPath)
+    {
+        if (!Path.IsPathFullyQualified(appPath) || !File.Exists(appPath))
+            throw new InvalidOperationException("Controller-Hub-Anwendungspfad ist ungültig.");
+
+        var fullPath = Path.GetFullPath(appPath);
+        var installRoots = new[]
+        {
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86)
+        }.Where(path => !string.IsNullOrWhiteSpace(path));
+
+        var isPerMachine = installRoots.Any(root =>
+        {
+            var prefix = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                + Path.DirectorySeparatorChar;
+            return fullPath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
+        });
+        if (!isPerMachine)
+            throw new InvalidOperationException(
+                "Erhöhte Controller-Hub-Funktionen benötigen eine Per-Machine-Installation unter Program Files.");
+
+        if ((File.GetAttributes(fullPath) & FileAttributes.ReparsePoint) != 0)
+            throw new InvalidOperationException("Controller-Hub-Anwendungsdatei darf kein Symlink sein.");
+
+        var security = new FileInfo(fullPath)
+            .GetAccessControl(AccessControlSections.Access);
+        var untrusted = new HashSet<SecurityIdentifier>
+        {
+            new(WellKnownSidType.WorldSid, null),
+            new(WellKnownSidType.BuiltinUsersSid, null),
+            new(WellKnownSidType.AuthenticatedUserSid, null)
+        };
+        const FileSystemRights writeRights =
+            FileSystemRights.Write | FileSystemRights.Modify | FileSystemRights.FullControl |
+            FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership;
+        foreach (FileSystemAccessRule rule in security.GetAccessRules(true, true, typeof(SecurityIdentifier)))
+        {
+            if (rule.AccessControlType == AccessControlType.Allow &&
+                rule.IdentityReference is SecurityIdentifier sid &&
+                untrusted.Contains(sid) &&
+                (rule.FileSystemRights & writeRights) != 0)
+                throw new InvalidOperationException(
+                    "Controller-Hub-Anwendungsdatei ist für normale Benutzer beschreibbar.");
+        }
+    }
+
     public static void EnsureHelperRuntimeIsProtected()
     {
         var expected = Path.Combine(
@@ -207,10 +254,7 @@ internal static class HidHideMask
 
     public static string Enable(string appPath, string statePath)
     {
-        if (string.IsNullOrWhiteSpace(appPath) || !Path.IsPathFullyQualified(appPath) ||
-            !File.Exists(appPath))
-            throw new InvalidOperationException("Der vollständige Pfad der Controller-Hub-Anwendung ist ungültig.");
-
+        EnsureControllerHubAppPathIsProtected(appPath);
         EnsureExpectedRecoveryStatePath(statePath);
         var recoveryDirectory = Path.GetDirectoryName(Path.GetFullPath(statePath))!;
         EnsureRecoveryDirectoryIsProtected(recoveryDirectory);
