@@ -438,6 +438,9 @@ export default function App() {
 
   useEffect(() => {
     let mounted = true;
+    void invoke<string>("get_hidhide_recovery_status")
+      .then((message) => { if (mounted && message.startsWith("HidHide-Wiederherstellung ausstehend")) setCompatibilityMessage(message); })
+      .catch(() => { /* Recovery diagnostics remain available in the native startup log. */ });
     void invoke<{ universalXInputEnabled: boolean }>("get_controller_compatibility_settings")
       .then((settings) => {
         if (!mounted) return;
