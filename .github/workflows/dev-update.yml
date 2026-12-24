@@ -68,7 +68,7 @@ jobs:
           dotnet-version: 10.0.x
 
       - name: Build and verify the pinned HIDMaestro XInput helper
-        uses: ./.github/actions/build-fivem-helper
+        uses: ./.github/actions/build-xinput-helper
       - name: Install locked frontend dependencies
         run: npm ci
 
@@ -149,17 +149,17 @@ jobs:
         with:
           dotnet-version: 10.0.x
       - name: Build and verify the pinned HIDMaestro XInput helper
-        uses: ./.github/actions/build-fivem-helper
+        uses: ./.github/actions/build-xinput-helper
       - name: Install locked frontend dependencies
         run: npm ci
       - name: Build frontend with FiveM development controls
         run: npm run build
         env:
           VITE_FIVEM_ENABLED: "true"
-      - name: Run locked Rust tests (base and FiveM feature)
+      - name: Run locked Rust tests (base and universal compatibility feature)
         run: |
           cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features
-          cargo test --locked --manifest-path src-tauri/Cargo.toml --features fivem-xinput
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --features xinput-compatibility
       - name: Validate updater configuration and channel
         run: node scripts/validate-updater-config.mjs dev
       - name: Verify updater signing secrets
@@ -197,7 +197,7 @@ jobs:
           prerelease: true
           uploadUpdaterJson: true
           updaterJsonPreferNsis: true
-          args: "--config src-tauri/tauri.dev.conf.json --features fivem-xinput --bundles nsis"
+          args: "--config src-tauri/tauri.dev.conf.json --features xinput-compatibility --bundles nsis"
       - name: Record published development version
         shell: pwsh
         env:
