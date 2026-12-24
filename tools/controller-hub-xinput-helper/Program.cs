@@ -17,6 +17,8 @@ internal static class Program
             return InstallHidHideOnly(args[1]);
         if (args.Length == 2 && args[0] == "--verify-hidhide-installer" && !string.IsNullOrWhiteSpace(args[1]))
             return VerifyHidHideInstaller(args[1]);
+        if (args.Length == 2 && args[0] == "--restore-hidhide" && !string.IsNullOrWhiteSpace(args[1]))
+            return RestoreHidHideOnly(args[1]);
         if (args.Length != 8 || args[0] != "--pipe" ||
             string.IsNullOrWhiteSpace(args[1]) ||
             args[1].Any(c => !char.IsAsciiLetterOrDigit(c) && c != '-') ||
@@ -136,6 +138,27 @@ internal static class Program
             }
             catch { }
             Console.Error.WriteLine(ex);
+            return 1;
+        }
+    }
+
+    private static int RestoreHidHideOnly(string statePath)
+    {
+        try
+        {
+            if (!new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator))
+                throw new UnauthorizedAccessException("Die HidHide-Wiederherstellung benötigt Administratorrechte.");
+            if (!Path.IsPathFullyQualified(statePath))
+                throw new InvalidOperationException("Der Wiederherstellungspfad ist ungültig.");
+            HidHideMask.Disable(statePath);
+            if (File.Exists(statePath))
+                throw new InvalidOperationException("HidHide-Wiederherstellung ist nicht bestätigt: Wiederherstellungsdatei besteht weiterhin.");
+            Console.WriteLine("HIDHIDE_RESTORED: Wiederherstellung abgeschlossen; physischer Controller ist wieder freigegeben.");
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine("HIDHIDE_RESTORE_FAILED: " + ex);
             return 1;
         }
     }
