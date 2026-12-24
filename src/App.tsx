@@ -602,7 +602,9 @@ export default function App() {
             if (previouslyManaged) {
               autoStartBlockedRef.current = true;
               setCompatibilityMessage("Der XInput-Helper wurde unerwartet beendet. Die unabhängige HidHide-Wiederherstellung wird gestartet; automatischer Neustart bleibt bis zur nächsten bewussten Freigabe gesperrt.");
-              void invoke<string>("recover_hidhide_now")
+              void invoke("stop_xinput_compatibility")
+                .catch(() => { /* stop may report pending recovery after confirming the helper exited */ })
+                .then(() => invoke<string>("recover_hidhide_now"))
                 .then((message) => { if (mounted) setCompatibilityMessage(message); })
                 .catch((error) => {
                   if (mounted) setCompatibilityMessage("HidHide-Wiederherstellung fehlgeschlagen. Der physische Controller kann weiterhin maskiert sein: " + String(error));
