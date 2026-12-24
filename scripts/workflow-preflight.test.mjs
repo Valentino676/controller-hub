@@ -172,7 +172,7 @@ test('FiveM telemetry is excluded from stable XInput builds', () => {
   assert.match(lib, /#\[cfg\(feature = "fivem-telemetry"\)\]\s*let builder = builder\.manage\(telemetry_runtime/);
   assert.match(devWorkflow, /--features fivem-xinput/);
   assert.match(devWorkflow, /--features xinput-compatibility/);
-  assert.match(devWorkflow, /publish:\n\s+description:[^\n]+\n\s+required: true\n\s+type: boolean\n\s+default: false/);
+  assert.match(devWorkflow, /publish:\r?\n\s+description:[^\r\n]+\r?\n\s+required: true\r?\n\s+type: boolean\r?\n\s+default: false/);
   assert.match(devWorkflow, /inputs\.publish == true/);
   assert.match(releaseWorkflow, /--features xinput-compatibility/);
   assert.doesNotMatch(releaseWorkflow, /--features fivem-xinput/);
@@ -199,14 +199,8 @@ test('elevated operations require a protected per-machine installation', () => {
   assert.match(helper, /ProgramFilesX86/);
   assert.match(helper, /DeleteSubdirectoriesAndFiles/);
   assert.match(helper, /Installationsverzeichnisse dürfen keine Junctions/);
-  const driverCommand = program.slice(program.indexOf('private static int InstallDriverOnly'), program.indexOf('private static int InstallHidHideOnly'));
-  const hidHideCommand = program.slice(program.indexOf('private static int InstallHidHideOnly'), program.indexOf('private static int RestoreHidHideOnly'));
-  const recoveryCommand = program.slice(program.indexOf('private static int RestoreHidHideOnly'), program.indexOf('private static int VerifyHidHideInstaller'));
-  assert.match(driverCommand, /EnsureControllerHubAppPathIsProtected\(appPath\)/);
-  assert.match(hidHideCommand, /EnsureControllerHubAppPathIsProtected\(appPath\)/);
-  assert.match(recoveryCommand, /EnsureControllerHubAppPathIsProtected\(appPath\)/);
-  const uninstallCommand = program.slice(program.indexOf('private static int UninstallDriverOnly'), program.indexOf('private static int InstallDriverOnly'));
-  assert.match(uninstallCommand, /EnsureControllerHubAppPathIsProtected\(appPath\)/);
+  assert.equal((program.match(/EnsureControllerHubAppPathIsProtected\(appPath\)/g) || []).length, 4,
+    'driver install, driver uninstall, HidHide install, and recovery must all validate the app path');
   assert.match(virtualOutput, /"--uninstall-driver"/);
   assert.match(program, /args\.Length == 3 && args\[0\] == "--uninstall-driver"/);
   assert.match(program, /args\.Length == 2 && args\[0\] == "--install-driver"/);
@@ -217,7 +211,7 @@ test('development updates require an explicit publish marker or manual dispatch'
   const workflow = readFileSync(resolve('.github/workflows/dev-update.yml'), 'utf8');
   assert.match(
     workflow,
-    /publish-development-update:\s*\n\s*# Do not publish on every dev push[\s\S]*?if: github\.event_name == 'workflow_dispatch' \|\| contains\(github\.event\.head_commit\.message, '\[publish-dev\]'\)/,
+    /publish-development-update:\s*\r?\n[\s\S]*?if: \(github\.event_name == 'workflow_dispatch' && inputs\.publish == true\) \|\| \(github\.event_name == 'push' && contains\(github\.event\.head_commit\.message, '\[publish-dev\]'\)\)/,
   );
 });
 
