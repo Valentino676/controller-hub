@@ -74,6 +74,14 @@ internal static class Program
                 var profile = context.GetProfile("xbox-360-wired")
                     ?? throw new InvalidOperationException("Das HIDMaestro-Xbox-360-Profil fehlt.");
                 using var controller = context.CreateController(profile);
+                controller.OutputReceived += (_, packet) =>
+                {
+                    if (packet.Source != HMOutputSource.XInput ||
+                        !TryParseXInputRumble(packet.Data.Span, out var leftMotor, out var rightMotor))
+                        return;
+                    try { WritePipeLine(pipe, $"RUMBLE:{leftMotor}:{rightMotor}"); }
+                    catch (IOException) { /* The bridge is already shutting down. */ }
+                };
                 controller.SubmitState(NeutralState(profile));
                 var driverVersion = controller.DriverVersion?.ToString();
                 if (string.IsNullOrWhiteSpace(driverVersion))
@@ -283,8 +291,11 @@ internal static class Program
     private static void WritePipeLine(Stream pipe, string message)
     {
         var bytes = Encoding.UTF8.GetBytes(message + "\n");
-        pipe.Write(bytes);
-        pipe.Flush();
+        lock (pipe)
+        {
+            pipe.Write(bytes);
+            pipe.Flush();
+        }
     }
 
     private static HMGamepadState NeutralState(HMProfile profile) => new()
@@ -293,6 +304,16 @@ internal static class Program
         Buttons = HMButton.None,
         Hat = HMHat.None
     };
+
+    private static bool TryParseXInputRumble(ReadOnlySpan<byte> payload, out byte leftMotor, out byte rightMotor)
+    {
+        leftMotor = 0;
+        rightMotor = 0;
+        if (payload.Length < 4) return false;
+        leftMotor = payload[2];
+        rightMotor = payload[3];
+        return true;
+    }
 
     internal static HMGamepadState? MapDualSenseReport(byte[] report, HMProfile profile)
     {
@@ -354,6 +375,12 @@ internal static class Program
     {
         if (!HidHideMask.SelfTestCorruptRecoveryState())
             return Fail("Beschädigte HidHide-Wiederherstellungsdaten wurden nicht sicher beibehalten.");
+        if (!HidHideMask.SelfTestDisconnectedRecoverySkipsDeviceRestart())
+            return Fail("HidHide-Wiederherstellung ohne angeschlossenen Controller hat unerwartet einen Gerätestart ausgelöst.");
+        if (!TryParseXInputRumble(new byte[] { 0x00, 0x04, 0x64, 0xC8, 0x00 }, out var rumbleLeft, out var rumbleRight) ||
+            rumbleLeft != 100 || rumbleRight != 200 ||
+            TryParseXInputRumble(new byte[] { 0x00, 0x04, 0x64 }, out _, out _))
+            return Fail("XInput-Rumble-Rückkanal dekodiert die Motorwerte nicht korrekt.");
 
         using var context = new HMContext();
         context.LoadDefaultProfiles();
