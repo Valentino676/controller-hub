@@ -7,10 +7,10 @@ internal static class HidHideMask
     private const uint CrSuccess = 0;
     private const uint DnPresent = 0x00000002;
 
-    [System.Runtime.InteropServices.DllImport("cfgmgr32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    [System.Runtime.InteropServices.DllImport("cfgmgr32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, ExactSpelling = true)]
     private static extern uint CM_Locate_DevNodeW(out uint deviceInstance, string deviceId, uint flags);
 
-    [System.Runtime.InteropServices.DllImport("cfgmgr32.dll")]
+    [System.Runtime.InteropServices.DllImport("cfgmgr32.dll", ExactSpelling = true)]
     private static extern uint CM_Get_DevNode_Status(out uint status, out uint problem, uint deviceInstance, uint flags);
 
     private static bool IsDevicePresent(string instanceId)
