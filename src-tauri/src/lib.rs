@@ -504,15 +504,17 @@ async fn set_game_audio_capture_consent(
         Ok(profiles)
     }).await.map_err(|error| format!("Audio-Freigabe konnte nicht gespeichert werden: {error}"))??;
 
-    // Attempt both owners even if one update fails. This prevents a failed
-    // coordinator update from leaving the FiveM-specific capture subscribed
-    // after the user revokes consent (and vice versa).
+    // Reconcile the generic session coordinator first. Its acknowledgement
+    // guarantees that profile consent has been applied to all tracked processes
+    // before the FiveM-specific owner is updated. In particular, revoking consent
+    // must not leave a window in which a queued process-start notification can
+    // start a fresh generic capture using stale profile state.
+    let coordinator_result = sessions.update_profiles(profiles);
     let telemetry_result = if telemetry_profile_id == "gta-v" {
         telemetry.set_audio_capture_consent(enabled)
     } else {
         Ok(())
     };
-    let coordinator_result = sessions.update_profiles(profiles);
     coordinator_result.and(telemetry_result)
 }
 
