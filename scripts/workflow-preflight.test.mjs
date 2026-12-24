@@ -131,12 +131,15 @@ test('elevated helper is staged and recovery data is protected outside AppData',
   const lib = readFileSync(resolve('src-tauri/src/lib.rs'), 'utf8');
   assert.match(virtualOutput, /SHGetKnownFolderPath/);
   assert.match(virtualOutput, /FOLDERID_PROGRAM_DATA/);
+  assert.match(virtualOutput, /run_elevated_helper_command/);
   assert.match(virtualOutput, /SetAccessRuleProtection/);
   assert.match(virtualOutput, /GetFileHash/);
   assert.match(virtualOutput, /Assert-NotReparseFile/);
+  assert.doesNotMatch(virtualOutput, /driver-installer/);
   assert.match(helper, /ExpectedRecoveryStatePath/);
   assert.match(helper, /EnsureRecoveryDirectoryIsProtected/);
   assert.match(helper, /EnsureRecoveryFileIsProtected/);
+  assert.match(helper, /EnsureHelperRuntimeIsProtected/);
   assert.match(helper, /BuiltinAdministratorsSid/);
   assert.match(helper, /ReadAndExecute/);
   assert.match(lib, /hidhide_state_path\(\)/);
