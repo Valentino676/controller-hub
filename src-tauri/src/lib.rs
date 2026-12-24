@@ -750,14 +750,13 @@ async fn get_game_profiles(
 async fn set_game_audio_capture_consent(
     app: tauri::AppHandle,
     sessions: State<'_, games::session_coordinator::GameSessionCoordinator>,
-    telemetry: State<'_, games::telemetry_runtime::FiveMTelemetryRuntime>,
     profile_id: String,
     enabled: bool,
 ) -> Result<(), String> {
     if profile_id.trim().is_empty() {
         return Err("Spielprofil-ID darf nicht leer sein.".into());
     }
-    let telemetry = telemetry.inner().clone();
+    #[cfg(feature = "fivem-telemetry")]
     let telemetry_profile_id = profile_id.clone();
     let dir = app.path().app_config_dir().map_err(|error| error.to_string())?;
     let profiles = tauri::async_runtime::spawn_blocking(move || -> Result<Vec<games::profile::GameProfile>, String> {
@@ -787,11 +786,15 @@ async fn set_game_audio_capture_consent(
     // must not leave a window in which a queued process-start notification can
     // start a fresh generic capture using stale profile state.
     let coordinator_result = sessions.update_profiles(profiles);
+    #[cfg(feature = "fivem-telemetry")]
     let telemetry_result = if telemetry_profile_id == "gta-v" {
-        telemetry.set_audio_capture_consent(enabled)
+        app.state::<games::telemetry_runtime::FiveMTelemetryRuntime>()
+            .set_audio_capture_consent(enabled)
     } else {
         Ok(())
     };
+    #[cfg(not(feature = "fivem-telemetry"))]
+    let telemetry_result: Result<(), String> = Ok(());
     coordinator_result.and(telemetry_result)
 }
 
@@ -1000,8 +1003,9 @@ pub fn run() {
     games::process_audio_adapter::register_with_runtime(&game_event_runtime)
         .expect("process audio adapter registration failed");
 
-    // Keep the small runtime state available to the general game-profile
-    // consent coordinator. The FiveM network listener itself is feature-gated.
+    // FiveM telemetry state and the loopback bridge exist only in the
+    // development integration build; the universal controller core is clean.
+    #[cfg(feature = "fivem-telemetry")]
     let telemetry_runtime = games::telemetry_runtime::FiveMTelemetryRuntime::default();
     #[cfg(feature = "fivem-telemetry")]
     if let Err(error) = fivem_bridge::start(
@@ -1015,10 +1019,12 @@ pub fn run() {
     let builder = tauri::Builder::default()
         .manage(controller_service)
         .manage(game_event_runtime)
-        .manage(telemetry_runtime.clone())
         .manage(learning_host::LearningHost::default())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init());
+
+    #[cfg(feature = "fivem-telemetry")]
+    let builder = builder.manage(telemetry_runtime.clone());
 
     let builder = builder.setup(|app| {
         #[cfg(all(windows, feature = "xinput-compatibility"))]
