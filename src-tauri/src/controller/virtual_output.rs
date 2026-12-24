@@ -154,7 +154,6 @@ fn retain_helper_session(state: &VirtualOutputState, helper_pid: u32, mask_state
 
 #[cfg(target_os = "windows")]
 pub fn recover_hidhide_on_startup(app: &tauri::AppHandle) -> Result<Option<String>, String> {
-    use std::process::Command;
     use tauri::Manager;
 
     // Older builds stored the recovery journal in user-writable AppData.
@@ -179,24 +178,19 @@ pub fn recover_hidhide_on_startup(app: &tauri::AppHandle) -> Result<Option<Strin
     // repeated PowerShell queries in a polling loop.
     wait_for_helper_processes_exit(12)?;
 
-    let helper = app.path()
-        .resolve("resources/controller-hub-xinput-helper.exe", tauri::path::BaseDirectory::Resource)
-        .map_err(|error| format!("Recovery-Helper konnte nicht gefunden werden: {error}"))?;
-    if !helper.is_file() {
-        return Err(format!("HidHide-Wiederherstellung ausstehend, aber Recovery-Helper fehlt: {}", helper.display()));
-    }
-
-    let escaped_helper = helper.to_string_lossy().replace('\'', "''");
-    let escaped_state = state_path.to_string_lossy().replace('\'', "''");
-    let script = format!(
-        "$ErrorActionPreference='Stop'; $p=Start-Process -FilePath '{escaped_helper}' -ArgumentList @('--restore-hidhide','\"{escaped_state}\"') -WindowStyle Hidden -Verb RunAs -Wait -PassThru; exit $p.ExitCode"
-    );
-    let output = Command::new(powershell_executable()?)
-        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-        .output()
-        .map_err(|error| format!("HidHide-Recovery konnte nicht gestartet werden: {error}"))?;
-    if !output.status.success() || state_path.exists() {
-        let detail = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    let helper_result = run_elevated_helper_command(
+        app,
+        &[
+            "--restore-hidhide".into(),
+            state_path.to_string_lossy().into_owned(),
+        ],
+    )?;
+    if helper_result.exit_code != 0 || state_path.exists() {
+        let detail = if helper_result.stderr.trim().is_empty() {
+            helper_result.stdout.trim().to_string()
+        } else {
+            helper_result.stderr.trim().to_string()
+        };
         return Err(if detail.is_empty() {
             "HidHide-Wiederherstellung konnte nicht bestätigt werden. Der physische Controller kann weiterhin maskiert sein.".into()
         } else {
