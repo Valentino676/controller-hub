@@ -61,18 +61,24 @@ pub(super) enum OutputCommand {
     Shutdown,
 }
 
+const OUTPUT_COMMAND_QUEUE_CAPACITY: usize = 64;
+
+fn output_command_channel() -> (mpsc::SyncSender<OutputCommand>, mpsc::Receiver<OutputCommand>) {
+    mpsc::sync_channel(OUTPUT_COMMAND_QUEUE_CAPACITY)
+}
+
 pub(super) fn dropped_haptic_completions() -> u64 {
     DROPPED_HAPTIC_COMPLETIONS.load(Ordering::Relaxed)
 }
 
 pub(super) struct OutputWorkerHandle {
-    pub(super) sender: mpsc::Sender<OutputCommand>,
+    pub(super) sender: mpsc::SyncSender<OutputCommand>,
     join: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl OutputWorkerHandle {
     pub(super) fn new() -> Result<Self, String> {
-        let (sender, receiver) = mpsc::channel();
+        let (sender, receiver) = output_command_channel();
         let join = thread::Builder::new()
             .name("controller-hub-hid-output".into())
             .spawn(move || {
@@ -534,6 +540,20 @@ mod retry_tests {
 mod haptic_completion_tests {
     use super::make_haptic_completion;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn output_command_queue_is_bounded() {
+        let (sender, receiver) = output_command_channel();
+        for _ in 0..OUTPUT_COMMAND_QUEUE_CAPACITY {
+            sender.try_send(super::OutputCommand::VehicleTriggers { throttle: 0, brake: 0 })
+                .expect("queue should accept commands up to its configured capacity");
+        }
+        assert!(matches!(
+            sender.try_send(super::OutputCommand::VehicleTriggers { throttle: 1, brake: 1 }),
+            Err(std::sync::mpsc::TrySendError::Full(_))
+        ));
+        drop(receiver);
+    }
 
     #[test]
     fn completion_marks_dispatch_deadline_misses() {
