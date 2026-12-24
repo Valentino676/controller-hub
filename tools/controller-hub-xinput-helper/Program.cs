@@ -378,6 +378,16 @@ internal static class Program
                 return Fail($"D-Pad-Mapping für Richtung {direction} ist falsch.");
         }
 
+        for (byte invalidDirection = 9; invalidDirection < 16; invalidDirection++)
+        {
+            Array.Clear(report);
+            report[0] = 0x01;
+            report[8] = invalidDirection;
+            var mappedDpad = MapDualSenseReport(report, profile);
+            if (!mappedDpad.HasValue || mappedDpad.Value.Hat != HMHat.None)
+                return Fail($"Ungültiger D-Pad-Wert {invalidDirection} muss neutral bleiben.");
+        }
+
         Array.Clear(report);
         report[0] = 0x01;
         report[1] = 0;
@@ -391,6 +401,26 @@ internal static class Program
         if (!mapped.HasValue) return Fail("Gültiger USB-Report wurde verworfen.");
         if (mapped.Value.Axes is null || mapped.Value.Axes.Count < 4)
             return Fail("Stick-/Trigger-Achsen fehlen.");
+        if (profile.Sticks.Count < 2 || profile.Triggers.Count < 2)
+            return Fail("Das Xbox-Profil deklariert nicht beide Sticks und Trigger.");
+        var axes = mapped.Value.Axes;
+        var leftStick = profile.Sticks[0];
+        var rightStick = profile.Sticks[1];
+        var leftTrigger = profile.Triggers[0];
+        var rightTrigger = profile.Triggers[1];
+        if (!axes.TryGetValue(leftStick.XAxis, out var lx) ||
+            !axes.TryGetValue(leftStick.YAxis, out var ly) ||
+            !axes.TryGetValue(rightStick.XAxis, out var rx) ||
+            !axes.TryGetValue(rightStick.YAxis, out var ry) ||
+            !axes.TryGetValue(leftTrigger.Axis, out var lt) ||
+            !axes.TryGetValue(rightTrigger.Axis, out var rt))
+            return Fail("Mindestens eine der sechs analogen Achsen fehlt im gemappten Report.");
+        if (Math.Abs(lx - NormalizeStick(0)) > 0.001f ||
+            Math.Abs(ly - NormalizeStick(255)) > 0.001f ||
+            Math.Abs(rx - NormalizeStick(128)) > 0.01f ||
+            Math.Abs(ry - NormalizeStick(128)) > 0.01f ||
+            Math.Abs(lt - 1.0f) > 0.001f || Math.Abs(rt) > 0.001f)
+            return Fail("Stick- oder Trigger-Achsen werden nicht korrekt normalisiert.");
         if (mapped.Value.Buttons != HMButton.None || mapped.Value.Hat != HMHat.None)
             return Fail("Neutraler Report erzeugt unerwartete Eingaben.");
         // A physical stick pushed up must move toward the same end of the
