@@ -1238,3 +1238,39 @@ mod vehicle_reference_transaction_tests {
         std::fs::remove_dir_all(directory).unwrap();
     }
 }
+
+
+#[cfg(test)]
+mod user_data_persistence_tests {
+    use super::{read_bounded_text, write_file_atomically, MAX_PROFILE_STORE_BYTES};
+
+    fn test_path(label: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        let directory = std::env::temp_dir().join(format!(
+            "controller-hub-user-data-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let file = directory.join("profiles.json");
+        (directory, file)
+    }
+
+    #[test]
+    fn profile_file_replacement_is_atomic_and_readable() {
+        let (directory, file) = test_path("atomic");
+        std::fs::write(&file, b"old").unwrap();
+        write_file_atomically(&file, b"new").unwrap();
+        assert_eq!(read_bounded_text(&file, MAX_PROFILE_STORE_BYTES).unwrap(), "new");
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn profile_file_reader_rejects_oversized_files() {
+        let (directory, file) = test_path("oversized");
+        let handle = std::fs::File::create(&file).unwrap();
+        handle.set_len(MAX_PROFILE_STORE_BYTES + 1).unwrap();
+        drop(handle);
+        assert!(read_bounded_text(&file, MAX_PROFILE_STORE_BYTES).unwrap_err().contains("Größenlimit"));
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+}
