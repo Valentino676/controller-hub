@@ -632,20 +632,20 @@ fn quote_windows_argument(value: &str) -> String {
     let mut backslashes = 0usize;
     for character in value.chars() {
         match character {
-            '\\\\' => backslashes += 1,
+            '\\' => backslashes += 1,
             '\"' => {
-                quoted.push_str(&"\\\\".repeat(backslashes * 2 + 1));
+                quoted.push_str(&"\\".repeat(backslashes * 2 + 1));
                 quoted.push('\"');
                 backslashes = 0;
             }
             _ => {
-                quoted.push_str(&"\\\\".repeat(backslashes));
+                quoted.push_str(&"\\".repeat(backslashes));
                 backslashes = 0;
                 quoted.push(character);
             }
         }
     }
-    quoted.push_str(&"\\\\".repeat(backslashes * 2));
+    quoted.push_str(&"\\".repeat(backslashes * 2));
     quoted.push('\"');
     quoted
 }
