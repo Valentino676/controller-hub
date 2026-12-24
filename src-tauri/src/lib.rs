@@ -835,6 +835,8 @@ pub fn run() {
         set_learning_enabled,
         get_learning_status,
         get_haptic_learning_diagnostics,
+        get_pending_haptic_feedback,
+        submit_haptic_feedback,
         get_haptic_settings,
         save_haptic_settings,
         get_runtime_status,
