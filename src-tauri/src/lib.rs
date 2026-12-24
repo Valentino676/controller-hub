@@ -508,22 +508,18 @@ async fn import_gta_vehicle_reference(
         }
 
         // Stage and flush the new file before replacing the current edition.
-        {
-            use std::io::Write;
-            let mut staged = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&temp)
-                .map_err(|error| format!("Fahrzeugreferenz konnte nicht sicher vorbereitet werden: {error}"))?;
-            staged.write_all(&raw).map_err(|error| error.to_string())?;
-            staged.sync_all().map_err(|error| error.to_string())?;
-        }
+        write_file_atomically(&temp, &raw)
+            .map_err(|error| format!("Fahrzeugreferenz konnte nicht sicher vorbereitet werden: {error}"))?;
         // Commit disk state and publish the in-memory registry as one
         // recoverable transaction. A failed registry publish restores the
         // previous file or removes the newly-created file.
-        replace_file_and_publish_transactionally(&temp, &target, &rollback_temp, || {
+        let commit_result = replace_file_and_publish_transactionally(&temp, &target, &rollback_temp, || {
             games::vehicle_reference::set_reference_databases(databases)
-        })?;
+        });
+        if commit_result.is_err() && temp.exists() {
+            let _ = std::fs::remove_file(&temp);
+        }
+        commit_result?;
         Ok(report)
     }).await.map_err(|e| e.to_string())?
 }
