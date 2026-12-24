@@ -130,8 +130,8 @@ test('FiveM telemetry is excluded from stable XInput builds', () => {
   const lib = readFileSync(resolve('src-tauri/src/lib.rs'), 'utf8');
   const devWorkflow = readFileSync(resolve('.github/workflows/dev-update.yml'), 'utf8');
   const releaseWorkflow = readFileSync(resolve('.github/workflows/release.yml'), 'utf8');
-  assert.match(cargo, /fivem-telemetry\s*=\s*\[\]/);
-  assert.match(cargo, /fivem-xinput\s*=\s*\["xinput-compatibility",\s*"fivem-telemetry"\]/);
+  assert.match(cargo, /fivem-telemetry\s*=\s*\["xinput-compatibility"\]/);
+  assert.match(cargo, /fivem-xinput\s*=\s*\["fivem-telemetry"\]/);
   assert.match(lib, /#\[cfg\(feature = "fivem-telemetry"\)\]\s*mod fivem_bridge/);
   assert.match(devWorkflow, /--features fivem-xinput/);
   assert.match(releaseWorkflow, /--features xinput-compatibility/);
