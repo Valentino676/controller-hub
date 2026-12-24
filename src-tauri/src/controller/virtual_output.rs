@@ -397,18 +397,33 @@ function Assert-NotReparseFile([string]$path) {
     }
 }
 
+function Protect-File([string]$path) {
+    $acl = New-Object System.Security.AccessControl.FileSecurity
+    $acl.SetAccessRuleProtection($true, $false)
+    $admins = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544')
+    $system = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-18')
+    $users = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-545')
+    $acl.SetOwner($admins)
+    $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($admins, [System.Security.AccessControl.FileSystemRights]::FullControl, [System.Security.AccessControl.AccessControlType]::Allow)) | Out-Null
+    $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($system, [System.Security.AccessControl.FileSystemRights]::FullControl, [System.Security.AccessControl.AccessControlType]::Allow)) | Out-Null
+    $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($users, [System.Security.AccessControl.FileSystemRights]::Read, [System.Security.AccessControl.AccessControlType]::Allow)) | Out-Null
+    Set-Acl -LiteralPath $path -AclObject $acl
+}
+
 Assert-NotReparseFile $source
 Assert-NotReparseFile $staged
 Assert-NotReparseFile $pidFile
 if (Test-Path -LiteralPath $pidFile) { Remove-Item -LiteralPath $pidFile -Force }
 if (Test-Path -LiteralPath $staged) { Remove-Item -LiteralPath $staged -Force }
 Copy-Item -LiteralPath $source -Destination $staged
+Protect-File $staged
 $sourceHash = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
 $stagedHash = (Get-FileHash -LiteralPath $staged -Algorithm SHA256).Hash
 if ($sourceHash -ne $stagedHash) { throw 'Elevated helper staging hash mismatch.' }
 
 $helperProcess = Start-Process -FilePath $staged -ArgumentList @('--pipe', $pipe, '--app-path', ('"' + $app + '"'), '--mask-state', ('"' + $state + '"')) -WindowStyle Hidden -PassThru
 [System.IO.File]::WriteAllText($pidFile, [string]$helperProcess.Id, [System.Text.Encoding]::ASCII)
+Protect-File $pidFile
 "#;
     let elevated_script = elevated_script
         .replace("__SOURCE__", &escaped_source)
@@ -749,6 +764,19 @@ function Assert-NotReparseFile([string]$path) {
     }
 }
 
+function Protect-File([string]$path) {
+    $acl = New-Object System.Security.AccessControl.FileSecurity
+    $acl.SetAccessRuleProtection($true, $false)
+    $admins = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544')
+    $system = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-18')
+    $users = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-545')
+    $acl.SetOwner($admins)
+    $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($admins, [System.Security.AccessControl.FileSystemRights]::FullControl, [System.Security.AccessControl.AccessControlType]::Allow)) | Out-Null
+    $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($system, [System.Security.AccessControl.FileSystemRights]::FullControl, [System.Security.AccessControl.AccessControlType]::Allow)) | Out-Null
+    $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($users, [System.Security.AccessControl.FileSystemRights]::Read, [System.Security.AccessControl.AccessControlType]::Allow)) | Out-Null
+    Set-Acl -LiteralPath $path -AclObject $acl
+}
+
 $root = Split-Path -Parent $runtime
 Protect-Directory $root
 Protect-Directory $runtime
@@ -763,6 +791,7 @@ foreach ($path in @($resultFile, $stdoutFile, $stderrFile, $staged)) {
 }
 
 Copy-Item -LiteralPath $source -Destination $staged
+Protect-File $staged
 $sourceHash = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
 $stagedHash = (Get-FileHash -LiteralPath $staged -Algorithm SHA256).Hash
 if ($sourceHash -ne $stagedHash) { throw 'Elevated helper staging hash mismatch.' }
@@ -772,7 +801,10 @@ $helperStdout = if (Test-Path -LiteralPath $stdoutFile) { [System.IO.File]::Read
 $helperStderr = if (Test-Path -LiteralPath $stderrFile) { [System.IO.File]::ReadAllText($stderrFile) } else { '' }
 $record = [ordered]@{ exit_code = $helperProcess.ExitCode; stdout = $helperStdout; stderr = $helperStderr }
 $json = ConvertTo-Json -InputObject $record -Compress -Depth 3
+Protect-File $stdoutFile
+Protect-File $stderrFile
 [System.IO.File]::WriteAllText($resultFile, $json, [System.Text.UTF8Encoding]::new($false))
+Protect-File $resultFile
 "#;
     let inner = inner
         .replace("__SOURCE__", &escaped_source)
