@@ -194,7 +194,12 @@ internal static class HidHideMask
             new[] { @"HID\VID_054C&PID_0CE6&MI_03\7&TEST" },
             _ => false,
             _ => restarted++);
-        return restarted == 0;
+        return restarted == 0 &&
+            IsSupportedDualSenseInstancePath(@"HID\VID_054C&PID_0CE6&MI_03\7&TEST") &&
+            IsSupportedDualSenseInstancePath(@"USB\VID_054C&PID_0DF2\5&TEST") &&
+            !IsSupportedDualSenseInstancePath(@"USB\VID_045E&PID_028E\5&XUSB") &&
+            !IsSupportedDualSenseInstancePath(@"HID\VID_054C&PID_0CE6") &&
+            !IsSupportedDualSenseInstancePath(@"ROOT\VID_054C&PID_0CE6\5&TEST");
     }
 
     private static void RestartPresentDeviceStacks(
