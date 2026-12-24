@@ -1193,6 +1193,27 @@ pub fn start(
 }
 
 
+#[cfg(all(test, target_os = "windows"))]
+mod windows_command_line_tests {
+    use super::quote_windows_argument;
+
+    #[test]
+    fn quotes_paths_with_spaces_for_start_process() {
+        assert_eq!(
+            quote_windows_argument(r"C:\Program Files\Controller Hub\app.exe"),
+            r#""C:\Program Files\Controller Hub\app.exe""#
+        );
+    }
+
+    #[test]
+    fn doubles_trailing_backslashes_before_closing_quote() {
+        assert_eq!(
+            quote_windows_argument(r"C:\Program Files\Controller Hub\\"),
+            r#""C:\Program Files\Controller Hub\\\\"#
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{parse_helper_rumble_line, retain_helper_session, VirtualOutputState};
