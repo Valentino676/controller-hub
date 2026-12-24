@@ -788,10 +788,22 @@ fn worker_loop(
             // A rumble/trigger write must never sit in front of a pending HID read.
             runtime.tick();
 
-            match receiver.try_recv() {
-                Ok(WorkerCommand::Shutdown) => break,
-                Err(mpsc::TryRecvError::Empty) => {}
-                Err(mpsc::TryRecvError::Disconnected) => break,
+            // When no controller is attached, read_input_report() returns
+            // immediately. Park briefly between scans instead of spinning at
+            // full CPU while waiting for a device. Active HID reads retain
+            // their short timeout and are never delayed by this idle wait.
+            if let Some(wait) = worker_idle_wait(runtime.has_active_device()) {
+                match receiver.recv_timeout(wait) {
+                    Ok(WorkerCommand::Shutdown) => break,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            } else {
+                match receiver.try_recv() {
+                    Ok(WorkerCommand::Shutdown) => break,
+                    Err(mpsc::TryRecvError::Empty) => {}
+                    Err(mpsc::TryRecvError::Disconnected) => break,
+                }
             }
         }
         #[cfg(not(target_os = "windows"))]
@@ -808,6 +820,12 @@ fn worker_loop(
 
         *state_cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = runtime.state();
     }
+}
+
+const HID_NO_DEVICE_IDLE_WAIT: Duration = Duration::from_millis(10);
+
+fn worker_idle_wait(active_device: bool) -> Option<Duration> {
+    (!active_device).then_some(HID_NO_DEVICE_IDLE_WAIT)
 }
 
 struct HidRuntime {
@@ -859,6 +877,11 @@ impl HidRuntime {
             latest_report,
             latency_metrics,
         }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn has_active_device(&self) -> bool {
+        self.active_device.is_some()
     }
 
     fn state(&self) -> ControllerState {
@@ -1383,6 +1406,12 @@ mod tests {
         assert_eq!(ingress.pending_observation_count(), 1);
         service.set_learning_ingress(None)
             .expect("learning ingress should detach cleanly");
+    }
+
+    #[test]
+    fn hid_worker_parks_when_no_device_is_attached_but_not_during_active_reads() {
+        assert_eq!(worker_idle_wait(false), Some(Duration::from_millis(10)));
+        assert_eq!(worker_idle_wait(true), None);
     }
 
     #[test]
