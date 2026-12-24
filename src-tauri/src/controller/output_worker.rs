@@ -543,8 +543,8 @@ mod haptic_completion_tests {
 
     #[test]
     fn output_command_queue_is_bounded() {
-        let (sender, receiver) = output_command_channel();
-        for _ in 0..OUTPUT_COMMAND_QUEUE_CAPACITY {
+        let (sender, receiver) = super::output_command_channel();
+        for _ in 0..super::OUTPUT_COMMAND_QUEUE_CAPACITY {
             sender.try_send(super::OutputCommand::VehicleTriggers { throttle: 0, brake: 0 })
                 .expect("queue should accept commands up to its configured capacity");
         }
