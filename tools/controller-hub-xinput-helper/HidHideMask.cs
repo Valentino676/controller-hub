@@ -102,16 +102,42 @@ internal static class HidHideMask
         }
     }
 
-    private static void EnsureRecoveryFileIsNotReparsePoint(string path)
+    private static void EnsureRecoveryFileIsProtected(string path)
     {
-        if (File.Exists(path) &&
-            (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+        if (!File.Exists(path)) return;
+        if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
             throw new InvalidOperationException("HidHide-Recovery-Datei darf kein Symlink sein.");
+
+        var security = new FileInfo(path)
+            .GetAccessControl(AccessControlSections.Access | AccessControlSections.Owner);
+        var owner = security.GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
+        var administrators = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+        if (owner is null || !owner.Equals(administrators))
+            throw new InvalidOperationException("HidHide-Recovery-Datei gehört nicht der lokalen Administratorgruppe.");
+
+        var untrusted = new HashSet<SecurityIdentifier>
+        {
+            new(WellKnownSidType.WorldSid, null),
+            new(WellKnownSidType.BuiltinUsersSid, null),
+            new(WellKnownSidType.AuthenticatedUserSid, null)
+        };
+        const FileSystemRights writeRights =
+            FileSystemRights.Write | FileSystemRights.Modify | FileSystemRights.FullControl |
+            FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership;
+        foreach (FileSystemAccessRule rule in security.GetAccessRules(true, true, typeof(SecurityIdentifier)))
+        {
+            if (rule.AccessControlType == AccessControlType.Allow &&
+                rule.IdentityReference is SecurityIdentifier sid &&
+                untrusted.Contains(sid) &&
+                (rule.FileSystemRights & writeRights) != 0)
+                throw new InvalidOperationException(
+                    "HidHide-Recovery-Datei erlaubt einem normalen Benutzer Schreibzugriff.");
+        }
     }
 
     private static void WriteRecoveryStatusAtomically(string path, string value)
     {
-        EnsureRecoveryFileIsNotReparsePoint(path);
+        EnsureRecoveryFileIsProtected(path);
         var temporaryPath = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
@@ -139,7 +165,7 @@ internal static class HidHideMask
         EnsureExpectedRecoveryStatePath(statePath);
         var recoveryDirectory = Path.GetDirectoryName(Path.GetFullPath(statePath))!;
         EnsureRecoveryDirectoryIsProtected(recoveryDirectory);
-        EnsureRecoveryFileIsNotReparsePoint(statePath);
+        EnsureRecoveryFileIsProtected(statePath);
 
         // Recover a mask left behind by a previous abnormal process exit before
         // applying a new session. Cleanup only removes entries owned by us.
@@ -251,7 +277,7 @@ internal static class HidHideMask
         var recoveryDirectory = Path.GetDirectoryName(Path.GetFullPath(statePath))
             ?? throw new InvalidOperationException("HidHide-Recovery-Pfad besitzt keinen Ordner.");
         EnsureRecoveryDirectoryIsProtected(recoveryDirectory);
-        EnsureRecoveryFileIsNotReparsePoint(statePath);
+        EnsureRecoveryFileIsProtected(statePath);
         if (!File.Exists(statePath)) return "NO_PENDING_RECOVERY";
         MaskState state;
         try
