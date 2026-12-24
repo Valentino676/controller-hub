@@ -823,6 +823,9 @@ fn worker_loop(
 }
 
 const HID_NO_DEVICE_IDLE_WAIT: Duration = Duration::from_millis(10);
+// DualSense USB reports arrive at up to 250 Hz. A 4 ms blocking HID read
+// preserves that cadence while preventing a 1 ms timeout/retry wake-up loop.
+const HID_INPUT_READ_TIMEOUT_MS: i32 = 4;
 
 fn worker_idle_wait(active_device: bool) -> Option<Duration> {
     (!active_device).then_some(HID_NO_DEVICE_IDLE_WAIT)
@@ -1070,7 +1073,7 @@ impl HidRuntime {
 
             let mut buffer = [0u8; 128];
             device
-                .read_timeout(&mut buffer, 1)
+                .read_timeout(&mut buffer, HID_INPUT_READ_TIMEOUT_MS)
                 .map(|count| (count, buffer))
                 .map_err(|error| error.to_string())
         };
@@ -1204,7 +1207,7 @@ fn parse_input_report(data: &[u8], bus: hidapi::BusType) -> Option<ControllerInp
 
 #[cfg(test)]
 mod tests {
-    use super::{worker_idle_wait, ControllerService, LatencyAccumulator};
+    use super::{worker_idle_wait, ControllerService, LatencyAccumulator, HID_INPUT_READ_TIMEOUT_MS};
     use std::collections::HashSet;
     use std::ffi::CStr;
     use std::thread;
@@ -1438,7 +1441,8 @@ mod tests {
     }
 
     #[test]
-    fn hid_worker_parks_when_no_device_is_attached_but_not_during_active_reads() {
+    fn hid_worker_uses_report_cadence_timeout_and_parks_without_a_device() {
+        assert_eq!(HID_INPUT_READ_TIMEOUT_MS, 4);
         assert_eq!(worker_idle_wait(false), Some(Duration::from_millis(10)));
         assert_eq!(worker_idle_wait(true), None);
     }
