@@ -32,6 +32,8 @@ internal static class HidHideMask
         // Recover a mask left behind by a previous abnormal process exit before
         // applying a new session. Cleanup only removes entries owned by us.
         Disable(statePath);
+        var recoveryStatusPath = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(statePath))!, "hidhide-recovery-status.txt");
+        if (File.Exists(recoveryStatusPath)) File.Delete(recoveryStatusPath);
 
         var cli = FindCli();
         var cloakEnabled = ReadState(cli, "--cloak-state") == "--cloak-on";
@@ -111,9 +113,9 @@ internal static class HidHideMask
         }
     }
 
-    public static void Disable(string statePath)
+    public static string Disable(string statePath)
     {
-        if (!File.Exists(statePath)) return;
+        if (!File.Exists(statePath)) return "NO_PENDING_RECOVERY";
         MaskState state;
         try
         {
@@ -157,26 +159,67 @@ internal static class HidHideMask
 
         if (args.Count > 0) Run(cli, args.ToArray());
         RestartDeviceStacks(state.AddedDevicePaths);
+
+        var remainingDevicesAfter = ParseCommandList(Run(cli, "--dev-list"), "--dev-hide");
+        if (state.AddedDevicePaths.Any(path => remainingDevicesAfter.Contains(path, StringComparer.OrdinalIgnoreCase)))
+            throw new InvalidOperationException("HidHide meldet nach der Wiederherstellung weiterhin mindestens einen von Controller Hub hinzugefügten Gerätepfad als maskiert.");
+        if (state.AddedApp && Run(cli, "--app-list").Contains(state.AppPath, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Die Controller-Hub-Ausnahme konnte nicht aus HidHide entfernt werden.");
+        if (state.EnabledCloak && remainingDevicesAfter.Count == 0 &&
+            ReadState(cli, "--cloak-state") == "--cloak-on")
+            throw new InvalidOperationException("Der von Controller Hub aktivierte HidHide-Gerätefilter konnte nicht deaktiviert werden.");
+
+        var physicalControllerPresent = state.AddedDevicePaths.Any(path =>
+            path.StartsWith("HID\\", StringComparison.OrdinalIgnoreCase) && IsDevicePresent(path));
         File.Delete(statePath);
+        var status = physicalControllerPresent
+            ? "HIDHIDE_RESTORED_VISIBLE: HidHide-Einträge entfernt und der angeschlossene DualSense-Gerätestack neu gestartet. Der physische Controller ist wieder freigegeben."
+            : "HIDHIDE_RESTORED_UNPLUGGED: HidHide-Einträge entfernt und geprüft. Der DualSense ist aktuell nicht angeschlossen/aufgeführt und wird beim nächsten Verbinden wieder sichtbar.";
+        var statusPath = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(statePath))!, "hidhide-recovery-status.txt");
+        File.WriteAllText(statusPath, status, System.Text.Encoding.UTF8);
+        return status;
     }
 
 
-    private static void RestartDeviceStacks(IEnumerable<string> paths)
+    public static bool SelfTestDisconnectedRecoverySkipsDeviceRestart()
     {
-        var systemRoot = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
-        var pnputil = Path.Combine(systemRoot, "System32", "pnputil.exe");
-        if (!File.Exists(pnputil))
-            throw new InvalidOperationException("pnputil.exe fehlt; die HidHide-Geräteänderung kann nicht sicher aktiviert werden.");
+        var restarted = 0;
+        RestartPresentDeviceStacks(
+            new[] { @"HID\VID_054C&PID_0CE6&MI_03\7&TEST" },
+            _ => false,
+            _ => restarted++);
+        return restarted == 0;
+    }
 
+    private static void RestartPresentDeviceStacks(
+        IEnumerable<string> paths,
+        Func<string, bool> isPresent,
+        Action<string> restart)
+    {
         foreach (var devicePath in paths.Where(path =>
                          path.StartsWith("HID\\", StringComparison.OrdinalIgnoreCase) ||
                          path.StartsWith("USB\\", StringComparison.OrdinalIgnoreCase))
                      .Distinct(StringComparer.OrdinalIgnoreCase))
         {
-            // HidHide entries are persistent. If the controller is unplugged,
-            // remove the saved mask entries without requiring a live devnode.
-            if (!IsDevicePresent(devicePath)) continue;
+            if (isPresent(devicePath)) restart(devicePath);
+        }
+    }
 
+    private static void RestartDeviceStacks(IEnumerable<string> paths)
+    {
+        var candidates = paths.Where(path =>
+                path.StartsWith("HID\\", StringComparison.OrdinalIgnoreCase) ||
+                path.StartsWith("USB\\", StringComparison.OrdinalIgnoreCase))
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        if (!candidates.Any(IsDevicePresent)) return;
+
+        var systemRoot = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        var pnputil = Path.Combine(systemRoot, "System32", "pnputil.exe");
+        if (!File.Exists(pnputil))
+            throw new InvalidOperationException("pnputil.exe fehlt; die HidHide-Geräteänderung kann nicht sicher aktiviert werden.");
+
+        RestartPresentDeviceStacks(candidates, IsDevicePresent, devicePath =>
+        {
             var start = new ProcessStartInfo(pnputil)
             {
                 UseShellExecute = false,
@@ -201,7 +244,7 @@ internal static class HidHideMask
                 throw new InvalidOperationException(
                     "Windows konnte den DualSense-Gerätestack nicht neu starten. Bitte Controller einmal ab- und wieder anstecken. " +
                     (string.IsNullOrWhiteSpace(stderr) ? stdout.Trim() : stderr.Trim()));
-        }
+        });
     }
 
     private static List<string> FindDualSensePaths(JsonElement root)
