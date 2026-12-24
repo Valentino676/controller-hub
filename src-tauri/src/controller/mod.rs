@@ -3,7 +3,7 @@ pub mod output;
 mod output_worker;
 pub mod service;
 pub mod game_event_runtime;
-#[cfg(feature = "fivem-xinput")]
+#[cfg(feature = "xinput-compatibility")]
 pub mod virtual_output;
 
 pub use model::{ControllerInput, ControllerSnapshot, ControllerState, DetectedController, HidLatencyMetrics};
