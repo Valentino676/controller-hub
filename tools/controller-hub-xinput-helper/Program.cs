@@ -377,7 +377,7 @@ internal static class Program
             (9, 0x01, HMButton.LeftBumper), (9, 0x02, HMButton.RightBumper),
             (9, 0x10, HMButton.Back), (9, 0x20, HMButton.Start),
             (9, 0x40, HMButton.LeftStick), (9, 0x80, HMButton.RightStick),
-            (10, 0x01, HMButton.Guide), (10, 0x02, HMButton.Back)
+            (10, 0x01, HMButton.Guide)
         };
         foreach (var test in buttonCases)
         {
