@@ -13,16 +13,20 @@ internal static class Program
     {
         if (args.Length == 1 && args[0] == "--self-test") return RunSelfTests();
         if (args.Length == 1 && args[0] == "--install-driver") return InstallDriverOnly();
-        if (args.Length != 4 || args[0] != "--pipe" ||
+        if (args.Length != 8 || args[0] != "--pipe" ||
             string.IsNullOrWhiteSpace(args[1]) ||
             args[1].Any(c => !char.IsAsciiLetterOrDigit(c) && c != '-') ||
-            args[2] != "--startup-log" || string.IsNullOrWhiteSpace(args[3]))
+            args[2] != "--startup-log" || string.IsNullOrWhiteSpace(args[3]) ||
+            args[4] != "--app-path" || string.IsNullOrWhiteSpace(args[5]) ||
+            args[6] != "--mask-state" || string.IsNullOrWhiteSpace(args[7]))
         {
             Console.Error.WriteLine("Ungültige Startparameter.");
             return 2;
         }
 
         var startupLog = args[3];
+        var appPath = args[5];
+        var maskStatePath = args[7];
 
         try
         {
@@ -48,6 +52,8 @@ internal static class Program
 
             WritePipeLine(pipe, "HELLO:" + Environment.ProcessId);
 
+            var maskStatus = HidHideMask.Enable(appPath, maskStatePath);
+            WritePipeLine(pipe, "MASKED:" + maskStatus);
             try
             {
                 using var context = new HMContext();
@@ -96,6 +102,12 @@ internal static class Program
                 try { WritePipeLine(pipe, "ERROR:" + ex.GetType().Name + ": " + ex.Message); }
                 catch { }
                 return 1;
+            }
+            finally
+            {
+                // Restore only the HidHide entries created by this session.
+                // Existing user entries and a pre-existing global cloak remain untouched.
+                HidHideMask.Disable(maskStatePath);
             }
             return 0;
         }
