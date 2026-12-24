@@ -37,6 +37,27 @@ internal static class HidHideMask
             throw new InvalidOperationException("HidHide-Recovery-Datei darf kein Symlink sein.");
     }
 
+    private static void WriteRecoveryStatusAtomically(string path, string value)
+    {
+        EnsureRecoveryFileIsNotReparsePoint(path);
+        var temporaryPath = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            var bytes = new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(value);
+            using (var staged = new FileStream(temporaryPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                staged.Write(bytes, 0, bytes.Length);
+                staged.Flush(true);
+            }
+            File.Move(temporaryPath, path, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(temporaryPath))
+                File.Delete(temporaryPath);
+        }
+    }
+
     public static string Enable(string appPath, string statePath)
     {
         if (string.IsNullOrWhiteSpace(appPath) || !Path.IsPathFullyQualified(appPath) ||
@@ -218,8 +239,8 @@ internal static class HidHideMask
             : dualSenseStillMasked
                 ? "HIDHIDE_RESTORED_USER_MASKED: Controller-Hub-eigene Einträge entfernt. Mindestens eine bereits vorher vorhandene HidHide-Regel betrifft weiterhin den DualSense."
                 : "HIDHIDE_RESTORED_RULES_REMOVED_PNP_PRESENT: Controller-Hub-eigene HidHide-Regeln entfernt und DualSense-PnP-Knoten nach dem Gerätestack-Neustart wieder vorhanden. Ein erfolgreicher Zugriff aus jeder Anwendung ist damit nicht bestätigt.";
-        var statusPath = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(statePath))!, "hidhide-recovery-status.txt");
-        File.WriteAllText(statusPath, status, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        var statusPath = Path.Combine(recoveryDirectory, "hidhide-recovery-status.txt");
+        WriteRecoveryStatusAtomically(statusPath, status);
         File.Delete(statePath);
         return status;
     }
