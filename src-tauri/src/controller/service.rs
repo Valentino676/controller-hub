@@ -378,14 +378,6 @@ impl HapticWorkerHandle {
         Ok(Self { sender, join: Mutex::new(Some(join)) })
     }
 
-    fn set_learning_ingress(&self, ingress: Option<LearningIngress>) -> Result<(), String> {
-        // Lifecycle changes are issued from the settings/control plane, never
-        // from HID workers. Deliver them reliably rather than dropping a detach
-        // when the bounded haptics queue is briefly full.
-        self.sender.send(HapticWorkerCommand::SetLearningIngress(ingress))
-            .map_err(|error| format!("Learning-Verbindung konnte nicht aktualisiert werden: {error}"))
-    }
-
     fn set_profile(&self, profile: HapticProfile) -> Result<(), String> {
         self.sender.try_send(HapticWorkerCommand::SetProfile(profile))
             .map_err(|error| format!("Haptik-Worker ist ausgelastet oder nicht erreichbar: {error}"))
