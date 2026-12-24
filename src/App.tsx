@@ -186,6 +186,7 @@ export default function App() {
   const compatibilityRunningRef = useRef(compatibilityRunning);
   compatibilityRunningRef.current = compatibilityRunning;
   const autoStartBusyRef = useRef(false);
+  const autoStartBlockedRef = useRef(false);
   const autoStartedSessionRef = useRef(false);
   const autoManagedSessionRef = useRef(false);
   const fivemRunningRef = useRef(fivemRunning);
@@ -589,7 +590,7 @@ export default function App() {
           && device.connection === "usb"
         );
         if (universalMode && usbDualSenseConnected) {
-          if (!autoStartedSessionRef.current && !autoStartBusyRef.current) {
+          if (!autoStartedSessionRef.current && !autoStartBusyRef.current && !autoStartBlockedRef.current) {
             autoStartBusyRef.current = true;
             autoStartedSessionRef.current = true;
             setCompatibilityMessage("DualSense erkannt. Universelle XInput-Ausgabe wird gestartet …");
@@ -603,6 +604,10 @@ export default function App() {
               }
             } catch (error) {
               autoStartedSessionRef.current = false;
+              // Do not show another UAC prompt every five-second poll after a
+              // denial or startup failure. Retry only after disconnect/reconnect
+              // or an explicit off/on toggle by the user.
+              autoStartBlockedRef.current = true;
               if (mounted) {
                 setCompatibilityRunning(false);
                 setCompatibilityGame(null);
@@ -613,6 +618,7 @@ export default function App() {
             }
           }
         } else if (!universalMode) {
+          autoStartBlockedRef.current = false;
           autoStartedSessionRef.current = false;
           if (compatibilityRunningRef.current && !autoStartBusyRef.current) {
             autoStartBusyRef.current = true;
@@ -630,6 +636,7 @@ export default function App() {
             }
           }
         } else if (universalMode && !usbDualSenseConnected) {
+          autoStartBlockedRef.current = false;
           if (compatibilityRunningRef.current && autoManagedSessionRef.current && !autoStartBusyRef.current) {
             // Do not leave a stale virtual gamepad behind after the physical
             // DualSense disconnects. Only stop sessions that this auto-manager owns.
@@ -813,7 +820,7 @@ export default function App() {
     );
     if (!accepted) return;
     setHidhideBusy(true);
-    setHidhideMessage("Prüfe Installer und digitale Signatur. Bitte die Windows-UAC-Abfrage bestätigen …");
+    setHidhideMessage("Prüfe den mitgelieferten Installer-Hash. Bitte die Windows-UAC-Abfrage bestätigen …");
     try {
       const result = await invoke<string>("install_hidhide_driver");
       setHidhideMessage(result);
@@ -1282,7 +1289,7 @@ export default function App() {
                 <span className={"tester-output-tag " + (compatibilityRunning ? "channel-state" : "")}>{compatibilityRunning ? "XINPUT AKTIV" : universalXInputEnabled ? "BEREIT" : "NATIV"}</span>
               </div>
               <p className="tester-footnote">
-                Aktiviert die systemweite virtuelle Xbox-Steuerung für alle Spiele, die XInput unterstützen – unabhängig von einer Spieleliste. Deaktiviert nutzt den physischen DualSense direkt und beendet die virtuelle Ausgabe. Bis zur Integration einer Geräte-Maskierung können einzelne Spiele im XInput-Modus zusätzlich den physischen DualSense erkennen; bei nativer DualSense-Unterstützung daher den nativen Modus verwenden.
+                Aktiviert die systemweite virtuelle Xbox-Steuerung für Spiele mit XInput-Unterstützung. HidHide maskiert dabei den physischen DualSense für Spiele, während Controller Hub weiter darauf zugreifen kann. Deaktiviert beendet die virtuelle Ausgabe und gibt den physischen Controller für native Unterstützung frei. Raw-Input-Spiele können den physischen Controller trotz Maskierung unter Umständen weiterhin erkennen.
               </p>
               <div className="tester-card-heading">
                 <div><strong>{universalXInputEnabled ? "Universeller XInput-Modus" : "Native DualSense-Unterstützung"}</strong><p className="tester-footnote">{universalXInputEnabled ? "Der virtuelle Xbox-Controller wird bei verbundenem DualSense automatisch gestartet." : "Die virtuelle Xbox-Ausgabe bleibt aus. Native Controller-Unterstützung des Spiels kann verwendet werden."}</p></div>
