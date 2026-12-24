@@ -1,4 +1,4 @@
-name: Build and verify FiveM XInput helper
+name: Build and verify Controller Hub XInput helper
 description: Download the pinned HIDMaestro release, verify it, run helper self-tests, and stage the helper resources for Tauri.
 
 runs:
@@ -48,7 +48,7 @@ runs:
       run: |
         dotnet run --project tools/fivem-xinput-helper/FiveMInputBridge.csproj -c Release -- --self-test
         if ($LASTEXITCODE -ne 0) {
-          throw 'FiveM XInput helper self-tests failed.'
+          throw 'Controller Hub XInput helper self-tests failed.'
         }
 
     - name: Publish self-contained helper
@@ -58,11 +58,11 @@ runs:
         $output = 'src-tauri/resources/xinput-helper-build'
         dotnet publish tools/fivem-xinput-helper/FiveMInputBridge.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o $output
         if ($LASTEXITCODE -ne 0) {
-          throw 'FiveM XInput helper publish failed.'
+          throw 'Controller Hub XInput helper publish failed.'
         }
-        $helper = Join-Path $output 'FiveMInputBridge.exe'
+        $helper = Join-Path $output 'ControllerHubInputBridge.exe'
         if (-not (Test-Path $helper)) {
-          throw 'Published FiveMInputBridge.exe is missing.'
+          throw 'Published ControllerHubInputBridge.exe is missing.'
         }
         Copy-Item $helper 'src-tauri/resources/controller-hub-xinput-helper.exe' -Force
         Remove-Item $output -Recurse -Force
