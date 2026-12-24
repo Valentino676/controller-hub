@@ -29,7 +29,7 @@ jobs:
 
       - name: Build and verify the universal XInput helper
         if: github.ref_name == 'dev' || github.base_ref == 'dev' || github.base_ref == 'feature/fivem-enhanced-telemetry-haptics' || github.ref_name == 'feature/fivem-audio-telemetry-prototype' || github.ref_name == 'feature/gta-legacy-vehicle-reference'
-        uses: ./.github/actions/build-fivem-helper
+        uses: ./.github/actions/build-xinput-helper
 
       - uses: dtolnay/rust-toolchain@stable
         with:
