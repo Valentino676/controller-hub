@@ -601,7 +601,12 @@ export default function App() {
             autoStartedSessionRef.current = false;
             if (previouslyManaged) {
               autoStartBlockedRef.current = true;
-              setCompatibilityMessage("Der XInput-Helper wurde unerwartet beendet. Die HidHide-Wiederherstellung wird geprüft; automatischer Neustart ist bis zur nächsten bewussten Freigabe gesperrt.");
+              setCompatibilityMessage("Der XInput-Helper wurde unerwartet beendet. Die unabhängige HidHide-Wiederherstellung wird gestartet; automatischer Neustart bleibt bis zur nächsten bewussten Freigabe gesperrt.");
+              void invoke<string>("recover_hidhide_now")
+                .then((message) => { if (mounted) setCompatibilityMessage(message); })
+                .catch((error) => {
+                  if (mounted) setCompatibilityMessage("HidHide-Wiederherstellung fehlgeschlagen. Der physische Controller kann weiterhin maskiert sein: " + String(error));
+                });
             }
           }
         }
