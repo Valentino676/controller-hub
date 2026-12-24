@@ -93,11 +93,11 @@ impl BridgeState {
     }
 }
 
-pub fn start(service: ControllerService, telemetry: Arc<FiveMTelemetryRuntime>) {
+pub fn start(service: ControllerService, telemetry: Arc<FiveMTelemetryRuntime>) -> Result<(), String> {
     let state = Arc::new(BridgeState::new());
     let watchdog_state = Arc::clone(&state);
     let watchdog_service = service.clone();
-    let _ = thread::Builder::new().name("controller-hub-game-event-watchdog".into()).spawn(move || {
+    thread::Builder::new().name("controller-hub-game-event-watchdog".into()).spawn(move || {
         let mut reset_sent = true;
         let mut next_reset_retry = Instant::now();
         loop {
@@ -106,8 +106,9 @@ pub fn start(service: ControllerService, telemetry: Arc<FiveMTelemetryRuntime>) 
             // this lock through queue submission, a fresh driving event could
             // arrive after the stale check and then be overwritten by this reset.
             let mut heartbeat = watchdog_state.last_vehicle_heartbeat.lock().unwrap_or_else(|p| p.into_inner());
-            let expired = heartbeat.is_some_and(|at| at.elapsed() > VEHICLE_WATCHDOG);
-            if expired && !reset_sent && Instant::now() >= next_reset_retry {
+            let now = Instant::now();
+            let expired = heartbeat.is_some_and(|at| now.duration_since(at) > VEHICLE_WATCHDOG);
+            if should_reset_vehicle_watchdog(*heartbeat, reset_sent, now, next_reset_retry) {
                 match watchdog_service.set_vehicle_trigger_input(0.0, 0.0) {
                     Ok(()) => {
                         crate::diagnostics::record("game_bridge", "vehicle_watchdog_reset");
@@ -125,9 +126,9 @@ pub fn start(service: ControllerService, telemetry: Arc<FiveMTelemetryRuntime>) 
                 next_reset_retry = Instant::now();
             }
         }
-    });
+    }).map_err(|error| format!("FiveM-Watchdog konnte nicht gestartet werden: {error}"))?;
 
-    let _ = thread::Builder::new().name("controller-hub-game-event-bridge".into()).spawn(move || {
+    thread::Builder::new().name("controller-hub-game-event-bridge".into()).spawn(move || {
         let listener = match TcpListener::bind(ADDRESS) {
             Ok(listener) => listener,
             Err(error) => {
@@ -142,7 +143,18 @@ pub fn start(service: ControllerService, telemetry: Arc<FiveMTelemetryRuntime>) 
                 Err(error) => crate::diagnostics::record("game_bridge", &format!("accept_failed error={error}")),
             }
         }
-    });
+    }).map_err(|error| format!("FiveM-Bridge konnte nicht gestartet werden: {error}"))?;
+    Ok(())
+}
+
+fn should_reset_vehicle_watchdog(
+    heartbeat: Option<Instant>,
+    reset_sent: bool,
+    now: Instant,
+    next_reset_retry: Instant,
+) -> bool {
+    !reset_sent && now >= next_reset_retry &&
+        heartbeat.is_some_and(|at| now.duration_since(at) > VEHICLE_WATCHDOG)
 }
 
 fn handle_connection(stream: TcpStream, service: &ControllerService, state: &BridgeState, telemetry: &FiveMTelemetryRuntime) {
@@ -347,7 +359,19 @@ fn respond(stream: &mut TcpStream, status: &str, origin: Option<&str>) {
 
 #[cfg(test)]
 mod origin_tests {
-    use super::is_allowed_nui_origin;
+    use super::{is_allowed_nui_origin, should_reset_vehicle_watchdog, VEHICLE_WATCHDOG};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn watchdog_resets_only_after_a_stale_heartbeat_and_retry_deadline() {
+        let now = Instant::now();
+        assert!(!should_reset_vehicle_watchdog(Some(now), false, now, now));
+        assert!(!should_reset_vehicle_watchdog(Some(now - VEHICLE_WATCHDOG), false, now, now));
+        assert!(!should_reset_vehicle_watchdog(Some(now - VEHICLE_WATCHDOG - Duration::from_millis(1)), true, now, now));
+        assert!(!should_reset_vehicle_watchdog(Some(now - VEHICLE_WATCHDOG - Duration::from_millis(1)), false, now, now + Duration::from_secs(1)));
+        assert!(should_reset_vehicle_watchdog(Some(now - VEHICLE_WATCHDOG - Duration::from_millis(1)), false, now, now));
+        assert!(!should_reset_vehicle_watchdog(None, false, now, now));
+    }
 
     #[test]
     fn accepts_only_plain_fivem_nui_resource_origins() {
