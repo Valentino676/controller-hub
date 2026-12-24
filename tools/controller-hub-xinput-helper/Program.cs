@@ -110,7 +110,21 @@ internal static class Program
             {
                 // Restore only the HidHide entries created by this session.
                 // Existing user entries and a pre-existing global cloak remain untouched.
-                HidHideMask.Disable(maskStatePath);
+                try
+                {
+                    HidHideMask.Disable(maskStatePath);
+                }
+                catch (Exception cleanupError)
+                {
+                    try
+                    {
+                        File.AppendAllText(startupLog,
+                            "HIDHIDE_CLEANUP_FAILED: " + cleanupError + Environment.NewLine,
+                            Encoding.UTF8);
+                    }
+                    catch { }
+                    throw;
+                }
             }
             return 0;
         }
