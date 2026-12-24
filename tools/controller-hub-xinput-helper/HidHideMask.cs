@@ -93,6 +93,21 @@ internal static class HidHideMask
         }
     }
 
+    public static bool SelfTestRejectsUnprotectedAppPath()
+    {
+        try
+        {
+            var currentPath = Process.GetCurrentProcess().MainModule?.FileName
+                ?? throw new InvalidOperationException("Current process path is unavailable.");
+            EnsureControllerHubAppPathIsProtected(currentPath);
+            return false;
+        }
+        catch (InvalidOperationException)
+        {
+            return true;
+        }
+    }
+
     public static bool SelfTestRejectsUnprotectedRecoveryDirectory()
     {
         var directory = Path.Combine(
