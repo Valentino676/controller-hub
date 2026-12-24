@@ -64,6 +64,62 @@ pub fn detect_running_profile(profiles: &[GameProfile]) -> Result<Option<GamePro
     Ok(find_profile_for_processes(profiles, &processes))
 }
 
+
+#[cfg(target_os = "windows")]
+pub fn detect_running_compatibility_target(
+    backend_available: bool,
+) -> Result<Option<super::compatibility::RunningCompatibilityTarget>, String> {
+    use std::{os::windows::process::CommandExt, process::Stdio, time::{Duration, Instant}};
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut child = std::process::Command::new("tasklist")
+        .args(["/FO", "CSV", "/NH"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
+        .map_err(|error| format!("Windows-Prozessliste konnte nicht gestartet werden: {error}"))?;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(25)),
+            Ok(None) => { let _ = child.kill(); let _ = child.wait(); return Err("Zeitüberschreitung bei der Kompatibilitäts-Prozesserkennung.".into()); }
+            Err(error) => { let _ = child.kill(); let _ = child.wait(); return Err(format!("Kompatibilitäts-Prozessstatus konnte nicht geprüft werden: {error}")); }
+        }
+    }
+    let output = child.wait_with_output()
+        .map_err(|error| format!("Windows-Prozessliste konnte nicht gelesen werden: {error}"))?;
+    if !output.status.success() {
+        return Err(format!("Windows-Prozessliste meldet einen Fehler: {}", String::from_utf8_lossy(&output.stderr).trim()));
+    }
+    let mut executables: Vec<String> = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| parse_tasklist_csv_row(line).map(|(name, _)| name))
+        .collect();
+    executables.sort_by_key(|name| {
+        let lower = name.to_ascii_lowercase();
+        if lower.starts_with("fivem_b") && lower.ends_with("_gtaprocess.exe") { 0 }
+        else if lower.eq_ignore_ascii_case("gtaiv.exe") || lower.eq_ignore_ascii_case("gtaiv_eflc.exe") { 1 }
+        else { 2 }
+    });
+    for executable in executables {
+        let support = super::compatibility::native_support_for_executable(&executable);
+        if support == super::compatibility::NativeSupport::Unknown { continue; }
+        let decision = super::compatibility::decide(support, backend_available);
+        return Ok(Some(super::compatibility::RunningCompatibilityTarget {
+            executable,
+            strategy: decision.strategy,
+            reason: decision.reason,
+        }));
+    }
+    Ok(None)
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn detect_running_compatibility_target(
+    _backend_available: bool,
+) -> Result<Option<super::compatibility::RunningCompatibilityTarget>, String> {
+    Ok(None)
+}
+
 #[cfg(target_os = "windows")]
 pub fn is_fivem_running() -> Result<bool, String> {
     use std::{os::windows::process::CommandExt, process::Stdio, time::{Duration, Instant}};
