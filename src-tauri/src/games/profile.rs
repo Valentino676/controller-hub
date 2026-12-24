@@ -93,6 +93,26 @@ mod tests {
     }
 
     #[test]
+    fn validates_profile_collection_size_and_unique_ids() {
+        let profiles = default_profiles();
+        assert!(validate_profiles(&profiles).is_ok());
+
+        let mut duplicate = profiles.clone();
+        duplicate.push(profiles[0].clone());
+        assert!(validate_profiles(&duplicate).unwrap_err().contains("Duplicate"));
+
+        let oversized = vec![profiles[0].clone(); MAX_GAME_PROFILES + 1];
+        assert!(validate_profiles(&oversized).unwrap_err().contains("limit"));
+    }
+
+    #[test]
+    fn rejects_oversized_executable_patterns() {
+        let mut profile = default_profiles().remove(0);
+        profile.executable_names = vec![format!("{}.exe", "x".repeat(MAX_PROFILE_FIELD_BYTES))];
+        assert!(profile.validate().is_err());
+    }
+
+    #[test]
     fn rejects_empty_identity() {
         let mut profile = sample();
         profile.display_name.clear();
