@@ -31,6 +31,7 @@ FiveM telemetry remains an optional game-specific adapter. It is not responsible
 ## Validation still required
 
 - Windows CI and helper self-tests.
+- Integrate and validate physical-device masking for Universal XInput mode.
 - Physical DualSense USB input/output tests in both modes.
 - Verify that native game input is not duplicated when Universal XInput mode is disabled.
 - Verify HID output coexistence and define arbitration for native game haptics.
