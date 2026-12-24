@@ -655,7 +655,7 @@ export default function App() {
         gameDetectionBusy = false;
       }
     };
-    // Attach the virtual controller shortly after a verified compatible game starts.
+    // Start system-wide XInput shortly after app startup when the saved mode and USB controller allow it.
     const gameDetectionStartup = window.setTimeout(() => { void refreshActiveGame(); }, 3000);
     const gameDetectionTimer = window.setInterval(() => { void refreshActiveGame(); }, 5000);
 
@@ -1242,7 +1242,7 @@ export default function App() {
                 <span className={"tester-output-tag " + (compatibilityRunning ? "channel-state" : "")}>{compatibilityRunning ? "XINPUT AKTIV" : universalXInputEnabled ? "BEREIT" : "NATIV"}</span>
               </div>
               <p className="tester-footnote">
-                Aktiviert die systemweite virtuelle Xbox-Steuerung für alle Spiele, die XInput unterstützen – unabhängig von einer Spieleliste. Deaktiviert nutzt den physischen DualSense direkt und beendet die virtuelle Ausgabe.
+                Aktiviert die systemweite virtuelle Xbox-Steuerung für alle Spiele, die XInput unterstützen – unabhängig von einer Spieleliste. Deaktiviert nutzt den physischen DualSense direkt und beendet die virtuelle Ausgabe. Bis zur Integration einer Geräte-Maskierung können einzelne Spiele im XInput-Modus zusätzlich den physischen DualSense erkennen; bei nativer DualSense-Unterstützung daher den nativen Modus verwenden.
               </p>
               <div className="tester-card-heading">
                 <div><strong>{universalXInputEnabled ? "Universeller XInput-Modus" : "Native DualSense-Unterstützung"}</strong><p className="tester-footnote">{universalXInputEnabled ? "Der virtuelle Xbox-Controller wird bei verbundenem DualSense automatisch gestartet." : "Die virtuelle Xbox-Ausgabe bleibt aus. Native Controller-Unterstützung des Spiels kann verwendet werden."}</p></div>
