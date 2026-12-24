@@ -17,7 +17,7 @@ use tauri::Emitter;
 
 const MAX_PROFILE_STORE_BYTES: u64 = games::profile::MAX_PROFILE_STORE_BYTES;
 
-fn read_bounded_text(path: &std::path::Path, limit: u64) -> Result<String, String> {
+fn read_bounded_bytes(path: &std::path::Path, limit: u64) -> Result<Vec<u8>, String> {
     use std::io::Read;
     let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
     let metadata = file.metadata().map_err(|error| error.to_string())?;
@@ -29,7 +29,12 @@ fn read_bounded_text(path: &std::path::Path, limit: u64) -> Result<String, Strin
     if bytes.len() as u64 > limit {
         return Err(format!("Datei überschreitet das Größenlimit von {limit} Bytes."));
     }
-    String::from_utf8(bytes).map_err(|error| format!("Datei enthält ungültiges UTF-8: {error}"))
+    Ok(bytes)
+}
+
+fn read_bounded_text(path: &std::path::Path, limit: u64) -> Result<String, String> {
+    String::from_utf8(read_bounded_bytes(path, limit)?)
+        .map_err(|error| format!("Datei enthält ungültiges UTF-8: {error}"))
 }
 
 fn write_file_atomically(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
@@ -643,7 +648,7 @@ where
     F: FnOnce() -> Result<(), String>,
 {
     let previous = if target.exists() {
-        Some(std::fs::read(target).map_err(|error| error.to_string())?)
+        Some(read_bounded_bytes(target, games::vehicle_reference::MAX_REFERENCE_DATABASE_BYTES)?)
     } else {
         None
     };
