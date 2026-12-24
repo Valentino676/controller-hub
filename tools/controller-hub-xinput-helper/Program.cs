@@ -410,6 +410,8 @@ internal static class Program
             return Fail("Beschädigte HidHide-Wiederherstellungsdaten wurden nicht sicher beibehalten.");
         if (!HidHideMask.SelfTestDisconnectedRecoverySkipsDeviceRestart())
             return Fail("HidHide-Wiederherstellung ohne angeschlossenen Controller hat unerwartet einen Gerätestart ausgelöst.");
+        if (!HidHideMask.SelfTestGlobalCloakRestoreRequiresOwnedEntry())
+            return Fail("HidHide-Recovery könnte einen globalen Filter ohne nachgewiesenen sitzungseigenen Geräteeintrag deaktivieren.");
         if (!TryParseXInputRumble(new byte[] { 0x00, 0x04, 0x64, 0xC8, 0x00 }, out var rumbleLeft, out var rumbleRight) ||
             rumbleLeft != 100 || rumbleRight != 200 ||
             TryParseXInputRumble(new byte[] { 0x00, 0x04, 0x64 }, out _, out _))
