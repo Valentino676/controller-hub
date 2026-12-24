@@ -217,6 +217,7 @@ internal static class Program
             if (!new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator))
                 throw new UnauthorizedAccessException("Die HidHide-Wiederherstellung benötigt Administratorrechte.");
             HidHideMask.EnsureHelperRuntimeIsProtected();
+            HidHideMask.EnsureControllerHubAppPathIsProtected(appPath);
             if (!Path.IsPathFullyQualified(statePath))
                 throw new InvalidOperationException("Der Wiederherstellungspfad ist ungültig.");
             var status = HidHideMask.Disable(statePath);
@@ -273,6 +274,7 @@ internal static class Program
             if (!new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator))
                 throw new UnauthorizedAccessException("Der HIDMaestro-Treiber benötigt Administratorrechte.");
             HidHideMask.EnsureHelperRuntimeIsProtected();
+            HidHideMask.EnsureControllerHubAppPathIsProtected(appPath);
             using var context = new HMContext();
             context.LoadDefaultProfiles();
             // HIDMaestro performs the authoritative installed-driver comparison
