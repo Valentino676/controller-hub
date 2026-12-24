@@ -141,7 +141,7 @@ fn ensure_per_machine_install(app_executable: &std::path::Path) -> Result<(), St
     for directory in windows_program_files_dirs()? {
         let directory = directory.canonicalize()
             .map_err(|error| format!("ProgramFiles-Pfad konnte nicht aufgelöst werden: {error}"))?;
-        let mut prefix = directory.to_string_lossy().trim_end_matches(['\\', '/']).to_ascii_lowercase();
+        let mut prefix = directory.to_string_lossy().trim_end_matches(|character| character == '\\' || character == '/').to_ascii_lowercase();
         prefix.push('\\');
         if executable.starts_with(&prefix) {
             return Ok(());
@@ -422,6 +422,7 @@ pub fn start(
     let pipe_name = format!("controllerhub-xinput-{}-{nonce}", std::process::id());
     let app_executable = std::env::current_exe()
         .map_err(|error| format!("Controller-Hub-Anwendungspfad konnte nicht ermittelt werden: {error}"))?;
+    ensure_per_machine_install(&app_executable)?;
     let mask_state = hidhide_state_path()?;
 
     let escaped_source = bundled_helper.to_string_lossy().replace('\'', "''");
@@ -775,6 +776,9 @@ fn run_elevated_helper_command(
         return Err("Es wurde kein Helper-Befehl angegeben.".into());
     }
     wait_for_helper_processes_exit(12)?;
+    let app_executable = std::env::current_exe()
+        .map_err(|error| format!("Controller-Hub-Anwendungspfad konnte nicht ermittelt werden: {error}"))?;
+    ensure_per_machine_install(&app_executable)?;
     let resource_dir = app.path().resource_dir().map_err(|error| error.to_string())?;
     let candidates = [
         resource_dir.join("controller-hub-xinput-helper.exe"),
@@ -1337,6 +1341,17 @@ mod windows_command_line_tests {
             quote_windows_argument(r"C:\Program Files\Controller Hub\\"),
             r#""C:\Program Files\Controller Hub\\\\"#
         );
+    }
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod per_machine_install_tests {
+    use super::ensure_per_machine_install;
+
+    #[test]
+    fn rejects_test_runner_outside_program_files() {
+        let executable = std::env::current_exe().unwrap();
+        assert!(ensure_per_machine_install(&executable).unwrap_err().contains("Per-Machine"));
     }
 }
 
