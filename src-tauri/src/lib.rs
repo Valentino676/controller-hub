@@ -1119,3 +1119,67 @@ pub fn run() {
     builder.run(tauri::generate_context!())
         .expect("error while running Controller Hub");
 }
+
+
+#[cfg(all(test, target_os = "windows"))]
+mod vehicle_reference_transaction_tests {
+    use super::replace_file_and_publish_transactionally;
+    use std::path::PathBuf;
+
+    fn test_paths(label: &str) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
+        let nonce = format!(
+            "{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let directory = std::env::temp_dir().join(format!("controller-hub-reference-{label}-{nonce}"));
+        std::fs::create_dir_all(&directory).unwrap();
+        (
+            directory.clone(),
+            directory.join("target.json"),
+            directory.join("staged.json"),
+            directory.join("rollback.json"),
+        )
+    }
+
+    #[test]
+    fn restores_previous_reference_file_when_registry_publish_fails() {
+        let (directory, target, staged, rollback) = test_paths("existing");
+        std::fs::write(&target, b"previous").unwrap();
+        std::fs::write(&staged, b"replacement").unwrap();
+
+        let error = replace_file_and_publish_transactionally(
+            &staged,
+            &target,
+            &rollback,
+            || Err("simulated registry failure".into()),
+        ).unwrap_err();
+
+        assert!(error.contains("Datei wurde zurückgesetzt"));
+        assert_eq!(std::fs::read(&target).unwrap(), b"previous");
+        assert!(!staged.exists());
+        assert!(!rollback.exists());
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn removes_new_reference_file_when_registry_publish_fails_without_previous_file() {
+        let (directory, target, staged, rollback) = test_paths("new");
+        std::fs::write(&staged, b"replacement").unwrap();
+
+        let error = replace_file_and_publish_transactionally(
+            &staged,
+            &target,
+            &rollback,
+            || Err("simulated registry failure".into()),
+        ).unwrap_err();
+
+        assert!(error.contains("Datei wurde zurückgesetzt"));
+        assert!(!target.exists());
+        assert!(!staged.exists());
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+}
