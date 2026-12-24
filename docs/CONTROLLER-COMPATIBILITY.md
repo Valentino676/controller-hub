@@ -7,7 +7,10 @@ Controller Hub provides two explicit, persistent controller routing modes. The s
 - The mode is enabled by default and stored in `controller_compatibility.json`.
 - When a supported DualSense is connected over USB, Controller Hub starts its virtual Xbox/XInput output without requiring a known executable or a per-game profile.
 - The virtual controller is available system-wide to games that support XInput. The router no longer gates compatibility on the small GTA/FiveM executable catalogue.
-- The physical DualSense is not yet hidden from games while the virtual device is active. Some titles may therefore enumerate both devices or process duplicate input. Until a supported device-masking layer is integrated and validated, use Native DualSense mode for games with native DualSense support.
+- Universal XInput startup now requires the official Nefarius HidHide driver and CLI to be installed. The helper discovers the connected USB DualSense instance paths, adds only those paths to HidHide's existing deny-list, and whitelists the Controller Hub executable so its HID input/output workers retain access. The virtual Xbox controller is then exposed to games.
+- Controller Hub records only the HidHide entries it added and removes those entries when the XInput session stops. Existing user device/application entries are preserved. If HidHide's global cloak is already off but other devices are configured, or inverse cloak is enabled, Controller Hub refuses to change the global setting.
+- HidHide's filter may require the controller device stack to be rebuilt (for example, unplug/replug) after first-time setup or driver installation. The app does not silently restart arbitrary device nodes.
+- HidHide cannot block every Raw Input access path. A title using Raw Input may still enumerate the physical controller; such games need separate compatibility validation and must not be advertised as guaranteed duplicate-free.
 - Games that do not implement controller input are not given keyboard/mouse emulation; they remain unchanged for this stage.
 - The current helper accepts DualSense USB devices. Bluetooth forwarding is not yet implemented and must not be described as supported.
 
@@ -31,8 +34,8 @@ FiveM telemetry remains an optional game-specific adapter. It is not responsible
 ## Validation still required
 
 - Windows CI and helper self-tests.
-- Integrate and validate physical-device masking for Universal XInput mode.
-- Physical DualSense USB input/output tests in both modes.
+- Validate HidHide masking on physical USB DualSense devices, including HID child enumeration, reconnect/re-enumeration, and cleanup after normal and abnormal helper exit.
+- Physical DualSense USB input/output tests in both modes, including games that use DirectInput, XInput, and Raw Input.
 - Verify that native game input is not duplicated when Universal XInput mode is disabled.
 - Verify HID output coexistence and define arbitration for native game haptics.
 - Bluetooth input/output support.
