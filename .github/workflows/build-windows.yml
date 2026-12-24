@@ -61,11 +61,11 @@ jobs:
           cargo test --locked --manifest-path src-tauri/Cargo.toml --features xinput-compatibility
 
       - name: Build universal controller compatibility Windows installer
-        if: github.ref_name == 'feature/universal-controller-compatibility' || github.base_ref == 'feature/universal-controller-compatibility'
+        if: github.head_ref == 'feature/universal-controller-compatibility' || github.ref_name == 'feature/universal-controller-compatibility'
         run: npm run tauri build -- --config src-tauri/tauri.fivem-test.conf.json --features xinput-compatibility --bundles nsis
 
       - name: Upload universal controller compatibility installer
-        if: github.ref_name == 'feature/universal-controller-compatibility' || github.base_ref == 'feature/universal-controller-compatibility'
+        if: github.head_ref == 'feature/universal-controller-compatibility' || github.ref_name == 'feature/universal-controller-compatibility'
         uses: actions/upload-artifact@v4
         with:
           name: controller-hub-universal-compatibility-windows-x64
