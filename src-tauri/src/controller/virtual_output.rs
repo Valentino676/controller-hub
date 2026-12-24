@@ -44,13 +44,6 @@ impl VirtualOutputState {
         }
 
         let session = guard.as_mut().expect("session checked above");
-        // A dead helper no longer owns an XInput device. Permit cleanup even
-        // while FiveM is open; only a live owned helper must be protected.
-        #[cfg(target_os = "windows")]
-        if helper_pid_running(session.helper_pid)? && fivem_process_running()? {
-            return Err("FiveM läuft noch und der XInput-Helfer ist aktiv. Beende zuerst FiveM; danach kann die Sitzung sicher beendet werden.".into());
-        }
-
         session.stop.store(true, Ordering::SeqCst);
         if let Some(worker) = session.worker.take() {
             worker.join().map_err(|_| "Der XInput-Datenstream konnte nicht sauber beendet werden. Die Sitzungszuordnung bleibt erhalten.".to_string())?;
@@ -58,7 +51,7 @@ impl VirtualOutputState {
 
         #[cfg(target_os = "windows")]
         wait_for_helper_exit(session.helper_pid, 12)
-            .map_err(|error| format!("{error} Die Sitzungszuordnung bleibt erhalten; bitte FiveM schließen und erneut versuchen."))?;
+            .map_err(|error| format!("{error} Die Sitzungszuordnung bleibt erhalten; bitte den Helferstatus prüfen und erneut versuchen."))?;
 
         // Only release ownership after the exact helper PID is confirmed exited.
         *guard = None;
@@ -102,7 +95,7 @@ pub fn start(
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         match current.as_ref() {
             Some(session) if session.worker.as_ref().is_some_and(|worker| !worker.is_finished()) => {
-                return Ok("FiveM-XInput läuft bereits.".into());
+                return Ok("XInput-Kompatibilität läuft bereits.".into());
             }
             Some(_) => current.take(),
             None => None,
@@ -126,7 +119,7 @@ pub fn start(
                 let mut current = state.session.lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 *current = Some(session);
-                return Err("Der vorherige XInput-Helfer läuft noch. Die Sitzung bleibt aus Sicherheitsgründen erhalten; bitte FiveM schließen und danach Stoppen drücken.".into());
+                return Err("Der vorherige XInput-Helfer läuft noch. Die Sitzung bleibt aus Sicherheitsgründen erhalten; bitte den Helferstatus prüfen und danach erneut stoppen.".into());
             }
             Err(error) => {
                 let mut current = state.session.lock()
@@ -137,7 +130,7 @@ pub fn start(
         }
     }
     if helper_process_exists()? {
-        return Err("Ein vorhandener XInput-Helfer wurde erkannt. Er wird nicht automatisch beendet. Prüfe zuerst, ob FiveM noch läuft.".into());
+        return Err("Ein vorhandener XInput-Helfer wurde erkannt. Er wird nicht automatisch beendet. Prüfe zuerst, ob noch eine Controller-Hub-Sitzung aktiv ist.".into());
     }
 
     if !controller.state()?.devices.iter().any(|device| {
@@ -151,7 +144,7 @@ pub fn start(
     // Tauri preserves "resources/" from the configured source path inside $RESOURCE.
     let bundled_helper = app.path()
         .resolve("resources/controller-hub-xinput-helper.exe", tauri::path::BaseDirectory::Resource)
-        .map_err(|error| format!("Der gebündelte FiveM-XInput-Helferpfad konnte nicht aufgelöst werden: {error}"))?;
+        .map_err(|error| format!("Der gebündelte XInput-Helferpfad konnte nicht aufgelöst werden: {error}"))?;
     let bundled_helper = if bundled_helper.is_file() {
         bundled_helper
     } else {
@@ -164,7 +157,7 @@ pub fn start(
             flattened
         } else {
             return Err(format!(
-                "Der FiveM-XInput-Helfer fehlt im installierten Paket. Erwartet: {}. Zusätzlich geprüft: {}",
+                "Der XInput-Helfer fehlt im installierten Paket. Erwartet: {}. Zusätzlich geprüft: {}",
                 bundled_helper.display(),
                 flattened.display()
             ));
@@ -349,7 +342,7 @@ pub fn start(
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             *current = Some(Session { stop, worker: Some(worker), helper_pid });
-            Ok(format!("XInput-Bridge gestartet. HIDMaestro-Treiberstatus: {driver_outcome}. Bitte den virtuellen Controller in Windows und anschließend in FiveM prüfen."))
+            Ok(format!("XInput-Bridge gestartet. HIDMaestro-Treiberstatus: {driver_outcome}. Bitte den virtuellen Controller in Windows und anschließend im Spiel prüfen."))
         }
         Ok(Err(error)) => {
             stop.store(true, Ordering::SeqCst);
@@ -408,14 +401,6 @@ fn process_query(script: &str, process_label: &str) -> Result<bool, String> {
         Some(1) => Ok(false),
         _ => Err(format!("{process_label}-Status ist unbekannt. PowerShell-Abfrage fehlgeschlagen; sicherheitsrelevante Aktion wurde blockiert.")),
     }
-}
-
-#[cfg(target_os = "windows")]
-fn fivem_process_running() -> Result<bool, String> {
-    process_query(
-        "$p = @(Get-Process -Name FiveM,FiveM_GTAProcess -ErrorAction SilentlyContinue); if ($p.Count -gt 0) { exit 0 } else { exit 1 }",
-        "FiveM-Prozess",
-    )
 }
 
 #[cfg(target_os = "windows")]
@@ -659,5 +644,5 @@ pub fn start(
     _controller: &ControllerService,
     _state: &VirtualOutputState,
 ) -> Result<String, String> {
-    Err("Der FiveM-XInput-Modus ist nur unter Windows verfügbar.".into())
+    Err("Der XInput-Kompatibilitätsmodus ist nur unter Windows verfügbar.".into())
 }
