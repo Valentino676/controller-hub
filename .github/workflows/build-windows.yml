@@ -3,7 +3,7 @@ name: Windows 11 validation
 on:
   workflow_dispatch:
   push:
-    branches: [dev, main, feature/universal-learning-engine, feature/learning-host-lifecycle, feature/hid-output-completion, feature/fivem-audio-telemetry-prototype, feature/fivem-enhanced-telemetry-haptics, feature/gta-legacy-vehicle-reference]
+    branches: [dev, main, feature/universal-learning-engine, feature/learning-host-lifecycle, feature/hid-output-completion, feature/fivem-audio-telemetry-prototype, feature/fivem-enhanced-telemetry-haptics, feature/gta-legacy-vehicle-reference, feature/universal-controller-compatibility]
   pull_request:
     branches: [dev, main, feature/universal-learning-engine, feature/learning-host-lifecycle, feature/hid-output-completion, feature/fivem-enhanced-telemetry-haptics, feature/gta-legacy-vehicle-reference]
 
@@ -27,7 +27,7 @@ jobs:
         with:
           dotnet-version: 10.0.x
 
-      - name: Build and verify the pinned HIDMaestro XInput helper
+      - name: Build and verify the universal XInput helper
         if: github.ref_name == 'dev' || github.base_ref == 'dev' || github.base_ref == 'feature/fivem-enhanced-telemetry-haptics' || github.ref_name == 'feature/fivem-audio-telemetry-prototype' || github.ref_name == 'feature/gta-legacy-vehicle-reference'
         uses: ./.github/actions/build-fivem-helper
 
@@ -58,7 +58,20 @@ jobs:
       - name: Run Rust tests for both feature sets
         run: |
           cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features
-          cargo test --locked --manifest-path src-tauri/Cargo.toml --features fivem-xinput
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --features xinput-compatibility
+
+      - name: Build universal controller compatibility Windows installer
+        if: github.ref_name == 'feature/universal-controller-compatibility' || github.base_ref == 'feature/universal-controller-compatibility'
+        run: npm run tauri build -- --config src-tauri/tauri.fivem-test.conf.json --features xinput-compatibility --bundles nsis
+
+      - name: Upload universal controller compatibility installer
+        if: github.ref_name == 'feature/universal-controller-compatibility' || github.base_ref == 'feature/universal-controller-compatibility'
+        uses: actions/upload-artifact@v4
+        with:
+          name: controller-hub-universal-compatibility-windows-x64
+          path: src-tauri/target/release/bundle/nsis/*.exe
+          if-no-files-found: error
+          retention-days: 14
 
       # PR validation has no access to signing secrets. Build the installer with
       # the base config (updater artifacts disabled); the release workflow performs
