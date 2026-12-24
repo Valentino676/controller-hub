@@ -42,7 +42,7 @@
           "English",
           "German"
         ],
-        "installMode": "currentUser",
+        "installMode": "perMachine",
         "installerHooks": "./windows/installer-hooks.nsh"
       }
     },
