@@ -439,7 +439,11 @@ export default function App() {
   useEffect(() => {
     let mounted = true;
     void invoke<string>("get_hidhide_recovery_status")
-      .then((message) => { if (mounted && message.startsWith("HidHide-Wiederherstellung ausstehend")) setCompatibilityMessage(message); })
+      .then((message) => {
+        if (mounted && (message.startsWith("HidHide-Wiederherstellung ausstehend") || message.startsWith("HIDHIDE_RESTORED_"))) {
+          setCompatibilityMessage(message);
+        }
+      })
       .catch(() => { /* Recovery diagnostics remain available in the native startup log. */ });
     void invoke<{ universalXInputEnabled: boolean }>("get_controller_compatibility_settings")
       .then((settings) => {
@@ -581,11 +585,12 @@ export default function App() {
       if (!compatibilitySettingsLoadedRef.current || gameDetectionBusy) return;
       gameDetectionBusy = true;
       try {
-        const [profile, fiveMDetected, controllerState, helperAlive] = await Promise.all([
+        const [profile, fiveMDetected, controllerState, helperAlive, compatibilityTarget] = await Promise.all([
           invoke<GameProfile | null>("get_running_game_profile"),
           FIVEM_ENABLED ? invoke<boolean>("is_fivem_running") : Promise.resolve(false),
           invoke<ControllerState>("get_controller_state"),
           invoke<boolean>("get_xinput_compatibility_status").catch(() => false),
+          invoke<{ executable: string; strategy: "native_dualsense" | "xinput_compatibility" | "unsupported"; reason: string } | null>("get_running_compatibility_target").catch(() => null),
         ]);
         if (mounted) {
           const previouslyManaged = autoManagedSessionRef.current;
@@ -610,7 +615,9 @@ export default function App() {
           device.vendorId === 0x054c && (device.productId === 0x0ce6 || device.productId === 0x0df2)
           && device.connection === "usb"
         );
-        if (compatibilitySettingsLoadedRef.current && universalMode && usbDualSenseConnected) {
+        const nativeDualSenseGame = compatibilityTarget?.strategy === "native_dualsense";
+        const shouldRunXInput = universalMode && !nativeDualSenseGame && usbDualSenseConnected;
+        if (compatibilitySettingsLoadedRef.current && shouldRunXInput) {
           if (!autoStartedSessionRef.current && !autoStartBusyRef.current && !autoStartBlockedRef.current) {
             autoStartBusyRef.current = true;
             autoStartedSessionRef.current = true;
@@ -638,9 +645,12 @@ export default function App() {
               autoStartBusyRef.current = false;
             }
           }
-        } else if (!universalMode) {
+        } else if (!universalMode || nativeDualSenseGame) {
           autoStartBlockedRef.current = false;
           autoStartedSessionRef.current = false;
+          if (nativeDualSenseGame && mounted) {
+            setCompatibilityMessage("Native DualSense-Unterstützung erkannt (" + compatibilityTarget?.executable + "). Virtueller XInput-Controller bleibt deaktiviert.");
+          }
           if (compatibilityRunningRef.current && !autoStartBusyRef.current) {
             autoStartBusyRef.current = true;
             try {
