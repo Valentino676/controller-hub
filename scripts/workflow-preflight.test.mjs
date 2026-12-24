@@ -197,6 +197,8 @@ test('elevated operations require a protected per-machine installation', () => {
   assert.doesNotMatch(virtualOutput, /data1: 0xA77F5D77/);
   assert.match(helper, /EnsureControllerHubAppPathIsProtected/);
   assert.match(helper, /ProgramFilesX86/);
+  assert.match(helper, /DeleteSubdirectoriesAndFiles/);
+  assert.match(helper, /Installationsverzeichnisse dürfen keine Junctions/);
   const driverCommand = program.slice(program.indexOf('private static int InstallDriverOnly'), program.indexOf('private static int InstallHidHideOnly'));
   const hidHideCommand = program.slice(program.indexOf('private static int InstallHidHideOnly'), program.indexOf('private static int RestoreHidHideOnly'));
   const recoveryCommand = program.slice(program.indexOf('private static int RestoreHidHideOnly'), program.indexOf('private static int VerifyHidHideInstaller'));
