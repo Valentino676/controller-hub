@@ -172,6 +172,8 @@ test('FiveM telemetry is excluded from stable XInput builds', () => {
   assert.match(lib, /#\[cfg\(feature = "fivem-telemetry"\)\]\s*let builder = builder\.manage\(telemetry_runtime/);
   assert.match(devWorkflow, /--features fivem-xinput/);
   assert.match(devWorkflow, /--features xinput-compatibility/);
+  assert.match(devWorkflow, /publish:\\n\\s+description:[^\\n]+\\n\\s+required: true\\n\\s+type: boolean\\n\\s+default: false/);
+  assert.match(devWorkflow, /inputs\\.publish == true/);
   assert.match(releaseWorkflow, /--features xinput-compatibility/);
   assert.doesNotMatch(releaseWorkflow, /--features fivem-xinput/);
 });
