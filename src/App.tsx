@@ -1410,7 +1410,7 @@ export default function App() {
                 <article className="latency-metric-card"><span>ANALYSE-KONFIDENZ</span><strong>{telemetry ? Math.round(telemetry.estimate.confidence * 100) + " %" : "—"}</strong><em>Konfidenz der aktuellen Audio-Inferenz</em></article>
                 <article className="latency-metric-card"><span>MOTORAKTIVITÄT</span><strong>{telemetry ? Math.round(telemetry.estimate.engineActivity * 100) + " %" : "—"}</strong><em>Signalstärke, keine Drehzahl</em></article>
                 <article className="latency-metric-card"><span>DATENALTER</span><strong>{telemetry && telemetry.estimate.sampleAgeMs < Number.MAX_SAFE_INTEGER ? telemetry.estimate.sampleAgeMs + " ms" : "—"}</strong><em>{telemetry?.processId ? "FiveM PID " + telemetry.processId : "Kein aktiver Capture-Prozess"}</em></article>
-                <article className="latency-metric-card"><span>GTA-LEGACY-REFERENZ</span><strong>{telemetry?.vehicleModel || "—"}</strong><em>{telemetry?.vehicleReferenceFound ? "In Legacy-Datenbank gefunden" : "Keine bestätigte Referenzzuordnung"}</em></article>
+                <article className="latency-metric-card"><span>GTA-{referenceEdition.toUpperCase()}-REFERENZ</span><strong>{telemetry?.vehicleModel || "—"}</strong><em>{telemetry?.vehicleReferenceFound ? "In " + (referenceEdition === "legacy" ? "Legacy" : "Enhanced") + "-Datenbank gefunden" : "Keine bestätigte Referenzzuordnung"}</em></article>
                 <article className="latency-metric-card"><span>SELF-LEARNING</span><strong>{telemetry?.selfLearningAuthorized ? "FREIGEGEBEN" : "GESPERRT"}</strong><em>{telemetry?.scene?.tracks?.length ?? 0} getrennte Szenenquelle(n) · {telemetry?.scene?.droppedObservations ?? 0} verworfen</em></article>
                 <article className="latency-metric-card"><span>DUALSENSE R2 / L2</span><strong>{telemetry?.adaptiveTriggers ? Math.round(telemetry.adaptiveTriggers.throttleResistance * 100) + " % / " + Math.round(telemetry.adaptiveTriggers.brakeResistance * 100) + " %" : "GESPERRT"}</strong><em>{telemetry?.adaptiveTriggers ? "Adaptive Triggerwerte · Gas / Bremse" : "Warten auf frische Self-Telemetrie"}</em></article>
               </div>
@@ -1424,7 +1424,12 @@ export default function App() {
                 </div>
                 <p className="tester-footnote">Importiert die originalen vehicles.meta und handling.meta aus deiner lokalen GTA-Installation. Legacy und Enhanced bleiben getrennt; Referenzwerte werden niemals als Live-Telemetrie behandelt.</p>
                 <label className="profile-field">GTA-Version
-                  <select value={referenceEdition} onChange={(event) => setReferenceEdition(event.target.value as "legacy" | "enhanced")}>
+                  <select value={referenceEdition} onChange={(event) => {
+                    const edition = event.target.value as "legacy" | "enhanced";
+                    setReferenceEdition(edition);
+                    void invoke("set_gta_vehicle_reference_edition", { edition })
+                      .catch((error) => setRuntimeError("GTA-Referenzedition konnte nicht umgestellt werden: " + String(error)));
+                  }}>
                     <option value="legacy">GTA V Legacy (FiveM Legacy – primär)</option>
                     <option value="enhanced">GTA V Enhanced (separate Referenz)</option>
                   </select>
