@@ -119,9 +119,16 @@ impl Drop for GameSessionCoordinator {
 }
 
 fn profile_for_process<'a>(profiles: &'a [GameProfile], process: &ProcessIdentity) -> Option<&'a GameProfile> {
-    profiles.iter().find(|profile| {
+    let mut matching_profiles = profiles.iter().filter(|profile| {
         profile.executable_names.iter().any(|name| name.eq_ignore_ascii_case(&process.executable))
-    })
+    });
+    let profile = matching_profiles.next()?;
+    // A process mapped to multiple profiles has ambiguous consent. Fail closed:
+    // capture is allowed only when exactly one profile owns this executable.
+    if matching_profiles.next().is_some() {
+        return None;
+    }
+    Some(profile)
 }
 
 fn start_audio_session(
@@ -187,6 +194,17 @@ mod tests {
         assert!(profile_for_process(&profiles, &ProcessIdentity {
             pid: 44, executable: "sample-helper.exe".into(),
         }).is_none());
+    }
+
+    #[test]
+    fn ambiguous_executable_profile_mapping_disables_audio_capture() {
+        let first = profile(true);
+        let mut second = profile(false);
+        second.id = "second-profile".into();
+        second.display_name = "Second Profile".into();
+        let process = ProcessIdentity { pid: 44, executable: "sample.exe".into() };
+
+        assert!(profile_for_process(&[first, second], &process).is_none());
     }
 
     #[test]
