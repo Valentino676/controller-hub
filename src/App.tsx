@@ -588,11 +588,16 @@ export default function App() {
           invoke<boolean>("get_xinput_compatibility_status").catch(() => false),
         ]);
         if (mounted) {
+          const previouslyManaged = autoManagedSessionRef.current;
           setCompatibilityRunning(helperAlive);
           if (!helperAlive) {
             setCompatibilityGame(null);
             autoManagedSessionRef.current = false;
             autoStartedSessionRef.current = false;
+            if (previouslyManaged) {
+              autoStartBlockedRef.current = true;
+              setCompatibilityMessage("Der XInput-Helper wurde unerwartet beendet. Die HidHide-Wiederherstellung wird geprüft; automatischer Neustart ist bis zur nächsten bewussten Freigabe gesperrt.");
+            }
           }
         }
         if (!mounted) return;
