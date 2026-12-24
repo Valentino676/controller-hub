@@ -1251,6 +1251,40 @@ mod tests {
     }
 
     #[test]
+    fn disabling_learning_discards_unrated_feedback() {
+        let (_engine, ingress) = enabled_learning();
+        let service = ControllerService::new().expect("controller service should start");
+        service.set_learning_ingress(Some(ingress)).unwrap();
+        super::record_haptic_completion(
+            completion(true, Some(damage_context())),
+            &service.pending_haptic_feedback,
+            &std::sync::atomic::AtomicBool::new(true),
+        );
+        assert!(service.pending_haptic_feedback().is_some());
+        service.set_learning_ingress(None).unwrap();
+        assert!(service.pending_haptic_feedback().is_none());
+    }
+
+    #[test]
+    fn expired_feedback_candidate_is_not_exposed() {
+        let service = ControllerService::new().expect("controller service should start");
+        service.set_learning_ingress(Some(enabled_learning().1)).unwrap();
+        *service.pending_haptic_feedback.lock().unwrap() = Some(super::PendingHapticFeedback {
+            request_id: 17,
+            event_type: "player.damage".into(),
+            effective_confidence: 0.9,
+            applied_intensity: 0.7,
+            technical: crate::learning_engine::HapticTechnicalMetrics {
+                delivered: true,
+                deadline_missed: false,
+                dispatch_latency_ms: 2.5,
+            },
+            created_at: std::time::Instant::now() - super::HAPTIC_FEEDBACK_TTL,
+        });
+        assert!(service.pending_haptic_feedback().is_none());
+    }
+
+    #[test]
     fn full_learning_queue_keeps_feedback_available_for_retry() {
         let (_engine, ingress) = enabled_learning();
         let outcome = crate::learning_engine::HapticOutcome {
