@@ -1270,7 +1270,7 @@ mod tests {
         super::record_haptic_completion(
             completion(true, Some(damage_context())),
             &service.pending_haptic_feedback,
-            true,
+            &std::sync::atomic::AtomicBool::new(true),
         );
         assert!(service.submit_haptic_feedback(17, crate::learning_engine::UserFeedback::Positive).is_err());
         assert_eq!(service.pending_haptic_feedback().map(|item| item.request_id), Some(17));
