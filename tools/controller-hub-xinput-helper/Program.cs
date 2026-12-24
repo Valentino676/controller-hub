@@ -93,9 +93,9 @@ internal static class Program
                             hasPendingRumble = true;
                             return;
                         }
+                        try { WritePipeLine(pipe, $"RUMBLE:{leftMotor}:{rightMotor}"); }
+                        catch (IOException) { /* The bridge is already shutting down. */ }
                     }
-                    try { WritePipeLine(pipe, $"RUMBLE:{leftMotor}:{rightMotor}"); }
-                    catch (IOException) { /* The bridge is already shutting down. */ }
                 };
                 controller.SubmitState(NeutralState(profile));
                 var driverVersion = controller.DriverVersion?.ToString();
