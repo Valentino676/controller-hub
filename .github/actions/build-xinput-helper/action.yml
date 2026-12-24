@@ -1,5 +1,5 @@
 name: Build and verify universal XInput helper
-description: Download the pinned HIDMaestro release, verify it, run helper self-tests, and stage the helper resources for Tauri.
+description: Download and verify the pinned HIDMaestro and official HidHide packages, run helper self-tests, and stage signed driver resources for Tauri.
 
 runs:
   using: composite
