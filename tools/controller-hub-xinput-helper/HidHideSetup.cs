@@ -93,9 +93,15 @@ internal static class HidHideSetup
         foreach (var argument in arguments) start.ArgumentList.Add(argument);
         using var process = Process.Start(start)
             ?? throw new InvalidOperationException("HidHideCLI konnte nicht gestartet werden.");
-        var stdout = process.StandardOutput.ReadToEnd();
-        var stderr = process.StandardError.ReadToEnd();
-        process.WaitForExit();
+        var stdoutTask = process.StandardOutput.ReadToEndAsync();
+        var stderrTask = process.StandardError.ReadToEndAsync();
+        if (!process.WaitForExit(15000))
+        {
+            try { process.Kill(true); } catch { }
+            throw new TimeoutException("HidHideCLI hat bei der Treiberprüfung nach 15 Sekunden nicht geantwortet.");
+        }
+        var stdout = stdoutTask.GetAwaiter().GetResult();
+        var stderr = stderrTask.GetAwaiter().GetResult();
         if (process.ExitCode != 0)
             throw new InvalidOperationException("HidHide-Treiberprüfung fehlgeschlagen: " +
                 (string.IsNullOrWhiteSpace(stderr) ? stdout.Trim() : stderr.Trim()));
