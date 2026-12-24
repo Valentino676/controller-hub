@@ -53,7 +53,7 @@ internal static class Program
                 using var context = new HMContext();
                 context.LoadDefaultProfiles();
                 // Driver deployment is a separate, explicitly consented action.
-                // Starting the FiveM bridge must never reinstall or upgrade a
+                // Starting controller compatibility must never reinstall or upgrade a
                 // machine-wide driver behind the user's back.
                 if (!context.IsDriverInstalled)
                     throw new InvalidOperationException(
@@ -346,7 +346,7 @@ internal static class Program
             return Fail("Report-ID 0 wurde fälschlich akzeptiert.");
         if (MapDualSenseReport(report[..20], profile).HasValue)
             return Fail("Ein zu kurzer Report wurde fälschlich akzeptiert.");
-        Console.WriteLine("FiveM XInput helper self-tests passed.");
+        Console.WriteLine("Controller Hub XInput helper self-tests passed.");
         return 0;
     }
 
