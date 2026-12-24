@@ -213,6 +213,8 @@ export default function App() {
   const [updateProgress, setUpdateProgress] = useState(0);
   const [driverBusy, setDriverBusy] = useState(false);
   const [driverMessage, setDriverMessage] = useState("");
+  const [hidhideBusy, setHidhideBusy] = useState(false);
+  const [hidhideMessage, setHidhideMessage] = useState("");
   const [latencyRunning, setLatencyRunning] = useState(false);
   const latencyRunningRef = useRef(false);
   const [hidLatency, setHidLatency] = useState<HidLatencyMetrics | null>(null);
@@ -803,6 +805,23 @@ export default function App() {
     } catch (e) {
       setDriverMessage("Treiberinstallation fehlgeschlagen: " + String(e));
     } finally { setDriverBusy(false); }
+  };
+
+  const installHidHide = async () => {
+    const accepted = window.confirm(
+      "HidHide für die universelle Controller-Kompatibilität installieren?\n\nController Hub installiert den offiziellen, digital signierten Nefarius-HidHide-Treiber systemweit. Windows fragt dafür nach Administratorrechten. Der Treiber filtert Controller-Geräte auf Kernel-Ebene. Ein Windows-Neustart kann erforderlich sein. Fortfahren?"
+    );
+    if (!accepted) return;
+    setHidhideBusy(true);
+    setHidhideMessage("Prüfe Installer und digitale Signatur. Bitte die Windows-UAC-Abfrage bestätigen …");
+    try {
+      const result = await invoke<string>("install_hidhide_driver");
+      setHidhideMessage(result);
+    } catch (error) {
+      setHidhideMessage("HidHide-Installation fehlgeschlagen: " + String(error));
+    } finally {
+      setHidhideBusy(false);
+    }
   };
 
   const checkForUpdates = async () => {
@@ -1435,6 +1454,17 @@ export default function App() {
                 {updateState === "checking" ? "Prüfe …" : "Updates prüfen"}
               </button>
               {updateState === "available" && <button className="console-install-button" onClick={() => void installAvailableUpdate()}>Jetzt installieren</button>}
+            </section>
+            <section className="update-console-card driver-console-card">
+              <div className="update-console-icon"><ShieldCheck size={30}/></div>
+              <div className="update-console-copy">
+                <div className="console-eyebrow">CONTROLLER DEVICE FILTER</div>
+                <h2>HidHide</h2>
+                <p>{hidhideMessage || "Installiert den offiziellen Nefarius-HidHide-Treiber direkt aus Controller Hub. Er blendet den physischen DualSense für Spiele aus, während Controller Hub weiter auf ihn zugreifen kann. Systemweite Installation mit Windows-Administratorfreigabe."}</p>
+              </div>
+              <button className="console-primary-button" onClick={() => void installHidHide()} disabled={hidhideBusy || compatibilityRunning || fivemRunning}>
+                <ShieldCheck size={17}/>{hidhideBusy ? "Installiere …" : "HidHide installieren"}
+              </button>
             </section>
             {FIVEM_ENABLED && <section className="update-console-card driver-console-card">
               <div className="update-console-icon"><ShieldCheck size={30}/></div>
