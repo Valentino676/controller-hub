@@ -133,7 +133,7 @@ test('elevated helper is staged and recovery data is protected outside AppData',
   assert.match(virtualOutput, /FOLDERID_PROGRAM_DATA/);
   assert.match(virtualOutput, /run_elevated_helper_command/);
   assert.match(virtualOutput, /SetAccessRuleProtection/);
-  assert.match(virtualOutput, /GetFileHash/);
+  assert.match(virtualOutput, /Get-FileHash/);
   assert.match(virtualOutput, /Assert-NotReparseFile/);
   assert.match(virtualOutput, /Protect-File/);
   assert.doesNotMatch(virtualOutput, /driver-installer/);
