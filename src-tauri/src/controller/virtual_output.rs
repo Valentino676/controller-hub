@@ -792,3 +792,42 @@ pub fn start(
 ) -> Result<String, String> {
     Err("Der XInput-Kompatibilitätsmodus ist nur unter Windows verfügbar.".into())
 }
+
+
+#[cfg(all(test, not(target_os = "windows")))]
+mod tests {
+    use super::{retain_helper_session, VirtualOutputState};
+    use std::{fs, path::PathBuf, time::{SystemTime, UNIX_EPOCH}};
+
+    fn recovery_path() -> PathBuf {
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        std::env::temp_dir().join(format!("controller-hub-hidhide-recovery-{nonce}.json"))
+    }
+
+    #[test]
+    fn stale_session_is_not_released_while_recovery_record_exists() {
+        let state = VirtualOutputState::default();
+        let path = recovery_path();
+        fs::write(&path, "{}").unwrap();
+
+        retain_helper_session(&state, 1, &path);
+        assert!(!state.is_running(), "a retained recovery-only session is not an active stream");
+        assert!(state.stop().is_err(), "stop must not claim success while HidHide recovery remains pending");
+        assert!(state.session.lock().unwrap().is_some(), "session ownership must be retained");
+
+        fs::remove_file(&path).unwrap();
+        assert!(state.stop().is_ok(), "session can be released after recovery is confirmed");
+        assert!(state.session.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn recovery_only_session_is_not_reported_as_running() {
+        let state = VirtualOutputState::default();
+        let path = recovery_path();
+        fs::write(&path, "{}").unwrap();
+        retain_helper_session(&state, 1, &path);
+
+        assert!(!state.is_running());
+        fs::remove_file(path).unwrap();
+    }
+}
