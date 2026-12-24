@@ -276,6 +276,10 @@ pub fn recover_hidhide_on_startup(app: &tauri::AppHandle) -> Result<Option<Strin
         &[
             "--restore-hidhide".into(),
             state_path.to_string_lossy().into_owned(),
+            std::env::current_exe()
+                .map_err(|error| error.to_string())?
+                .to_string_lossy()
+                .into_owned(),
         ],
     )?;
     if helper_result.exit_code != 0 || state_path.exists() {
@@ -1180,7 +1184,11 @@ fn poll_helper_rumble(_pipe: &mut std::fs::File, _controller: &ControllerService
 
 #[cfg(target_os = "windows")]
 pub fn install_driver(app: tauri::AppHandle) -> Result<String, String> {
-    let result = run_elevated_helper_command(&app, &["--install-driver".into()])?;
+    let app_executable = std::env::current_exe()
+        .map_err(|error| error.to_string())?
+        .to_string_lossy()
+        .into_owned();
+    let result = run_elevated_helper_command(&app, &["--install-driver".into(), app_executable])?;
     if result.exit_code != 0 {
         let detail = if result.stderr.trim().is_empty() {
             result.stdout.trim().to_string()
@@ -1221,6 +1229,10 @@ pub fn install_hidhide(app: tauri::AppHandle) -> Result<String, String> {
         &[
             "--install-hidhide".into(),
             installer.to_string_lossy().into_owned(),
+            std::env::current_exe()
+                .map_err(|error| error.to_string())?
+                .to_string_lossy()
+                .into_owned(),
         ],
     )?;
     let detail = result.stdout.trim().to_string();
