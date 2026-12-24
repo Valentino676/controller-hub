@@ -1348,7 +1348,7 @@ mod windows_command_line_tests {
     fn doubles_trailing_backslashes_before_closing_quote() {
         assert_eq!(
             quote_windows_argument(r"C:\Program Files\Controller Hub\\"),
-            r#""C:\Program Files\Controller Hub\\\\"#
+            "\"C:\\Program Files\\Controller Hub\\\\\\\\\""
         );
     }
 }
