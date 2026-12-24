@@ -4,6 +4,23 @@ using System.Text.RegularExpressions;
 
 internal static class HidHideMask
 {
+    private const uint CrSuccess = 0;
+    private const uint DnPresent = 0x00000002;
+
+    [System.Runtime.InteropServices.DllImport("cfgmgr32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern uint CM_Locate_DevNodeW(out uint deviceInstance, string deviceId, uint flags);
+
+    [System.Runtime.InteropServices.DllImport("cfgmgr32.dll")]
+    private static extern uint CM_Get_DevNode_Status(out uint status, out uint problem, uint deviceInstance, uint flags);
+
+    private static bool IsDevicePresent(string instanceId)
+    {
+        var locate = CM_Locate_DevNodeW(out var devInst, instanceId, 0);
+        if (locate != CrSuccess) return false;
+        return CM_Get_DevNode_Status(out var status, out _, devInst, 0) == CrSuccess &&
+               (status & DnPresent) != 0;
+    }
+
     private sealed record MaskState(string[] AddedDevicePaths, string AppPath, bool AddedApp, bool EnabledCloak);
 
     public static string Enable(string appPath, string statePath)
@@ -134,6 +151,10 @@ internal static class HidHideMask
                          path.StartsWith("USB\\", StringComparison.OrdinalIgnoreCase))
                      .Distinct(StringComparer.OrdinalIgnoreCase))
         {
+            // HidHide entries are persistent. If the controller is unplugged,
+            // remove the saved mask entries without requiring a live devnode.
+            if (!IsDevicePresent(devicePath)) continue;
+
             var start = new ProcessStartInfo(pnputil)
             {
                 UseShellExecute = false,
