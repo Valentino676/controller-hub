@@ -7,7 +7,7 @@ internal static class HidHideSetup
     private const string ExpectedSha256 = "f4bbbcb82e6258641b887c74bc81c4c5f66e4aa811808dfc304347687b7605f6";
     private const string ExpectedSigner = "Nefarius Software Solutions";
 
-    public static string Install(string installerPath)
+    public static void VerifyInstaller(string installerPath)
     {
         if (!File.Exists(installerPath))
             throw new FileNotFoundException("Der mitgelieferte HidHide-Installer fehlt.", installerPath);
@@ -21,6 +21,11 @@ internal static class HidHideSetup
         }
 
         VerifyAuthenticode(installerPath);
+    }
+
+    public static string Install(string installerPath)
+    {
+        VerifyInstaller(installerPath);
 
         var start = new ProcessStartInfo(installerPath)
         {
