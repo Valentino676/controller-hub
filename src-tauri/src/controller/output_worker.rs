@@ -75,6 +75,7 @@ pub(super) struct OutputWorkerHandle {
     pub(super) sender: mpsc::SyncSender<OutputCommand>,
     join: Mutex<Option<JoinHandle<()>>>,
     vehicle_trigger_state: Arc<Mutex<Option<(u8, u8)>>>,
+    connection_state: Arc<Mutex<Option<OutputCommand>>>,
 }
 
 impl OutputWorkerHandle {
@@ -82,6 +83,8 @@ impl OutputWorkerHandle {
         let (sender, receiver) = output_command_channel();
         let vehicle_trigger_state = Arc::new(Mutex::new(None));
         let worker_trigger_state = Arc::clone(&vehicle_trigger_state);
+        let connection_state = Arc::new(Mutex::new(None));
+        let worker_connection_state = Arc::clone(&connection_state);
         let join = thread::Builder::new()
             .name("controller-hub-hid-output".into())
             .spawn(move || {
@@ -97,6 +100,13 @@ impl OutputWorkerHandle {
                         Err(mpsc::RecvTimeoutError::Disconnected) => break,
                     }
                     runtime.tick();
+                    let pending_connection = worker_connection_state
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .take();
+                    if let Some(command) = pending_connection {
+                        runtime.handle(command);
+                    }
                     let pending_triggers = worker_trigger_state
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -108,11 +118,15 @@ impl OutputWorkerHandle {
                 runtime.stop_all();
             })
             .map_err(|error| format!("HID-Ausgabe-Worker konnte nicht gestartet werden: {error}"))?;
-        Ok(Self { sender, join: Mutex::new(Some(join)), vehicle_trigger_state })
+        Ok(Self { sender, join: Mutex::new(Some(join)), vehicle_trigger_state, connection_state })
     }
 }
 
 impl OutputWorkerHandle {
+    pub(super) fn connection_state(&self) -> Arc<Mutex<Option<OutputCommand>>> {
+        Arc::clone(&self.connection_state)
+    }
+
     /// Replace the pending trigger state without blocking producers or queuing stale samples.
     pub(super) fn set_vehicle_triggers(&self, throttle: u8, brake: u8) -> Result<(), String> {
         replace_vehicle_trigger_state(&self.vehicle_trigger_state, throttle, brake);
