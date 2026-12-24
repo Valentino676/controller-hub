@@ -143,6 +143,9 @@ test('stable updater build cannot invoke the FiveM-only shutdown command', () =>
   assert.doesNotMatch(release, /--features fivem-xinput/);
   assert.match(release, /uses: \.\/\.github\/actions\/build-xinput-helper/);
   assert.match(release, /--features xinput-compatibility/);
+  const releaseConfig = JSON.parse(readFileSync(resolve('src-tauri/tauri.release.conf.json'), 'utf8'));
+  assert.ok(releaseConfig.bundle.resources.includes('resources/controller-hub-xinput-helper.exe'));
+  assert.ok(releaseConfig.bundle.resources.includes('resources/HIDMaestroUninstall.exe'));
 });
 
 test('game process detection does not flash a console window and titlebar supports explicit dragging', () => {
