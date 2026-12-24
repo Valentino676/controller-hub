@@ -311,8 +311,12 @@ async fn stop_xinput_compatibility(
     let output = output.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         output.stop()?;
-        let dir = app.path().app_local_data_dir().map_err(|error| error.to_string())?;
-        let status_path = dir.join("hidhide-recovery-status.txt");
+        #[cfg(target_os = "windows")]
+        let status_path = controller::virtual_output::hidhide_status_path()?;
+        #[cfg(not(target_os = "windows"))]
+        let status_path = app.path().app_local_data_dir()
+            .map_err(|error| error.to_string())?
+            .join("hidhide-recovery-status.txt");
         if status_path.exists() {
             return std::fs::read_to_string(status_path)
                 .map(|status| status.trim().to_string())
@@ -339,9 +343,7 @@ async fn recover_hidhide_now(app: tauri::AppHandle) -> Result<String, String> {
             match controller::virtual_output::recover_hidhide_on_startup(&app)? {
                 Some(message) => Ok(message),
                 None => {
-                    let status_path = app.path().app_local_data_dir()
-                        .map_err(|error| error.to_string())?
-                        .join("hidhide-recovery-status.txt");
+                    let status_path = controller::virtual_output::hidhide_status_path()?;
                     if status_path.exists() {
                         std::fs::read_to_string(status_path)
                             .map(|status| status.trim().to_string())
@@ -364,12 +366,19 @@ async fn recover_hidhide_now(app: tauri::AppHandle) -> Result<String, String> {
 
 #[tauri::command]
 async fn get_hidhide_recovery_status(app: tauri::AppHandle) -> Result<String, String> {
-    let dir = app.path().app_local_data_dir().map_err(|error| error.to_string())?;
-    let state_path = dir.join("hidhide-mask-state.json");
+    #[cfg(target_os = "windows")]
+    let state_path = controller::virtual_output::hidhide_state_path()?;
+    #[cfg(not(target_os = "windows"))]
+    let state_path = app.path().app_local_data_dir()
+        .map_err(|error| error.to_string())?
+        .join("hidhide-mask-state.json");
     if state_path.exists() {
         return Ok("HidHide-Wiederherstellung ausstehend. Der physische Controller ist möglicherweise noch maskiert.".into());
     }
-    let status_path = dir.join("hidhide-recovery-status.txt");
+    #[cfg(target_os = "windows")]
+    let status_path = controller::virtual_output::hidhide_status_path()?;
+    #[cfg(not(target_os = "windows"))]
+    let status_path = state_path.with_file_name("hidhide-recovery-status.txt");
     if status_path.exists() {
         return std::fs::read_to_string(status_path)
             .map(|status| status.trim().to_string())
