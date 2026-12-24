@@ -28,7 +28,7 @@ jobs:
           dotnet-version: 10.0.x
 
       - name: Build and verify the universal XInput helper
-        if: github.ref_name == 'dev' || github.base_ref == 'dev' || github.base_ref == 'feature/fivem-enhanced-telemetry-haptics' || github.ref_name == 'feature/fivem-audio-telemetry-prototype' || github.ref_name == 'feature/gta-legacy-vehicle-reference'
+        if: github.ref_name == 'dev' || github.base_ref == 'dev' || github.ref_name == 'feature/universal-controller-compatibility' || github.head_ref == 'feature/universal-controller-compatibility' || github.base_ref == 'feature/fivem-enhanced-telemetry-haptics' || github.ref_name == 'feature/fivem-audio-telemetry-prototype' || github.ref_name == 'feature/gta-legacy-vehicle-reference'
         uses: ./.github/actions/build-xinput-helper
 
       - uses: dtolnay/rust-toolchain@stable
