@@ -505,6 +505,11 @@ export default function App() {
       });
 
     let gameDetectionBusy = false;
+    // A single missed process snapshot must not tear down the virtual
+    // controller. FiveM can briefly change process state during loading or
+    // Windows process enumeration can return a transient incomplete snapshot.
+    let consecutiveFiveMMisses = 0;
+    const FIVE_M_MISSES_BEFORE_STOP = 3;
     const refreshActiveGame = async () => {
       if (gameDetectionBusy) return;
       gameDetectionBusy = true;
@@ -516,6 +521,11 @@ export default function App() {
         if (!mounted) return;
         setActiveGameProfile(profile);
         if (FIVEM_ENABLED) {
+          if (fiveMDetected) {
+            consecutiveFiveMMisses = 0;
+          } else {
+            consecutiveFiveMMisses += 1;
+          }
           if (fiveMDetected && !autoStartedSessionRef.current && !autoStartBusyRef.current) {
             autoStartBusyRef.current = true;
             setFivemMessage("FiveM erkannt. XInput-Modus wird gestartet; bitte eine mögliche Windows-UAC-Abfrage bestätigen …");
@@ -531,9 +541,10 @@ export default function App() {
                 if (mounted) setTelemetryMessage("FiveM erkannt, aber Audio-Telemetrie konnte nicht gestartet werden: " + String(telemetryError));
               }
             } catch (error) {
+              autoStartedSessionRef.current = false;
               if (mounted) { setFivemRunning(false); setFivemMessage("Automatischer Start fehlgeschlagen: " + String(error)); }
             } finally { autoStartBusyRef.current = false; }
-          } else if (!fiveMDetected) {
+          } else if (!fiveMDetected && consecutiveFiveMMisses >= FIVE_M_MISSES_BEFORE_STOP) {
             autoStartedSessionRef.current = false;
             if (fivemRunningRef.current && !autoStartBusyRef.current && autoManagedSessionRef.current) {
               autoStartBusyRef.current = true;
