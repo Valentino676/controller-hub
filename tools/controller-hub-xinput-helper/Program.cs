@@ -1,0 +1,358 @@
+using System.Diagnostics;
+using System.IO.Pipes;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using System.Text;
+using HIDMaestro;
+
+internal static class Program
+{
+    private const int ReportLength = 64;
+
+    private static int Main(string[] args)
+    {
+        if (args.Length == 1 && args[0] == "--self-test") return RunSelfTests();
+        if (args.Length == 1 && args[0] == "--install-driver") return InstallDriverOnly();
+        if (args.Length != 4 || args[0] != "--pipe" ||
+            string.IsNullOrWhiteSpace(args[1]) ||
+            args[1].Any(c => !char.IsAsciiLetterOrDigit(c) && c != '-') ||
+            args[2] != "--startup-log" || string.IsNullOrWhiteSpace(args[3]))
+        {
+            Console.Error.WriteLine("Ungültige Startparameter.");
+            return 2;
+        }
+
+        var startupLog = args[3];
+
+        try
+        {
+            if (!new WindowsPrincipal(WindowsIdentity.GetCurrent())
+                    .IsInRole(WindowsBuiltInRole.Administrator))
+                throw new UnauthorizedAccessException("Der XInput-Helfer benötigt Administratorrechte.");
+
+            var userSid = WindowsIdentity.GetCurrent().User
+                ?? throw new UnauthorizedAccessException("Die Benutzer-SID konnte nicht ermittelt werden.");
+            var pipeSecurity = new PipeSecurity();
+            pipeSecurity.SetAccessRule(new PipeAccessRule(
+                userSid, PipeAccessRights.ReadWrite, AccessControlType.Allow));
+            // Keep the explicit per-user DACL above. Do not write a mandatory-label
+            // SACL here: creating a named pipe with a custom SACL can require the
+            // SeSecurityPrivilege, which is not guaranteed in an elevated UAC token.
+            // The default named-pipe integrity label is sufficient for the medium-
+            // integrity Controller Hub client; the DACL still limits access to this SID.
+            using var pipe = NamedPipeServerStreamAcl.Create(
+                args[1], PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
+                PipeOptions.None, 4096, 4096, pipeSecurity);
+            using (var connectTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(30)))
+                pipe.WaitForConnectionAsync(connectTimeout.Token).GetAwaiter().GetResult();
+
+            WritePipeLine(pipe, "HELLO:" + Environment.ProcessId);
+
+            try
+            {
+                using var context = new HMContext();
+                context.LoadDefaultProfiles();
+                // Driver deployment is a separate, explicitly consented action.
+                // Starting controller compatibility must never reinstall or upgrade a
+                // machine-wide driver behind the user's back.
+                if (!context.IsDriverInstalled)
+                    throw new InvalidOperationException(
+                        "Der HIDMaestro-Treiber ist nicht installiert oder sein Status konnte nicht sicher gelesen werden. " +
+                        "Installiere bzw. aktualisiere ihn zuerst über Controller Hub > Updates.");
+
+                var profile = context.GetProfile("xbox-360-wired")
+                    ?? throw new InvalidOperationException("Das HIDMaestro-Xbox-360-Profil fehlt.");
+                using var controller = context.CreateController(profile);
+                controller.SubmitState(NeutralState(profile));
+                var driverVersion = controller.DriverVersion?.ToString();
+                if (string.IsNullOrWhiteSpace(driverVersion))
+                    throw new InvalidOperationException("Die gestartete HIDMaestro-Instanz hat keine aktive Treiberversion gemeldet.");
+                WritePipeLine(pipe, "READY:Treiber vorhanden · Version " + driverVersion);
+
+                var report = new byte[ReportLength];
+                var stageMetrics = new HelperStageMetrics(startupLog);
+                while (true)
+                {
+                    try { pipe.ReadExactly(report); }
+                    catch (EndOfStreamException) { break; }
+
+                    // Measure only work after the complete report reaches the
+                    // elevated helper. Aggregation is in-memory; disk I/O occurs
+                    // once per reporting window, never on every controller input.
+                    var mappingStarted = Stopwatch.GetTimestamp();
+                    var state = MapDualSenseReport(report, profile);
+                    var mappingTicks = Stopwatch.GetTimestamp() - mappingStarted;
+                    if (state.HasValue)
+                    {
+                        var submitStarted = Stopwatch.GetTimestamp();
+                        controller.SubmitState(state.Value);
+                        var submitTicks = Stopwatch.GetTimestamp() - submitStarted;
+                        stageMetrics.Record(mappingTicks, submitTicks);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                try { WritePipeLine(pipe, "ERROR:" + ex.GetType().Name + ": " + ex.Message); }
+                catch { }
+                return 1;
+            }
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            try
+            {
+                File.AppendAllText(startupLog, ex + Environment.NewLine, Encoding.UTF8);
+            }
+            catch { }
+            Console.Error.WriteLine(ex);
+            return 1;
+        }
+    }
+
+    private static int InstallDriverOnly()
+    {
+        try
+        {
+            if (!new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator))
+                throw new UnauthorizedAccessException("Der HIDMaestro-Treiber benötigt Administratorrechte.");
+            using var context = new HMContext();
+            context.LoadDefaultProfiles();
+            // HIDMaestro performs the authoritative installed-driver comparison
+            // under its machine-wide deploy lock. It reports Installed,
+            // AlreadyCurrent, Upgraded or KeptNewer and never downgrades.
+            context.InstallDriver();
+            var outcome = context.LastDriverInstall
+                ?? throw new InvalidOperationException("HIDMaestro hat kein Installationsergebnis zurückgegeben.");
+
+            // Do not report success based only on InstallDriver() returning.
+            // Re-open the SDK context so the post-deployment check reads the
+            // installed machine state rather than relying on cached preflight state.
+            using var verification = new HMContext();
+            verification.LoadDefaultProfiles();
+            if (!verification.IsDriverInstalled)
+                throw new InvalidOperationException(
+                    "HIDMaestro meldet nach dem Installationslauf weiterhin keinen installierten Treiber. " +
+                    "Prüfe Windows-Geräte-Manager und den HIDMaestro-Installer.");
+
+            Console.WriteLine("HIDMaestro SDK: " + typeof(HMContext).Assembly.GetName().Version);
+            Console.WriteLine("Treiberstatus: " + outcome);
+            Console.WriteLine("Nachprüfung: Treiberinstallation wird vom HIDMaestro-SDK erkannt.");
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine(ex.GetType().Name + ": " + ex.Message);
+            return 1;
+        }
+    }
+
+    private sealed class HelperStageMetrics
+    {
+        private readonly string _logPath;
+        private long _samples;
+        private long _mappingTicks;
+        private long _submitTicks;
+        private long _maxMappingTicks;
+        private long _maxSubmitTicks;
+        private long _windowStarted = Stopwatch.GetTimestamp();
+
+        public HelperStageMetrics(string logPath) => _logPath = logPath;
+
+        public void Record(long mappingTicks, long submitTicks)
+        {
+            _samples++;
+            _mappingTicks += mappingTicks;
+            _submitTicks += submitTicks;
+            _maxMappingTicks = Math.Max(_maxMappingTicks, mappingTicks);
+            _maxSubmitTicks = Math.Max(_maxSubmitTicks, submitTicks);
+
+            if (Stopwatch.GetElapsedTime(_windowStarted) < TimeSpan.FromSeconds(5))
+                return;
+
+            var frequency = (double)Stopwatch.Frequency;
+            var mappingAverageMs = _samples == 0 ? 0 : _mappingTicks * 1000.0 / frequency / _samples;
+            var submitAverageMs = _samples == 0 ? 0 : _submitTicks * 1000.0 / frequency / _samples;
+            var mappingMaxMs = _maxMappingTicks * 1000.0 / frequency;
+            var submitMaxMs = _maxSubmitTicks * 1000.0 / frequency;
+            try
+            {
+                File.AppendAllText(_logPath,
+                    $"helper_latency samples={_samples} map_avg_ms={mappingAverageMs:F4} map_max_ms={mappingMaxMs:F4} submit_avg_ms={submitAverageMs:F4} submit_max_ms={submitMaxMs:F4}{Environment.NewLine}",
+                    Encoding.UTF8);
+            }
+            catch
+            {
+                // Diagnostics must never interrupt controller forwarding.
+            }
+
+            _samples = 0;
+            _mappingTicks = 0;
+            _submitTicks = 0;
+            _maxMappingTicks = 0;
+            _maxSubmitTicks = 0;
+            _windowStarted = Stopwatch.GetTimestamp();
+        }
+    }
+
+    private static void WritePipeLine(Stream pipe, string message)
+    {
+        var bytes = Encoding.UTF8.GetBytes(message + "\n");
+        pipe.Write(bytes);
+        pipe.Flush();
+    }
+
+    private static HMGamepadState NeutralState(HMProfile profile) => new()
+    {
+        Axes = HMGamepadStateHelpers.StandardAxes(profile),
+        Buttons = HMButton.None,
+        Hat = HMHat.None
+    };
+
+    internal static HMGamepadState? MapDualSenseReport(byte[] report, HMProfile profile)
+    {
+        if (report.Length != ReportLength || report[0] != 0x01) return null;
+        var face = report[8];
+        var shoulder = report[9];
+        var special = report[10];
+        var buttons = HMButton.None;
+        if ((face & 0x20) != 0) buttons |= HMButton.A;
+        if ((face & 0x40) != 0) buttons |= HMButton.B;
+        if ((face & 0x10) != 0) buttons |= HMButton.X;
+        if ((face & 0x80) != 0) buttons |= HMButton.Y;
+        if ((shoulder & 0x01) != 0) buttons |= HMButton.LeftBumper;
+        if ((shoulder & 0x02) != 0) buttons |= HMButton.RightBumper;
+        // PS5 GTA V Third Person layout: Square switches camera (face bit 0x10 -> X
+        // above). The touchpad click is a separate input and must NOT replace Square.
+        // Touchpad click is not assigned in our captured PS5 GTA layout. Do not
+        // turn it into Xbox View/Back; touchpad swipe gestures (Stealth / Look Behind)
+        // require separate gesture handling and are intentionally not mapped here.
+        if ((shoulder & 0x20) != 0) buttons |= HMButton.Start; // Options
+        if ((shoulder & 0x40) != 0) buttons |= HMButton.LeftStick; // L3
+        if ((shoulder & 0x80) != 0) buttons |= HMButton.RightStick; // R3
+        if ((special & 0x01) != 0) buttons |= HMButton.Guide; // PS
+
+        var hat = (report[8] & 0x0f) switch
+        {
+            0 => HMHat.North, 1 => HMHat.NorthEast, 2 => HMHat.East,
+            3 => HMHat.SouthEast, 4 => HMHat.South, 5 => HMHat.SouthWest,
+            6 => HMHat.West, 7 => HMHat.NorthWest, _ => HMHat.None
+        };
+
+        return new HMGamepadState
+        {
+            Axes = HMGamepadStateHelpers.StandardAxes(
+                profile,
+                leftStickX: NormalizeStick(report[1]),
+                // DualSense USB Y values already follow the expected vertical direction
+                // for the HIDMaestro Xbox profile. Inverting them here made up read as down.
+                leftStickY: NormalizeStick(report[2]),
+                rightStickX: NormalizeStick(report[3]),
+                // GTA's "Kamera invertieren" reference is Off, so keep the right Y axis
+                // in the same non-inverted orientation.
+                rightStickY: NormalizeStick(report[4]),
+                leftTrigger: report[5] / 255.0f,
+                rightTrigger: report[6] / 255.0f),
+            Buttons = buttons,
+            Hat = hat
+        };
+    }
+
+    private static float NormalizeStick(byte raw)
+    {
+        var value = (raw - 127.5f) / 127.5f;
+        const float deadzone = 0.08f;
+        var magnitude = Math.Abs(value);
+        value = magnitude <= deadzone ? 0 : Math.Sign(value) * ((magnitude - deadzone) / (1.0f - deadzone));
+        return Math.Clamp((value + 1.0f) * 0.5f, 0.0f, 1.0f);
+    }
+
+    private static int RunSelfTests()
+    {
+        using var context = new HMContext();
+        context.LoadDefaultProfiles();
+        var profile = context.GetProfile("xbox-360-wired");
+        if (profile is null) return Fail("Xbox-360-Profil wurde nicht geladen.");
+
+        var report = new byte[ReportLength];
+        report[0] = 0x01;
+        report[1] = 0;
+        report[2] = 255;
+        report[3] = 128;
+        report[4] = 128;
+        report[5] = 255;
+        report[6] = 0;
+        report[8] = 0x08;
+
+        var buttonCases = new (int Index, byte Mask, HMButton Expected)[]
+        {
+            (8, 0x20, HMButton.A), (8, 0x40, HMButton.B),
+            (8, 0x10, HMButton.X), (8, 0x80, HMButton.Y),
+            (9, 0x01, HMButton.LeftBumper), (9, 0x02, HMButton.RightBumper),
+            (9, 0x20, HMButton.Start),
+            (9, 0x40, HMButton.LeftStick), (9, 0x80, HMButton.RightStick),
+            (10, 0x01, HMButton.Guide)
+        };
+        foreach (var test in buttonCases)
+        {
+            Array.Clear(report);
+            report[0] = 0x01;
+            report[8] = 0x08;
+            report[test.Index] |= test.Mask;
+            var mappedButton = MapDualSenseReport(report, profile);
+            if (!mappedButton.HasValue || mappedButton.Value.Buttons != test.Expected)
+                return Fail($"Button-Mapping für {test.Expected} ist falsch.");
+        }
+
+        var dpadCases = new[]
+        {
+            HMHat.North, HMHat.NorthEast, HMHat.East, HMHat.SouthEast,
+            HMHat.South, HMHat.SouthWest, HMHat.West, HMHat.NorthWest,
+            HMHat.None
+        };
+        for (byte direction = 0; direction < dpadCases.Length; direction++)
+        {
+            Array.Clear(report);
+            report[0] = 0x01;
+            report[8] = direction;
+            var mappedDpad = MapDualSenseReport(report, profile);
+            if (!mappedDpad.HasValue || mappedDpad.Value.Hat != dpadCases[direction])
+                return Fail($"D-Pad-Mapping für Richtung {direction} ist falsch.");
+        }
+
+        Array.Clear(report);
+        report[0] = 0x01;
+        report[1] = 0;
+        report[2] = 255;
+        report[3] = 128;
+        report[4] = 128;
+        report[5] = 255;
+        report[6] = 0;
+        report[8] = 0x08;
+        var mapped = MapDualSenseReport(report, profile);
+        if (!mapped.HasValue) return Fail("Gültiger USB-Report wurde verworfen.");
+        if (mapped.Value.Axes is null || mapped.Value.Axes.Count < 4)
+            return Fail("Stick-/Trigger-Achsen fehlen.");
+        if (mapped.Value.Buttons != HMButton.None || mapped.Value.Hat != HMHat.None)
+            return Fail("Neutraler Report erzeugt unerwartete Eingaben.");
+        // A physical stick pushed up must move toward the same end of the
+        // virtual Y axis, not down. Check both vertical axes and their centers.
+        if (!(NormalizeStick(0) < NormalizeStick(255)))
+            return Fail("Y-Achsen sind invertiert: oben/unten ist vertauscht.");
+        if (Math.Abs(NormalizeStick(128) - 0.5f) > 0.01f)
+            return Fail("Stick-Mittelstellung liegt nicht in der Achsenmitte.");
+        if (MapDualSenseReport(new byte[ReportLength], profile).HasValue)
+            return Fail("Report-ID 0 wurde fälschlich akzeptiert.");
+        if (MapDualSenseReport(report[..20], profile).HasValue)
+            return Fail("Ein zu kurzer Report wurde fälschlich akzeptiert.");
+        Console.WriteLine("Controller Hub XInput helper self-tests passed.");
+        return 0;
+    }
+
+    private static int Fail(string message)
+    {
+        Console.Error.WriteLine("SELF-TEST FAILED: " + message);
+        return 1;
+    }
+}
