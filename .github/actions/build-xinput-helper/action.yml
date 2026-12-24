@@ -72,6 +72,14 @@ runs:
         }
         Copy-Item $license 'src-tauri/resources/HIDHIDE-LICENSE.txt' -Force
 
+    - name: Verify bundled HidHide installer with helper
+      shell: pwsh
+      run: |
+        dotnet run --project tools/controller-hub-xinput-helper/ControllerHubInputBridge.csproj -c Release -- --verify-hidhide-installer 'src-tauri/resources/HidHide_1.5.230_x64.exe'
+        if ($LASTEXITCODE -ne 0) {
+          throw 'Controller Hub rejected the bundled HidHide installer.'
+        }
+
     - name: Run helper self-tests
       shell: pwsh
       run: |
