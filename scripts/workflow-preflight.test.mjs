@@ -136,10 +136,13 @@ test('stable updater build cannot invoke the FiveM-only shutdown command', () =>
   const updaterEnd = app.indexOf('const connected =', updaterStart);
   assert.ok(updaterStart >= 0 && updaterEnd > updaterStart, 'updater handler must exist');
   const updater = app.slice(updaterStart, updaterEnd);
-  assert.match(updater, /if \(FIVEM_ENABLED\)\s*\{\s*await invoke\("stop_fivem_xinput"\);\s*\}/);
+  assert.match(updater, /else if \(FIVEM_ENABLED && fivemRunning\)\s*\{\s*await invoke\("stop_fivem_xinput"\);\s*\}/);
+  assert.match(updater, /if \(compatibilityRunning\)\s*\{\s*await invoke\("stop_xinput_compatibility"\);\s*\}/);
   const release = readFileSync(resolve('.github/workflows/release.yml'), 'utf8');
   assert.match(release, /VITE_FIVEM_ENABLED:\s*"false"/);
   assert.doesNotMatch(release, /--features fivem-xinput/);
+  assert.match(release, /uses: \.\/\.github\/actions\/build-xinput-helper/);
+  assert.match(release, /--features xinput-compatibility/);
 });
 
 test('game process detection does not flash a console window and titlebar supports explicit dragging', () => {
