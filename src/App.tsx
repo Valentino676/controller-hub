@@ -623,7 +623,9 @@ export default function App() {
           && device.connection === "usb"
         );
         const nativeDualSenseGame = compatibilityTarget?.strategy === "native_dualsense";
-        const shouldRunXInput = universalMode && !nativeDualSenseGame && usbDualSenseConnected;
+        const targetBlocksXInput = compatibilityTarget !== null &&
+          compatibilityTarget.strategy !== "xinput_compatibility";
+        const shouldRunXInput = universalMode && !targetBlocksXInput && usbDualSenseConnected;
         if (compatibilitySettingsLoadedRef.current && shouldRunXInput) {
           if (!autoStartedSessionRef.current && !autoStartBusyRef.current && !autoStartBlockedRef.current) {
             autoStartBusyRef.current = true;
@@ -670,11 +672,17 @@ export default function App() {
               autoStartBusyRef.current = false;
             }
           }
-        } else if (!universalMode || nativeDualSenseGame) {
+        } else if (!universalMode || targetBlocksXInput) {
           autoStartBlockedRef.current = false;
           autoStartedSessionRef.current = false;
-          if (nativeDualSenseGame && mounted) {
-            setCompatibilityMessage("Native DualSense-Unterstützung erkannt (" + compatibilityTarget?.executable + "). Virtueller XInput-Controller bleibt deaktiviert.");
+          if (targetBlocksXInput && mounted) {
+            const detail = compatibilityTarget?.reason || "Die erkannte Spielkonfiguration ist nicht eindeutig.";
+            setCompatibilityMessage(
+              (nativeDualSenseGame
+                ? "Native DualSense-Unterstützung erkannt (" + compatibilityTarget?.executable + "). "
+                : "Keine eindeutige Eingabestrategie für " + compatibilityTarget?.executable + ". ") +
+              detail + " Virtueller XInput-Controller bleibt deaktiviert."
+            );
           }
           if (compatibilityRunningRef.current && !autoStartBusyRef.current) {
             autoStartBusyRef.current = true;
