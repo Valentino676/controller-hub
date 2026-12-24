@@ -83,9 +83,10 @@ pub fn native_support_for_executable(executable: &str) -> NativeSupport {
     let executable = executable.rsplit(['/', char::from(92)]).next().unwrap_or(executable);
     if executable.eq_ignore_ascii_case("GTAIV.exe")
         || executable.eq_ignore_ascii_case("GTAIV_EFLC.exe")
+        || executable.eq_ignore_ascii_case("GTA5.exe")
+        || executable.eq_ignore_ascii_case("GTA5_Enhanced.exe")
         || (executable.to_ascii_lowercase().starts_with("fivem_b")
             && executable.to_ascii_lowercase().ends_with("_gtaprocess.exe"))
-        || executable.eq_ignore_ascii_case("FiveM.exe")
     {
         return NativeSupport::VerifiedGenericOnly;
     }
@@ -126,7 +127,9 @@ mod tests {
     fn catalogue_recognizes_legacy_gta_and_fivem_without_profiles() {
         assert_eq!(native_support_for_executable("GTAIV.exe"), NativeSupport::VerifiedGenericOnly);
         assert_eq!(native_support_for_executable("FiveM_b3095_GTAProcess.exe"), NativeSupport::VerifiedGenericOnly);
-        assert_eq!(native_support_for_executable("FiveM.exe"), NativeSupport::VerifiedGenericOnly);
+        assert_eq!(native_support_for_executable("GTA5.exe"), NativeSupport::VerifiedGenericOnly);
+        assert_eq!(native_support_for_executable("GTA5_Enhanced.exe"), NativeSupport::VerifiedGenericOnly);
+        assert_eq!(native_support_for_executable("FiveM.exe"), NativeSupport::Unknown);
     }
 
     #[test]
