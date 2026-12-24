@@ -1,4 +1,4 @@
-use std::sync::{atomic::{AtomicU64, Ordering}, mpsc, Mutex};
+use std::sync::{atomic::{AtomicU64, Ordering}, mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use super::service::{HapticOutputCompletion, HapticWorkerCommand};
@@ -57,7 +57,7 @@ pub(super) enum OutputCommand {
         learning_context: Option<HapticLearningContext>,
         applied_intensity: f32,
     },
-    VehicleTriggers { throttle: u8, brake: u8 },
+    Wake, 
     Shutdown,
 }
 
@@ -74,11 +74,14 @@ pub(super) fn dropped_haptic_completions() -> u64 {
 pub(super) struct OutputWorkerHandle {
     pub(super) sender: mpsc::SyncSender<OutputCommand>,
     join: Mutex<Option<JoinHandle<()>>>,
+    vehicle_trigger_state: Arc<Mutex<Option<(u8, u8)>>>,
 }
 
 impl OutputWorkerHandle {
     pub(super) fn new() -> Result<Self, String> {
         let (sender, receiver) = output_command_channel();
+        let vehicle_trigger_state = Arc::new(Mutex::new(None));
+        let worker_trigger_state = Arc::clone(&vehicle_trigger_state);
         let join = thread::Builder::new()
             .name("controller-hub-hid-output".into())
             .spawn(move || {
@@ -94,11 +97,33 @@ impl OutputWorkerHandle {
                         Err(mpsc::RecvTimeoutError::Disconnected) => break,
                     }
                     runtime.tick();
+                    let pending_triggers = worker_trigger_state
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .take();
+                    if let Some((throttle, brake)) = pending_triggers {
+                        runtime.apply_vehicle_triggers(throttle, brake);
+                    }
                 }
                 runtime.stop_all();
             })
             .map_err(|error| format!("HID-Ausgabe-Worker konnte nicht gestartet werden: {error}"))?;
-        Ok(Self { sender, join: Mutex::new(Some(join)) })
+        Ok(Self { sender, join: Mutex::new(Some(join)), vehicle_trigger_state })
+    }
+}
+
+impl OutputWorkerHandle {
+    /// Replace the pending trigger state without blocking producers or queuing stale samples.
+    pub(super) fn set_vehicle_triggers(&self, throttle: u8, brake: u8) -> Result<(), String> {
+        *self.vehicle_trigger_state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((throttle, brake));
+        match self.sender.try_send(OutputCommand::Wake) {
+            Ok(()) | Err(mpsc::TrySendError::Full(_)) => Ok(()),
+            Err(mpsc::TrySendError::Disconnected(_)) => {
+                Err("HID-Ausgabe-Worker ist nicht erreichbar.".into())
+            }
+        }
     }
 }
 
@@ -197,9 +222,7 @@ impl OutputRuntime {
                     completion_sender, learning_context, applied_intensity,
                 );
             }
-            OutputCommand::VehicleTriggers { throttle, brake } => {
-                self.apply_vehicle_triggers(throttle, brake);
-            }
+            OutputCommand::Wake => {}
             OutputCommand::Shutdown => {}
         }
     }
