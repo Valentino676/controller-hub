@@ -410,6 +410,7 @@ export default function App() {
       universalXInputEnabledRef.current = enabled;
       setUniversalXInputEnabled(enabled);
       if (!enabled) {
+        autoStartBlockedRef.current = false;
         await invoke("stop_xinput_compatibility");
         autoStartedSessionRef.current = false;
         autoManagedSessionRef.current = false;
@@ -417,6 +418,8 @@ export default function App() {
         setCompatibilityGame(null);
         setCompatibilityMessage("Nativer DualSense-Modus aktiv. Der virtuelle Xbox-Controller wurde beendet.");
       } else {
+        // An explicit off/on cycle is the user's consent to retry the UAC start.
+        autoStartBlockedRef.current = false;
         autoStartedSessionRef.current = false;
         setCompatibilityMessage("Universeller XInput-Modus aktiviert. Warte auf den DualSense …");
       }
