@@ -700,7 +700,7 @@ fn poll_helper_rumble(pipe: &mut std::fs::File, controller: &ControllerService) 
         return Err(std::io::Error::last_os_error().to_string());
     }
     let available = (bytes_read as usize).min(peek.len());
-    let Some(newline) = peek[..available].iter().position(|byte| *byte == b'\\n') else {
+    let Some(newline) = peek[..available].iter().position(|byte| *byte == b'\n') else {
         return Ok(());
     };
     let mut line = vec![0u8; newline + 1];
