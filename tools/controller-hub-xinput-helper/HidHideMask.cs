@@ -80,6 +80,19 @@ internal static class HidHideMask
         }
     }
 
+    public static bool SelfTestRejectsOversizedRecoveryState()
+    {
+        try
+        {
+            ParseRecoveryState(new string('x', MaxRecoveryStateBytes + 1));
+            return false;
+        }
+        catch (InvalidOperationException)
+        {
+            return true;
+        }
+    }
+
     public static bool SelfTestRejectsUnprotectedRecoveryDirectory()
     {
         var directory = Path.Combine(
