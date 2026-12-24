@@ -63,6 +63,10 @@ pub(super) enum OutputCommand {
 
 const OUTPUT_COMMAND_QUEUE_CAPACITY: usize = 64;
 
+fn mix_rumble(game: (u8, u8), haptic: (u8, u8)) -> (u8, u8) {
+    (game.0.max(haptic.0), game.1.max(haptic.1))
+}
+
 fn output_command_channel() -> (mpsc::SyncSender<OutputCommand>, mpsc::Receiver<OutputCommand>) {
     mpsc::sync_channel(OUTPUT_COMMAND_QUEUE_CAPACITY)
 }
@@ -75,7 +79,8 @@ pub(super) struct OutputWorkerHandle {
     pub(super) sender: mpsc::SyncSender<OutputCommand>,
     join: Mutex<Option<JoinHandle<()>>>,
     vehicle_trigger_state: Arc<Mutex<Option<(u8, u8)>>>,
-    connection_state: Arc<Mutex<Option<OutputCommand>>>,
+    game_rumble_state: Arc<Mutex<Option<(u8, u8)>>>,
+    connection_state: Arc<Mutex<Option<OutputCommand>>>
 }
 
 impl OutputWorkerHandle {
@@ -83,6 +88,8 @@ impl OutputWorkerHandle {
         let (sender, receiver) = output_command_channel();
         let vehicle_trigger_state = Arc::new(Mutex::new(None));
         let worker_trigger_state = Arc::clone(&vehicle_trigger_state);
+        let game_rumble_state = Arc::new(Mutex::new(None));
+        let worker_game_rumble_state = Arc::clone(&game_rumble_state);
         let connection_state = Arc::new(Mutex::new(None));
         let worker_connection_state = Arc::clone(&connection_state);
         let join = thread::Builder::new()
@@ -117,6 +124,13 @@ impl OutputWorkerHandle {
                         Err(mpsc::RecvTimeoutError::Disconnected) => break,
                     }
                     runtime.tick();
+                    let pending_game_rumble = worker_game_rumble_state
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .take();
+                    if let Some((left, right)) = pending_game_rumble {
+                        runtime.apply_game_rumble(left, right);
+                    }
                     let pending_triggers = worker_trigger_state
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -128,13 +142,23 @@ impl OutputWorkerHandle {
                 runtime.stop_all();
             })
             .map_err(|error| format!("HID-Ausgabe-Worker konnte nicht gestartet werden: {error}"))?;
-        Ok(Self { sender, join: Mutex::new(Some(join)), vehicle_trigger_state, connection_state })
+        Ok(Self { sender, join: Mutex::new(Some(join)), vehicle_trigger_state, game_rumble_state, connection_state })
     }
 }
 
 impl OutputWorkerHandle {
     pub(super) fn connection_state(&self) -> Arc<Mutex<Option<OutputCommand>>> {
         Arc::clone(&self.connection_state)
+    }
+
+    /// Replace the pending game rumble state without blocking the helper's
+    /// output callback or queueing stale motor values.
+    pub(super) fn set_game_rumble(&self, left: u8, right: u8) -> Result<(), String> {
+        *self.game_rumble_state.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((left, right));
+        match self.sender.try_send(OutputCommand::Wake) {
+            Ok(()) | Err(mpsc::TrySendError::Full(_)) => Ok(()),
+            Err(mpsc::TrySendError::Disconnected(_)) => Err("HID-Ausgabe-Worker ist nicht erreichbar.".into()),
+        }
     }
 
     /// Replace the pending trigger state without blocking producers or queuing stale samples.
@@ -181,6 +205,8 @@ struct OutputRuntime {
     open_attempts: u32,
     #[cfg(target_os = "windows")]
     vehicle_triggers: Option<(super::output::TriggerEffect, super::output::TriggerEffect)>,
+    game_rumble: (u8, u8),
+    haptic_rumble: (u8, u8),
 }
 
 impl OutputRuntime {
@@ -206,6 +232,8 @@ impl OutputRuntime {
             open_attempts: 0,
             #[cfg(target_os = "windows")]
             vehicle_triggers: None,
+            game_rumble: (0, 0),
+            haptic_rumble: (0, 0),
         }
     }
 
@@ -283,6 +311,27 @@ impl OutputRuntime {
         self.disconnect();
     }
 
+    fn write_combined_rumble(&mut self) -> Result<(), String> {
+        #[cfg(target_os = "windows")]
+        {
+            let mut feedback = super::output::UsbFeedback::default();
+            feedback.update_rumble = true;
+            let mixed = mix_rumble(self.game_rumble, self.haptic_rumble);
+            feedback.rumble_left = mixed.0;
+            feedback.rumble_right = mixed.1;
+            self.write_feedback(feedback)
+        }
+        #[cfg(not(target_os = "windows"))]
+        { Ok(()) }
+    }
+
+    fn apply_game_rumble(&mut self, left: u8, right: u8) {
+        self.game_rumble = (left, right);
+        if let Err(error) = self.write_combined_rumble() {
+            crate::diagnostics::record_async("hid_output", &format!("game_rumble_forward_failed: {error}"));
+        }
+    }
+
     fn apply_vehicle_triggers(&mut self, throttle: u8, brake: u8) {
         #[cfg(target_os = "windows")]
         {
@@ -349,11 +398,8 @@ impl OutputRuntime {
         } else {
             #[cfg(target_os = "windows")]
             {
-                let mut feedback = super::output::UsbFeedback::default();
-                feedback.update_rumble = true;
-                feedback.rumble_left = left;
-                feedback.rumble_right = right;
-                self.write_feedback(feedback)
+                self.haptic_rumble = (left, right);
+                self.write_combined_rumble()
             }
             #[cfg(not(target_os = "windows"))]
             {
@@ -379,11 +425,8 @@ impl OutputRuntime {
     fn start_rumble_test(&mut self) -> Result<(), String> {
         #[cfg(target_os = "windows")]
         {
-            let mut feedback = super::output::UsbFeedback::default();
-            feedback.update_rumble = true;
-            feedback.rumble_left = 150;
-            feedback.rumble_right = 210;
-            self.write_feedback(feedback)?;
+            self.haptic_rumble = (150, 210);
+            self.write_combined_rumble()?;
             self.rumble_stop_at = Some(Instant::now() + Duration::from_millis(350));
             Ok(())
         }
@@ -499,9 +542,8 @@ impl OutputRuntime {
         let Some(deadline) = self.rumble_stop_at else { return; };
         if Instant::now() < deadline { return; }
         self.rumble_stop_at = None;
-        let mut feedback = super::output::UsbFeedback::default();
-        feedback.update_rumble = true;
-        if let Err(error) = self.write_feedback(feedback) {
+        self.haptic_rumble = (0, 0);
+        if let Err(error) = self.write_combined_rumble() {
             crate::diagnostics::record_async("hid_output", &format!("rumble_stop_failed: {error}"));
         }
     }
@@ -513,11 +555,15 @@ impl OutputRuntime {
         self.product_id = None;
         self.rumble_stop_at = None;
         self.vehicle_triggers = None;
+        self.game_rumble = (0, 0);
+        self.haptic_rumble = (0, 0);
     }
 
     #[cfg(target_os = "windows")]
     fn disconnect(&mut self) {
         if self.device.is_some() {
+            self.game_rumble = (0, 0);
+            self.haptic_rumble = (0, 0);
             // Clear adaptive triggers as well as rumble before releasing a still
             // reachable controller (e.g. service shutdown or device handoff).
             // A closed HID handle alone does not guarantee that the DualSense
@@ -570,7 +616,14 @@ fn retry_delay(attempt: u32) -> Duration {
 
 #[cfg(test)]
 mod retry_tests {
-    use super::retry_delay;
+    use super::{mix_rumble, retry_delay};
+
+    #[test]
+    fn game_and_haptic_rumble_are_mixed_without_suppressing_either_source() {
+        assert_eq!(mix_rumble((100, 220), (180, 40)), (180, 220));
+        assert_eq!(mix_rumble((0, 0), (0, 0)), (0, 0));
+        assert_eq!(mix_rumble((100, 200), (0, 0)), (100, 200));
+    }
     use std::time::Duration;
 
     #[test]
