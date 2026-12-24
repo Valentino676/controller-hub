@@ -2,66 +2,11 @@ use super::profile::GameProfile;
 
 #[cfg(target_os = "windows")]
 pub fn detect_running_profile(profiles: &[GameProfile]) -> Result<Option<GameProfile>, String> {
-    let mut command = std::process::Command::new("tasklist");
-    command.args(["/FO", "CSV", "/NH"]);
-    // A GUI application must not flash a console window every time process
-    // detection runs. CREATE_NO_WINDOW keeps this helper process invisible.
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
-    use std::process::Stdio;
-    use std::time::{Duration, Instant};
-
-    // tasklist is an external Windows process. Never let a stalled process
-    // accumulate indefinitely in Tauri's blocking thread pool.
-    let mut child = command
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| format!("Windows-Prozessliste konnte nicht gestartet werden: {error}"))?;
-    let deadline = Instant::now() + Duration::from_secs(2);
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(25));
-            }
-            Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("Zeitüberschreitung beim Lesen der Windows-Prozessliste (2 Sekunden).".into());
-            }
-            Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!("Windows-Prozessliste konnte nicht überwacht werden: {error}"));
-            }
-        }
-    }
-    let output = child
-        .wait_with_output()
-        .map_err(|error| format!("Windows-Prozessliste konnte nicht gelesen werden: {error}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "Windows-Prozessliste meldet Fehler: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let processes: Vec<String> = stdout
-        .lines()
-        .filter_map(|line| {
-            let row = line.trim().trim_matches('"');
-            let name = row.split("\",\"").next()?.trim();
-            (!name.is_empty()).then(|| name.to_ascii_lowercase())
-        })
-        .collect();
-
-    Ok(find_profile_for_processes(profiles, &processes))
+    let processes = super::process_lifecycle_adapter::enumerate_running_processes()?;
+    let names = processes.into_iter()
+        .map(|process| process.executable.to_ascii_lowercase())
+        .collect::<Vec<_>>();
+    Ok(find_profile_for_processes(profiles, &names))
 }
 
 
@@ -70,35 +15,13 @@ pub fn detect_running_compatibility_target(
     backend_available: bool,
     profiles: &[GameProfile],
 ) -> Result<Option<super::compatibility::RunningCompatibilityTarget>, String> {
-    use std::{os::windows::process::CommandExt, process::Stdio, time::{Duration, Instant}};
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let mut child = std::process::Command::new("tasklist")
-        .args(["/FO", "CSV", "/NH"])
-        .creation_flags(CREATE_NO_WINDOW)
-        .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
-        .map_err(|error| format!("Windows-Prozessliste konnte nicht gestartet werden: {error}"))?;
-    let deadline = Instant::now() + Duration::from_secs(2);
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(25)),
-            Ok(None) => { let _ = child.kill(); let _ = child.wait(); return Err("Zeitüberschreitung bei der Kompatibilitäts-Prozesserkennung.".into()); }
-            Err(error) => { let _ = child.kill(); let _ = child.wait(); return Err(format!("Kompatibilitäts-Prozessstatus konnte nicht geprüft werden: {error}")); }
-        }
-    }
-    let output = child.wait_with_output()
-        .map_err(|error| format!("Windows-Prozessliste konnte nicht gelesen werden: {error}"))?;
-    if !output.status.success() {
-        return Err(format!("Windows-Prozessliste meldet einen Fehler: {}", String::from_utf8_lossy(&output.stderr).trim()));
-    }
-    let mut executables: Vec<String> = String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter_map(|line| parse_tasklist_csv_row(line).map(|(name, _)| name))
-        .collect();
+    let processes = super::process_lifecycle_adapter::enumerate_running_processes()?;
+    let mut executables = processes.into_iter()
+        .map(|process| process.executable.to_ascii_lowercase())
+        .collect::<Vec<_>>();
     executables.sort_by_key(|name| {
-        let lower = name.to_ascii_lowercase();
-        if lower.starts_with("fivem_b") && lower.ends_with("_gtaprocess.exe") { 0 }
-        else if lower.eq_ignore_ascii_case("gtaiv.exe") || lower.eq_ignore_ascii_case("gtaiv_eflc.exe") { 1 }
+        if is_fivem_game_process(name) { 0 }
+        else if name.eq_ignore_ascii_case("gtaiv.exe") || name.eq_ignore_ascii_case("gtaiv_eflc.exe") { 1 }
         else { 2 }
     });
     let mut matched = executables.iter().cloned().filter_map(|executable| {
@@ -125,6 +48,7 @@ pub fn detect_running_compatibility_target(
 
     Ok(choose_compatibility_target(matched))
 }
+
 
 fn profile_fallback_decision(
     profile: &GameProfile,
@@ -183,29 +107,9 @@ pub fn detect_running_compatibility_target(
 
 #[cfg(target_os = "windows")]
 pub fn is_fivem_running() -> Result<bool, String> {
-    use std::{os::windows::process::CommandExt, process::Stdio, time::{Duration, Instant}};
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let mut child = std::process::Command::new("tasklist")
-        .args(["/FO", "CSV", "/NH"]).creation_flags(CREATE_NO_WINDOW)
-        .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
-        .map_err(|error| format!("FiveM-Prozess konnte nicht geprüft werden: {error}"))?;
-    let deadline = Instant::now() + Duration::from_secs(2);
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(25)),
-            Ok(None) => { let _ = child.kill(); let _ = child.wait(); return Err("Zeitüberschreitung bei der FiveM-Prozesserkennung.".into()); }
-            Err(error) => { let _ = child.kill(); let _ = child.wait(); return Err(format!("FiveM-Prozessstatus konnte nicht geprüft werden: {error}")); }
-        }
-    }
-    let output = child.wait_with_output().map_err(|error| format!("FiveM-Prozessliste konnte nicht gelesen werden: {error}"))?;
-    if !output.status.success() { return Err(format!("Windows-Prozessliste meldet einen Fehler: {}", String::from_utf8_lossy(&output.stderr).trim())); }
-    let processes: Vec<String> = String::from_utf8_lossy(&output.stdout).lines().filter_map(|line| {
-        let row = line.trim().trim_matches('"');
-        let name = row.split("\",\"").next()?.trim();
-        (!name.is_empty()).then(|| name.to_ascii_lowercase())
-    }).collect();
-    Ok(processes.iter().any(|name| name.starts_with("fivem_b") && name.ends_with("_gtaprocess.exe")))
+    Ok(super::process_lifecycle_adapter::enumerate_running_processes()?
+        .iter()
+        .any(|process| is_fivem_game_process(&process.executable)))
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -272,10 +176,9 @@ mod tests {
 
     #[test]
     fn recognizes_fivem_game_process_names() {
-        let matches = |name: &str| { let name = name.to_ascii_lowercase(); name.starts_with("fivem_b") && name.ends_with("_gtaprocess.exe") };
-        assert!(matches("FiveM_b3095_GTAProcess.exe"));
-        assert!(!matches("FiveM.exe"));
-        assert!(!matches("GTA5.exe"));
+        assert!(super::is_fivem_game_process("FiveM_b3095_GTAProcess.exe"));
+        assert!(!super::is_fivem_game_process("FiveM.exe"));
+        assert!(!super::is_fivem_game_process("GTA5.exe"));
     }
 
     #[test]
@@ -289,60 +192,19 @@ mod tests {
 /// Returns the PID of the actual FiveM GTA process (not the launcher).
 #[cfg(target_os = "windows")]
 pub fn find_fivem_process_id() -> Result<Option<u32>, String> {
-    use std::{os::windows::process::CommandExt, process::Stdio, time::{Duration, Instant}};
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let mut child = std::process::Command::new("tasklist")
-        .args(["/FO", "CSV", "/NH"]).creation_flags(CREATE_NO_WINDOW)
-        .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
-        .map_err(|e| format!("FiveM-Prozessliste konnte nicht gestartet werden: {e}"))?;
-    let deadline = Instant::now() + Duration::from_secs(2);
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
-            Ok(None) => { let _ = child.kill(); let _ = child.wait(); return Err("Zeitüberschreitung bei der FiveM-Prozesserkennung.".into()); }
-            Err(e) => { let _ = child.kill(); let _ = child.wait(); return Err(format!("FiveM-Prozessstatus konnte nicht geprüft werden: {e}")); }
-        }
-    }
-    let output = child.wait_with_output().map_err(|e| format!("FiveM-Prozessliste konnte nicht gelesen werden: {e}"))?;
-    if !output.status.success() {
-        return Err(format!("Windows-Prozessliste meldet einen Fehler: {}", String::from_utf8_lossy(&output.stderr).trim()));
-    }
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    Ok(stdout.lines().filter_map(parse_tasklist_csv_row)
-        .find(|(name, _)| {
-            let name = name.to_ascii_lowercase();
-            name.starts_with("fivem_b") && name.ends_with("_gtaprocess.exe")
-        }).map(|(_, pid)| pid))
+    Ok(super::process_lifecycle_adapter::enumerate_running_processes()?
+        .into_iter()
+        .find(|process| is_fivem_game_process(&process.executable))
+        .map(|process| process.pid))
 }
 
 #[cfg(not(target_os = "windows"))]
 pub fn find_fivem_process_id() -> Result<Option<u32>, String> { Ok(None) }
 
-fn parse_tasklist_csv_row(line: &str) -> Option<(String, u32)> {
-    let mut fields = line.split("\",\"");
-    let name = fields.next()?.trim_start_matches('"').trim().to_owned();
-    let pid = fields.next()?.trim().trim_matches('"').parse::<u32>().ok()?;
-    (!name.is_empty() && pid > 0).then_some((name, pid))
+fn is_fivem_game_process(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name.starts_with("fivem_b") && name.ends_with("_gtaprocess.exe")
 }
-
-#[cfg(test)]
-mod process_id_tests {
-    use super::parse_tasklist_csv_row;
-    #[test]
-    fn parses_fivem_process_and_pid() {
-        assert_eq!(
-            parse_tasklist_csv_row("\"FiveM_b3095_GTAProcess.exe\",\"1234\",\"Console\",\"1\",\"1,234 K\""),
-            Some(("FiveM_b3095_GTAProcess.exe".into(), 1234))
-        );
-    }
-    #[test]
-    fn rejects_invalid_or_zero_pid() {
-        assert_eq!(parse_tasklist_csv_row("\"FiveM.exe\",\"abc\""), None);
-        assert_eq!(parse_tasklist_csv_row("\"FiveM.exe\",\"0\""), None);
-    }
-}
-
 
 #[cfg(test)]
 mod compatibility_route_tests {
