@@ -19,6 +19,8 @@ internal static class HidHideSetup
             throw new InvalidOperationException("Die SHA-256-Prüfung des HidHide-Installers ist fehlgeschlagen.");
     }
 
+    public static bool IsRebootRequired(int exitCode) => exitCode is 3010 or 1641;
+
     public static string Install(string installerPath)
     {
         var existingCli = TryFindCli();
@@ -54,12 +56,14 @@ internal static class HidHideSetup
         if (exitCode is not (0 or 3010 or 1641))
             throw new InvalidOperationException($"Der HidHide-Installer ist mit Exitcode {exitCode} fehlgeschlagen.");
 
+        // Reboot-required is a successful installer outcome. The CLI or
+        // filter service may not be visible until Windows has restarted.
+        if (IsRebootRequired(exitCode))
+            return "HidHide wurde installiert. Windows benötigt einen Neustart, bevor der Filtertreiber verwendet werden kann.";
+
         var cli = FindCli();
         if (!File.Exists(cli))
             throw new InvalidOperationException("HidHide wurde nicht vollständig installiert: HidHideCLI.exe fehlt.");
-
-        if (exitCode is 3010 or 1641)
-            return "HidHide wurde installiert. Windows benötigt einen Neustart, bevor der Filtertreiber verwendet werden kann.";
 
         Run(cli, "--cloak-state");
         return "HidHide wurde installiert und die CLI-Verbindung zum Treiber erfolgreich geprüft.";
