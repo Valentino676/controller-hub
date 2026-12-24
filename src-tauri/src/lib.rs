@@ -243,6 +243,34 @@ async fn start_fivem_xinput(
 
 #[cfg(feature = "xinput-compatibility")]
 #[tauri::command]
+async fn start_xinput_compatibility(
+    app: tauri::AppHandle,
+    controller: State<'_, controller::ControllerService>,
+    output: State<'_, VirtualOutputState>,
+) -> Result<String, String> {
+    let controller = controller.inner().clone();
+    let output = output.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        controller::virtual_output::start(app, &controller, &output)
+    })
+    .await
+    .map_err(|error| format!("XInput-Kompatibilitätsdienst konnte nicht gestartet werden: {error}"))?
+}
+
+#[cfg(feature = "xinput-compatibility")]
+#[tauri::command]
+fn stop_xinput_compatibility(output: State<'_, VirtualOutputState>) -> Result<(), String> {
+    output.stop()
+}
+
+#[cfg(feature = "xinput-compatibility")]
+#[tauri::command]
+fn get_xinput_compatibility_status(output: State<'_, VirtualOutputState>) -> bool {
+    output.is_running()
+}
+
+#[cfg(feature = "xinput-compatibility")]
+#[tauri::command]
 async fn install_fivem_driver(app: tauri::AppHandle) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || controller::virtual_output::install_driver(app))
         .await
@@ -810,6 +838,9 @@ pub fn run() {
         get_controller_input,
         apply_trigger_preset,
         test_controller_rumble,
+        start_xinput_compatibility,
+        stop_xinput_compatibility,
+        get_xinput_compatibility_status,
         start_fivem_xinput,
         install_fivem_driver,
         stop_fivem_xinput,
