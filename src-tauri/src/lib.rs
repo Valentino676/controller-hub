@@ -787,6 +787,14 @@ pub fn run() {
         .plugin(tauri_plugin_process::init());
 
     let builder = builder.setup(|app| {
+        #[cfg(all(windows, feature = "xinput-compatibility"))]
+        {
+            match controller::virtual_output::recover_hidhide_on_startup(&app.handle()) {
+                Ok(Some(message)) => diagnostics::record("hidhide_recovery", &message),
+                Ok(None) => {}
+                Err(error) => diagnostics::record("hidhide_recovery", &format!("recovery_pending:{error}")),
+            }
+        }
         #[cfg(windows)]
         {
             let (profiles, executable_names) = match app.path().app_config_dir() {
