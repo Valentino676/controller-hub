@@ -158,10 +158,10 @@ internal static class Program
                 throw new UnauthorizedAccessException("Die HidHide-Wiederherstellung benötigt Administratorrechte.");
             if (!Path.IsPathFullyQualified(statePath))
                 throw new InvalidOperationException("Der Wiederherstellungspfad ist ungültig.");
-            HidHideMask.Disable(statePath);
+            var status = HidHideMask.Disable(statePath);
             if (File.Exists(statePath))
                 throw new InvalidOperationException("HidHide-Wiederherstellung ist nicht bestätigt: Wiederherstellungsdatei besteht weiterhin.");
-            Console.WriteLine("HIDHIDE_RESTORED: Wiederherstellung abgeschlossen; physischer Controller ist wieder freigegeben.");
+            Console.WriteLine(status);
             return 0;
         }
         catch (Exception ex)
