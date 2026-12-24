@@ -1428,7 +1428,7 @@ export default function App() {
                     const edition = event.target.value as "legacy" | "enhanced";
                     setReferenceEdition(edition);
                     void invoke("set_gta_vehicle_reference_edition", { edition })
-                      .catch((error) => setRuntimeError("GTA-Referenzedition konnte nicht umgestellt werden: " + String(error)));
+                      .catch((error) => setTelemetryMessage("GTA-Referenzedition konnte nicht umgestellt werden: " + String(error)));
                   }}>
                     <option value="legacy">GTA V Legacy (FiveM Legacy – primär)</option>
                     <option value="enhanced">GTA V Enhanced (separate Referenz)</option>
