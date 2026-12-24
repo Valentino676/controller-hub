@@ -8,7 +8,11 @@ use super::service::ControllerService;
 
 #[derive(Clone, Default)]
 pub struct VirtualOutputState {
+    // Serialize complete start/stop lifecycles. The session mutex protects
+    // ownership data; this separate gate prevents two concurrent starts from
+    // both passing stale-session recovery and launching duplicate UAC helpers.
     session: Arc<Mutex<Option<Session>>>,
+    lifecycle: Arc<Mutex<()>>,
 }
 
 struct Session {
@@ -30,6 +34,8 @@ impl VirtualOutputState {
     }
 
     pub fn stop(&self) -> Result<(), String> {
+        let _lifecycle = self.lifecycle.lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut guard = self.session.lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
 
@@ -84,6 +90,11 @@ pub fn start(
         time::{Duration, Instant, SystemTime, UNIX_EPOCH},
     };
     use tauri::Manager;
+
+    // Hold this gate through UAC, pipe handshake and session registration so a
+    // simultaneous stop/start cannot orphan or duplicate an elevated helper.
+    let _lifecycle = state.lifecycle.lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
 
     // Recover a stale session automatically when its worker has already stopped
     // and the exact helper process is confirmed gone. Never discard ownership of
