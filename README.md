@@ -97,7 +97,9 @@ Controller Hub does not disable Secure Boot or Windows driver-signature enforcem
 
 The experimental FiveM integration may require an elevated, system-wide driver installation. Driver checking and installation are an explicit action in Controller Hub > Updates; starting the FiveM bridge checks the installed driver and reports its active version without initiating a separate driver deployment. It must only proceed after the user has been informed and has explicitly approved the operation. Do not interrupt or forcibly terminate the helper while a FiveM session may be active. If the helper's state is uncertain, updates and shutdown actions must be blocked rather than forced.
 
-The bundled development helper is not Authenticode-signed and is not a production-ready driver distribution mechanism.
+**Elevated helper requirement:** Windows driver, HidHide, recovery, and virtual-controller operations are permitted only from a per-machine installation under `Program Files`. The NSIS installer therefore uses per-machine installation and requires administrator approval. Running from `npm run tauri dev` or from an older per-user installation is deliberately blocked before the UAC prompt. Existing per-user installations must be uninstalled and reinstalled with the per-machine installer; the application does not silently migrate them.
+
+The bundled development helper is not Authenticode-signed. Program Files and ProgramData ACL checks protect the installed/staged helper from standard-user replacement, but a production release still requires a trusted Windows code-signing certificate and a signed installer/helper.
 
 Read the [Driver Strategy](docs/DRIVER-STRATEGY.md) before enabling the experimental driver path.
 
