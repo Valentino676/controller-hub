@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: validation-${{ github.ref }}
+  group: validation-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 jobs:
