@@ -119,16 +119,16 @@ pub fn detect_running_compatibility_target(
     let first_strategy = matched[0].1.strategy.clone();
     if matched.iter().any(|(_, decision)| decision.strategy != first_strategy) {
         let names = matched.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", ");
-        return Ok(Some(super::games::compatibility::RunningCompatibilityTarget {
+        return Ok(Some(super::compatibility::RunningCompatibilityTarget {
             executable: names,
-            strategy: super::games::compatibility::InputStrategy::Unsupported,
+            strategy: super::compatibility::InputStrategy::Unsupported,
             reason: "Mehrere erkannte Spiele verlangen unterschiedliche Eingabestrategien. XInput wird zur Vermeidung doppelter Eingaben nicht automatisch gestartet.".into(),
         }));
     }
 
     matched.sort_by(|left, right| left.0.to_ascii_lowercase().cmp(&right.0.to_ascii_lowercase()));
     let (executable, decision) = matched.remove(0);
-    Ok(Some(super::games::compatibility::RunningCompatibilityTarget {
+    Ok(Some(super::compatibility::RunningCompatibilityTarget {
         executable,
         strategy: decision.strategy,
         reason: decision.reason,
