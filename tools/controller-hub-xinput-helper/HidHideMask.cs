@@ -136,6 +136,20 @@ internal static class HidHideMask
         EnsureRecoveryFileIsProtected(expected);
     }
 
+    private static void ProtectRecoveryFile(string path)
+    {
+        var administrators = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+        var system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+        var users = new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null);
+        var security = new FileSecurity();
+        security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        security.SetOwner(administrators);
+        security.AddAccessRule(new FileSystemAccessRule(administrators, FileSystemRights.FullControl, AccessControlType.Allow));
+        security.AddAccessRule(new FileSystemAccessRule(system, FileSystemRights.FullControl, AccessControlType.Allow));
+        security.AddAccessRule(new FileSystemAccessRule(users, FileSystemRights.Read, AccessControlType.Allow));
+        new FileInfo(path).SetAccessControl(security);
+    }
+
     private static void EnsureRecoveryFileIsProtected(string path)
     {
         if (!File.Exists(path)) return;
@@ -181,6 +195,7 @@ internal static class HidHideMask
                 staged.Write(bytes, 0, bytes.Length);
                 staged.Flush(true);
             }
+            ProtectRecoveryFile(temporaryPath);
             File.Move(temporaryPath, path, overwrite: true);
         }
         finally
@@ -244,6 +259,7 @@ internal static class HidHideMask
                 staged.Write(bytes, 0, bytes.Length);
                 staged.Flush(true);
             }
+            ProtectRecoveryFile(temporaryStatePath);
             File.Move(temporaryStatePath, statePath, overwrite: true);
         }
         finally
