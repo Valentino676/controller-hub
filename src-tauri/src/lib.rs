@@ -892,6 +892,7 @@ pub fn run() {
         get_game_profiles,
         set_game_audio_capture_consent,
         get_running_game_profile,
+        get_running_compatibility_target,
         get_fivem_process_id,
         start_fivem_telemetry,
         stop_fivem_telemetry,
