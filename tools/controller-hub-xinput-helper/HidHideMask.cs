@@ -154,11 +154,9 @@ internal static class HidHideMask
         // Do not turn off a global cloak unless at least one entry recorded
         // by this session is still present. A fabricated/empty recovery journal
         // must never be able to disable a pre-existing global HidHide setting.
-        var remainingDevices = currentDevices.Except(state.AddedDevicePaths, StringComparer.OrdinalIgnoreCase).ToArray();
         var shouldDisableCloak = ShouldDisableGlobalCloak(
             state.EnabledCloak, state.AddedDevicePaths, currentDevices);
-        if (shouldDisableCloak && remainingDevices.Length == 0 &&
-            ReadState(cli, "--cloak-state") == "--cloak-on")
+        if (shouldDisableCloak && ReadState(cli, "--cloak-state") == "--cloak-on")
             args.Add("--cloak-off");
 
         if (args.Count > 0) Run(cli, args.ToArray());
@@ -198,7 +196,8 @@ internal static class HidHideMask
     {
         if (!enabledBySession) return false;
         var current = new HashSet<string>(currentPaths, StringComparer.OrdinalIgnoreCase);
-        return sessionAddedPaths.Any(current.Contains);
+        var owned = new HashSet<string>(sessionAddedPaths, StringComparer.OrdinalIgnoreCase);
+        return current.Count > 0 && current.Any(owned.Contains) && current.All(owned.Contains);
     }
 
     public static bool SelfTestGlobalCloakRestoreRequiresOwnedEntry()
