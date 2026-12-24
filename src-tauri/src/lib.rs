@@ -293,7 +293,18 @@ async fn recover_hidhide_now(app: tauri::AppHandle) -> Result<String, String> {
         return tauri::async_runtime::spawn_blocking(move || {
             match controller::virtual_output::recover_hidhide_on_startup(&app)? {
                 Some(message) => Ok(message),
-                None => Ok("Keine ausstehende HidHide-Wiederherstellung.".into()),
+                None => {
+                    let status_path = app.path().app_local_data_dir()
+                        .map_err(|error| error.to_string())?
+                        .join("hidhide-recovery-status.txt");
+                    if status_path.exists() {
+                        std::fs::read_to_string(status_path)
+                            .map(|status| status.trim().to_string())
+                            .map_err(|error| format!("HidHide-Wiederherstellungsstatus konnte nicht gelesen werden: {error}"))
+                    } else {
+                        Ok("Keine ausstehende HidHide-Wiederherstellung.".into())
+                    }
+                }
             }
         })
         .await
