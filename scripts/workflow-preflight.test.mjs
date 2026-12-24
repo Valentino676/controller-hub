@@ -143,7 +143,8 @@ test('elevated helper is staged and recovery data is protected outside AppData',
   assert.match(helper, /EnsureRecoveryFileIsProtected/);
   assert.match(helper, /EnsureHelperRuntimeIsProtected/);
   assert.match(helper, /BuiltinAdministratorsSid/);
-  assert.match(helper, /ReadAndExecute/);
+  assert.match(helper, /FileSystemRights\.Read/);
+  assert.match(virtualOutput, /FileSystemRights\]::ReadAndExecute/);
   assert.match(lib, /hidhide_state_path\(\)/);
   assert.match(lib, /hidhide_status_path\(\)/);
 });
