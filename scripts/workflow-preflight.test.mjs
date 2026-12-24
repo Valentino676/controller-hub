@@ -125,6 +125,14 @@ test('development update path filter covers all Tauri, frontend, helper and gene
   }
 });
 
+test('development updates require an explicit publish marker or manual dispatch', () => {
+  const workflow = readFileSync(resolve('.github/workflows/dev-update.yml'), 'utf8');
+  assert.match(
+    workflow,
+    /publish-development-update:\s*\n\s*# Do not publish on every dev push[\s\S]*?if: github\.event_name == 'workflow_dispatch' \|\| contains\(github\.event\.head_commit\.message, '\[publish-dev\]'\)/,
+  );
+});
+
 test('development publish workflow ends cleanly after recording its version tag', () => {
   const workflow = readFileSync(resolve('.github/workflows/dev-update.yml'), 'utf8').trimEnd();
   assert.ok(workflow.endsWith('git push origin $tag'), 'workflow must end after pushing the version tag');
