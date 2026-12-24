@@ -1232,8 +1232,8 @@ mod tests {
     #[test]
     fn identical_controller_models_on_distinct_hid_paths_are_not_deduplicated() {
         let mut seen = HashSet::new();
-        let first = std::ffi::CStr::from_bytes_with_nul(b"HID\\\\VID_054C&PID_0CE6&MI_03\\\\7&ONE\\0").unwrap();
-        let second = std::ffi::CStr::from_bytes_with_nul(b"HID\\\\VID_054C&PID_0CE6&MI_03\\\\7&TWO\\0").unwrap();
+        let first = std::ffi::CStr::from_bytes_with_nul(b"HID\\VID_054C&PID_0CE6&MI_03\\7&ONE\\0").unwrap();
+        let second = std::ffi::CStr::from_bytes_with_nul(b"HID\\VID_054C&PID_0CE6&MI_03\\7&TWO\\0").unwrap();
         assert!(seen.insert(first.to_owned()));
         assert!(seen.insert(second.to_owned()));
         assert!(!seen.insert(first.to_owned()));
