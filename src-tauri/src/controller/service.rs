@@ -1204,8 +1204,11 @@ fn parse_input_report(data: &[u8], bus: hidapi::BusType) -> Option<ControllerInp
 
 #[cfg(test)]
 mod tests {
-    use super::{ControllerService, LatencyAccumulator};
+    use super::{worker_idle_wait, ControllerService, LatencyAccumulator};
+    use std::collections::HashSet;
+    use std::ffi::CStr;
     use std::thread;
+    use std::time::Duration;
 
     fn completion(delivered: bool, context: Option<crate::haptics::HapticLearningContext>) -> super::HapticOutputCompletion {
         super::HapticOutputCompletion {
