@@ -125,6 +125,21 @@ test('development update path filter covers all Tauri, frontend, helper and gene
   }
 });
 
+test('elevated helper is staged and recovery data is protected outside AppData', () => {
+  const helper = readFileSync(resolve('tools/controller-hub-xinput-helper/HidHideMask.cs'), 'utf8');
+  const virtualOutput = readFileSync(resolve('src-tauri/src/controller/virtual_output.rs'), 'utf8');
+  const lib = readFileSync(resolve('src-tauri/src/lib.rs'), 'utf8');
+  assert.match(virtualOutput, /ProgramData/);
+  assert.match(virtualOutput, /SetAccessRuleProtection/);
+  assert.match(virtualOutput, /GetFileHash/);
+  assert.match(helper, /ExpectedRecoveryStatePath/);
+  assert.match(helper, /EnsureRecoveryDirectoryIsProtected/);
+  assert.match(helper, /BuiltinAdministratorsSid/);
+  assert.match(helper, /ReadAndExecute/);
+  assert.match(lib, /hidhide_state_path\(\)/);
+  assert.match(lib, /hidhide_status_path\(\)/);
+});
+
 test('elevated helper never writes startup diagnostics to a user-controlled path', () => {
   const helper = readFileSync(resolve('tools/controller-hub-xinput-helper/Program.cs'), 'utf8');
   const virtualOutput = readFileSync(resolve('src-tauri/src/controller/virtual_output.rs'), 'utf8');
