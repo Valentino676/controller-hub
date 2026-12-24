@@ -557,12 +557,20 @@ fn stream_dualsense(
     let first_report_deadline = std::time::Instant::now() + Duration::from_secs(4);
 
     while !stop.load(Ordering::SeqCst) {
+        if let Err(error) = poll_helper_rumble(&mut pipe, &controller) {
+            crate::diagnostics::record_async("xinput_bridge", &format!("helper_rumble_pipe_failed: {error}"));
+            if let Some(sender) = ready_sender.take() {
+                let _ = sender.send(Err(format!("Rumble-Rückkanal des XInput-Helfers ist ausgefallen: {error}")));
+            }
+            break;
+        }
+
         // Wake immediately when the HID worker publishes a new report. The
         // bounded wait is only for bridge heartbeat and shutdown supervision;
         // it is not part of the controller input cadence.
         match controller.wait_for_input_report_with_age(
             last_seen_report_at,
-            Duration::from_millis(100),
+            Duration::from_millis(8),
         ) {
             Some((report, report_age_us, received_at)) => {
                 last_seen_report_at = Some(received_at);
@@ -621,6 +629,64 @@ fn stream_dualsense(
     neutral[1..5].fill(128);
     neutral[8] = 0x08;
     let _ = pipe.write_all(&neutral);
+    let _ = controller.forward_game_rumble(0, 0);
+}
+
+fn parse_helper_rumble_line(line: &str) -> Option<(u8, u8)> {
+    let mut parts = line.trim().split(':');
+    if parts.next()? != "RUMBLE" { return None; }
+    let left = parts.next()?.parse().ok()?;
+    let right = parts.next()?.parse().ok()?;
+    if parts.next().is_some() { return None; }
+    Some((left, right))
+}
+
+#[cfg(target_os = "windows")]
+fn poll_helper_rumble(pipe: &mut std::fs::File, controller: &ControllerService) -> Result<(), String> {
+    use std::{io::Read, os::windows::io::AsRawHandle};
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn PeekNamedPipe(
+            pipe: *mut std::ffi::c_void,
+            buffer: *mut std::ffi::c_void,
+            buffer_size: u32,
+            bytes_read: *mut u32,
+            total_available: *mut u32,
+            bytes_left_this_message: *mut u32,
+        ) -> i32;
+    }
+
+    let mut peek = [0u8; 64];
+    let mut bytes_read = 0u32;
+    let mut total_available = 0u32;
+    let success = unsafe {
+        PeekNamedPipe(
+            pipe.as_raw_handle() as *mut std::ffi::c_void,
+            peek.as_mut_ptr() as *mut std::ffi::c_void,
+            peek.len() as u32,
+            &mut bytes_read,
+            &mut total_available,
+            std::ptr::null_mut(),
+        )
+    };
+    if success == 0 {
+        return Err(std::io::Error::last_os_error().to_string());
+    }
+    let available = (bytes_read as usize).min(peek.len());
+    let Some(newline) = peek[..available].iter().position(|byte| *byte == b'\\n') else {
+        return Ok(());
+    };
+    let mut line = vec![0u8; newline + 1];
+    pipe.read_exact(&mut line).map_err(|error| error.to_string())?;
+    if let Some((left, right)) = parse_helper_rumble_line(&String::from_utf8_lossy(&line)) {
+        controller.forward_game_rumble(left, right)?;
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "windows"))]
+fn poll_helper_rumble(_pipe: &mut std::fs::File, _controller: &ControllerService) -> Result<(), String> {
+    Ok(())
 }
 
 #[cfg(target_os = "windows")]
@@ -796,7 +862,45 @@ pub fn start(
 
 #[cfg(test)]
 mod tests {
-    use super::{retain_helper_session, VirtualOutputState};
+    use super::{parse_helper_rumble_line, retain_helper_session, VirtualOutputState};
+
+    #[test]
+    fn helper_rumble_protocol_accepts_only_two_motor_values() {
+        assert_eq!(parse_helper_rumble_line("RUMBLE:12:240\\n"), Some((12, 240)));
+        assert_eq!(parse_helper_rumble_line("RUMBLE:0:0"), Some((0, 0)));
+        assert_eq!(parse_helper_rumble_line("RUMBLE:12"), None);
+        assert_eq!(parse_helper_rumble_line("RUMBLE:12:999"), None);
+        assert_eq!(parse_helper_rumble_line("OTHER:12:20"), None);
+    }
+
+    #[test]
+    fn concurrent_lifecycle_operations_are_serialized() {
+        use std::sync::{atomic::{AtomicUsize, Ordering}, Arc, Barrier};
+        use std::thread;
+        use std::time::Duration;
+
+        let state = VirtualOutputState::default();
+        let barrier = Arc::new(Barrier::new(6));
+        let active = Arc::new(AtomicUsize::new(0));
+        let maximum = Arc::new(AtomicUsize::new(0));
+        let workers = (0..5).map(|_| {
+            let state = state.clone();
+            let barrier = Arc::clone(&barrier);
+            let active = Arc::clone(&active);
+            let maximum = Arc::clone(&maximum);
+            thread::spawn(move || {
+                barrier.wait();
+                let _gate = state.lifecycle.lock().unwrap();
+                let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+                maximum.fetch_max(now, Ordering::SeqCst);
+                thread::sleep(Duration::from_millis(3));
+                active.fetch_sub(1, Ordering::SeqCst);
+            })
+        }).collect::<Vec<_>>();
+        barrier.wait();
+        for worker in workers { worker.join().unwrap(); }
+        assert_eq!(maximum.load(Ordering::SeqCst), 1);
+    }
     use std::{fs, path::PathBuf, time::{SystemTime, UNIX_EPOCH}};
 
     fn recovery_path() -> PathBuf {
