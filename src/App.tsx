@@ -538,14 +538,16 @@ export default function App() {
               const result = await invoke<string>("start_xinput_compatibility");
               autoManagedSessionRef.current = true;
               if (mounted) {
-                setFivemRunning(true);
-                setFivemMessage("Automatisch gestartet: " + result);
+                setCompatibilityRunning(true);
+                setCompatibilityGame(compatibilityTarget.executable);
+                setCompatibilityMessage("Automatisch gestartet: " + result);
               }
             } catch (error) {
               autoStartedSessionRef.current = false;
               if (mounted) {
-                setFivemRunning(false);
-                setFivemMessage("Automatischer XInput-Start fehlgeschlagen: " + String(error));
+                setCompatibilityRunning(false);
+                setCompatibilityGame(null);
+                setCompatibilityMessage("Automatischer XInput-Start fehlgeschlagen: " + String(error));
               }
             } finally {
               autoStartBusyRef.current = false;
@@ -555,14 +557,15 @@ export default function App() {
           consecutiveCompatibilityMisses += 1;
           if (consecutiveCompatibilityMisses >= COMPATIBILITY_MISSES_BEFORE_STOP) {
             autoStartedSessionRef.current = false;
-            if (fivemRunningRef.current && !autoStartBusyRef.current && autoManagedSessionRef.current) {
+            if (compatibilityRunningRef.current && !autoStartBusyRef.current && autoManagedSessionRef.current) {
               autoStartBusyRef.current = true;
               try {
                 await invoke("stop_xinput_compatibility");
                 autoManagedSessionRef.current = false;
                 if (mounted) {
-                  setFivemRunning(false);
-                  setFivemMessage("Kein unterstütztes Spiel mehr erkannt. XInput wurde gestoppt.");
+                  setCompatibilityRunning(false);
+                  setCompatibilityGame(null);
+                  setCompatibilityMessage("Kein unterstütztes Spiel mehr erkannt. XInput wurde gestoppt.");
                 }
               } catch (error) {
                 if (mounted) setFivemMessage("Automatisches Stoppen fehlgeschlagen: " + String(error));
