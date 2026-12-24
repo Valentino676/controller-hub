@@ -352,6 +352,9 @@ internal static class Program
 
     private static int RunSelfTests()
     {
+        if (!HidHideMask.SelfTestCorruptRecoveryState())
+            return Fail("Beschädigte HidHide-Wiederherstellungsdaten wurden nicht sicher beibehalten.");
+
         using var context = new HMContext();
         context.LoadDefaultProfiles();
         var profile = context.GetProfile("xbox-360-wired");
