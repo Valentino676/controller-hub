@@ -233,6 +233,7 @@ fn record_haptic_completion(
         None
     };
     *pending_feedback = pending;
+    drop(pending_feedback);
 
     // Successful rumble completions are the normal hot path. Diagnostics only
     // retain exceptional delivery outcomes; no raw game payload is persisted.
@@ -1243,7 +1244,7 @@ mod tests {
         super::record_haptic_completion(
             completion(true, Some(damage_context())),
             &service.pending_haptic_feedback,
-            true,
+            &std::sync::atomic::AtomicBool::new(true),
         );
         assert!(service.submit_haptic_feedback(16, crate::learning_engine::UserFeedback::Positive).is_err());
         assert_eq!(service.pending_haptic_feedback().map(|item| item.request_id), Some(17));
