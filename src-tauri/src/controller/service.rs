@@ -168,7 +168,6 @@ struct WorkerHandle {
 
 pub(super) enum HapticWorkerCommand {
     SetProfile(HapticProfile),
-    SetLearningIngress(Option<LearningIngress>),
     Event(HapticEvent, Option<HapticLearningContext>),
     OutputCompleted(HapticOutputCompletion),
     Shutdown,
@@ -271,7 +270,6 @@ impl HapticWorkerHandle {
                 let mut engine = HapticEngine::new(HapticProfile::default());
                 let clock_origin = Instant::now();
                 let mut next_request_id = 1u64;
-                let mut learning_ingress: Option<LearningIngress> = None;
                 while let Ok(command) = receiver.recv() {
                     match command {
                         HapticWorkerCommand::OutputCompleted(completion) => {
@@ -281,7 +279,6 @@ impl HapticWorkerHandle {
                                 worker_learning_enabled.load(Ordering::Acquire),
                             );
                         },
-                        HapticWorkerCommand::SetLearningIngress(ingress) => learning_ingress = ingress,
                         HapticWorkerCommand::SetProfile(profile) => {
                             let disable = !profile.enabled;
                             engine.set_profile(profile);
@@ -321,7 +318,6 @@ impl HapticWorkerHandle {
                                             worker_learning_enabled.load(Ordering::Acquire),
                                         );
                                     },
-                                    Ok(HapticWorkerCommand::SetLearningIngress(ingress)) => learning_ingress = ingress,
                                     Ok(HapticWorkerCommand::SetProfile(profile)) => {
                                         let disable = !profile.enabled;
                                         engine.set_profile(profile);
