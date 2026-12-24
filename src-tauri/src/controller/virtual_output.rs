@@ -794,7 +794,7 @@ pub fn start(
 }
 
 
-#[cfg(all(test, not(target_os = "windows")))]
+#[cfg(test)]
 mod tests {
     use super::{retain_helper_session, VirtualOutputState};
     use std::{fs, path::PathBuf, time::{SystemTime, UNIX_EPOCH}};
@@ -804,6 +804,7 @@ mod tests {
         std::env::temp_dir().join(format!("controller-hub-hidhide-recovery-{nonce}.json"))
     }
 
+    #[cfg(not(target_os = "windows"))]
     #[test]
     fn stale_session_is_not_released_while_recovery_record_exists() {
         let state = VirtualOutputState::default();
