@@ -660,6 +660,46 @@ async fn save_game_profile(
 
 #[derive(Debug, Clone, Copy, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct ControllerCompatibilitySettings {
+    universal_xinput_enabled: bool,
+}
+
+impl Default for ControllerCompatibilitySettings {
+    fn default() -> Self { Self { universal_xinput_enabled: true } }
+}
+
+#[tauri::command]
+async fn get_controller_compatibility_settings(
+    app: tauri::AppHandle,
+) -> Result<ControllerCompatibilitySettings, String> {
+    let dir = app.path().app_config_dir().map_err(|error| error.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let file = dir.join("controller_compatibility.json");
+        if !file.exists() { return Ok(ControllerCompatibilitySettings::default()); }
+        let raw = std::fs::read_to_string(file).map_err(|error| error.to_string())?;
+        serde_json::from_str(&raw).map_err(|error| format!("Controller-Kompatibilitätseinstellungen sind beschädigt: {error}"))
+    }).await.map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn save_controller_compatibility_settings(
+    app: tauri::AppHandle,
+    settings: ControllerCompatibilitySettings,
+) -> Result<(), String> {
+    let dir = app.path().app_config_dir().map_err(|error| error.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+        let target = dir.join("controller_compatibility.json");
+        let temporary = dir.join("controller_compatibility.json.tmp");
+        let raw = serde_json::to_vec_pretty(&settings).map_err(|error| error.to_string())?;
+        std::fs::write(&temporary, raw).map_err(|error| error.to_string())?;
+        if target.exists() { std::fs::remove_file(&target).map_err(|error| error.to_string())?; }
+        std::fs::rename(&temporary, &target).map_err(|error| format!("Controller-Kompatibilitätseinstellungen konnten nicht gespeichert werden: {error}"))
+    }).await.map_err(|error| error.to_string())?
+}
+
+#[derive(Debug, Clone, Copy, Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct HapticSettings {
     enabled: bool,
     intensity: u8,
@@ -838,6 +878,8 @@ pub fn run() {
         submit_haptic_feedback,
         get_haptic_settings,
         save_haptic_settings,
+        get_controller_compatibility_settings,
+        save_controller_compatibility_settings,
         get_runtime_status,
         get_controller_state,
         get_hid_latency_metrics,
@@ -880,6 +922,8 @@ pub fn run() {
         submit_haptic_feedback,
         get_haptic_settings,
         save_haptic_settings,
+        get_controller_compatibility_settings,
+        save_controller_compatibility_settings,
         get_runtime_status,
         get_controller_state,
         get_hid_latency_metrics,
