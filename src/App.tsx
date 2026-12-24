@@ -445,6 +445,7 @@ export default function App() {
       .then((settings) => {
         if (!mounted) return;
         universalXInputEnabledRef.current = settings.universalXInputEnabled;
+        compatibilitySettingsLoadedRef.current = true;
         setUniversalXInputEnabled(settings.universalXInputEnabled);
       })
       .catch((error) => {
