@@ -1039,36 +1039,25 @@ fn poll_helper_rumble(_pipe: &mut std::fs::File, _controller: &ControllerService
 
 #[cfg(target_os = "windows")]
 pub fn install_driver(app: tauri::AppHandle) -> Result<String, String> {
-    use std::process::Command;
-    use tauri::Manager;
-
-    let resource_dir = app.path().resource_dir().map_err(|error| error.to_string())?;
-    let candidates = [
-        resource_dir.join("controller-hub-xinput-helper.exe"),
-        resource_dir.join("resources").join("controller-hub-xinput-helper.exe"),
-    ];
-    let bundled = candidates.iter().find(|path| path.is_file()).cloned().ok_or_else(|| {
-        format!("Der Treiber-Installer wurde nicht gefunden. Geprüft: {}", candidates.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("; "))
-    })?;
-    let runtime_dir = app.path().app_local_data_dir().map_err(|error| error.to_string())?.join("driver-installer");
-    std::fs::create_dir_all(&runtime_dir).map_err(|error| format!("Installationsverzeichnis konnte nicht erstellt werden: {error}"))?;
-    let helper = runtime_dir.join("controller-hub-xinput-helper.exe");
-    std::fs::copy(&bundled, &helper).map_err(|error| format!("Treiber-Installer konnte nicht vorbereitet werden: {error}"))?;
-
-    let escaped = helper.to_string_lossy().replace('\'', "''");
-    let script = format!("$p = Start-Process -FilePath '{escaped}' -ArgumentList '--install-driver' -Verb RunAs -Wait -PassThru; exit $p.ExitCode");
-    let powershell = powershell_executable()?;
-    let output = Command::new(&powershell).args(["-NoProfile", "-NonInteractive", "-Command", &script]).output()
-        .map_err(|error| format!("Windows-UAC konnte nicht gestartet werden: {error}"))?;
-    if !output.status.success() {
-        let detail = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    let result = run_elevated_helper_command(&app, &["--install-driver".into()])?;
+    if result.exit_code != 0 {
+        let detail = if result.stderr.trim().is_empty() {
+            result.stdout.trim().to_string()
+        } else {
+            result.stderr.trim().to_string()
+        };
         return Err(if detail.is_empty() {
-            "Die Treiberinstallation wurde abgebrochen oder ist fehlgeschlagen. Prüfe die Windows-UAC-Abfrage.".into()
-        } else { format!("HIDMaestro-Installation fehlgeschlagen: {detail}") });
+            format!("HIDMaestro-Treiberinstallation fehlgeschlagen (Exitcode {}).", result.exit_code)
+        } else {
+            format!("HIDMaestro-Treiberinstallation fehlgeschlagen: {detail}")
+        });
     }
-    let detail = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    Ok(if detail.is_empty() { "HIDMaestro-Treiberinstallation wurde erfolgreich abgeschlossen.".into() }
-       else { format!("HIDMaestro-Treiberinstallation erfolgreich: {detail}") })
+    let detail = result.stdout.trim().to_string();
+    Ok(if detail.is_empty() {
+        "HIDMaestro-Treiberinstallation wurde erfolgreich abgeschlossen.".into()
+    } else {
+        format!("HIDMaestro-Treiberinstallation erfolgreich: {detail}")
+    })
 }
 
 #[cfg(target_os = "windows")]
