@@ -441,7 +441,7 @@ fn set_pending_output_connection(
     command: OutputCommand,
     source: &'static str,
 ) {
-    *state.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(command);
+    super::output_worker::replace_pending_output_command(state, command);
     match sender.try_send(OutputCommand::Wake) {
         Ok(()) | Err(mpsc::TrySendError::Full(_)) => {}
         Err(mpsc::TrySendError::Disconnected(_)) => {
