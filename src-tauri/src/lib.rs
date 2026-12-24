@@ -271,6 +271,26 @@ fn get_xinput_compatibility_status(output: State<'_, VirtualOutputState>) -> boo
 
 #[cfg(feature = "xinput-compatibility")]
 #[tauri::command]
+async fn recover_hidhide_now(app: tauri::AppHandle) -> Result<String, String> {
+    #[cfg(target_os = "windows")]
+    {
+        return tauri::async_runtime::spawn_blocking(move || {
+            match controller::virtual_output::recover_hidhide_on_startup(&app)? {
+                Some(message) => Ok(message),
+                None => Ok("Keine ausstehende HidHide-Wiederherstellung.".into()),
+            }
+        })
+        .await
+        .map_err(|error| format!("HidHide-Wiederherstellung konnte nicht abgeschlossen werden: {error}"))?;
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = app;
+        Err("HidHide-Wiederherstellung ist nur unter Windows verfügbar.".into())
+    }
+}
+
+#[tauri::command]
 async fn get_hidhide_recovery_status(app: tauri::AppHandle) -> Result<String, String> {
     let dir = app.path().app_local_data_dir().map_err(|error| error.to_string())?;
     let state_path = dir.join("hidhide-mask-state.json");
@@ -926,6 +946,7 @@ pub fn run() {
         stop_xinput_compatibility,
         get_xinput_compatibility_status,
         get_hidhide_recovery_status,
+        recover_hidhide_now,
         start_fivem_xinput,
         install_fivem_driver,
         install_hidhide_driver,
