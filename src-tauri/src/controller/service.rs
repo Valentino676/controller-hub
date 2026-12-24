@@ -1192,43 +1192,67 @@ mod tests {
     }
 
     #[test]
-    fn successful_hid_completion_is_queued_as_learning_observation() {
-        let (_engine, ingress) = enabled_learning();
-        assert_eq!(
-            super::record_haptic_completion(completion(true, Some(damage_context())), Some(&ingress), true),
-            Some(crate::learning_engine::SubmitResult::Queued),
-        );
+    fn successful_hid_completion_waits_for_explicit_feedback() {
+        let pending = std::sync::Arc::new(std::sync::Mutex::new(None));
+        super::record_haptic_completion(completion(true, Some(damage_context())), &pending, true);
+        let item = pending.lock().unwrap();
+        assert_eq!(item.as_ref().map(|value| value.request_id), Some(17));
+        assert_eq!(item.as_ref().map(|value| value.event_type.as_str()), Some("player.damage"));
     }
 
     #[test]
-    fn failed_hid_write_is_queued_as_failed_technical_observation() {
-        let (_engine, ingress) = enabled_learning();
-        assert_eq!(
-            super::record_haptic_completion(completion(false, Some(damage_context())), Some(&ingress), true),
-            Some(crate::learning_engine::SubmitResult::Queued),
-        );
+    fn failed_hid_write_can_be_rated_but_is_not_positive_delivery() {
+        let pending = std::sync::Arc::new(std::sync::Mutex::new(None));
+        super::record_haptic_completion(completion(false, Some(damage_context())), &pending, true);
+        let item = pending.lock().unwrap();
+        assert_eq!(item.as_ref().map(|value| value.technical.delivered), Some(false));
     }
 
     #[test]
-    fn disabled_learning_does_not_submit_a_completion_observation() {
-        let (_engine, ingress) = enabled_learning();
-        assert_eq!(
-            super::record_haptic_completion(completion(true, Some(damage_context())), Some(&ingress), false),
-            None,
-        );
+    fn disabled_learning_does_not_retain_a_completion_for_feedback() {
+        let pending = std::sync::Arc::new(std::sync::Mutex::new(None));
+        super::record_haptic_completion(completion(true, Some(damage_context())), &pending, false);
+        assert!(pending.lock().unwrap().is_none());
     }
 
     #[test]
-    fn missing_event_context_never_creates_a_learning_observation() {
-        let (_engine, ingress) = enabled_learning();
-        assert_eq!(
-            super::record_haptic_completion(completion(true, None), Some(&ingress), true),
-            None,
-        );
+    fn missing_event_context_never_creates_a_feedback_candidate() {
+        let pending = std::sync::Arc::new(std::sync::Mutex::new(None));
+        super::record_haptic_completion(completion(true, None), &pending, true);
+        assert!(pending.lock().unwrap().is_none());
     }
 
     #[test]
-    fn full_learning_queue_drops_observation_without_waiting_for_worker() {
+    fn explicit_feedback_creates_one_learning_observation() {
+        let (_engine, ingress) = enabled_learning();
+        let service = ControllerService::new().expect("controller service should start");
+        service.set_learning_ingress(Some(ingress.clone())).unwrap();
+        super::record_haptic_completion(
+            completion(true, Some(damage_context())),
+            &service.pending_haptic_feedback,
+            true,
+        );
+        service.submit_haptic_feedback(17, crate::learning_engine::UserFeedback::Positive)
+            .expect("explicit feedback should enter learning");
+        assert_eq!(ingress.pending_observation_count(), 1);
+    }
+
+    #[test]
+    fn stale_feedback_request_is_rejected_without_consuming_newer_completion() {
+        let (_engine, ingress) = enabled_learning();
+        let service = ControllerService::new().expect("controller service should start");
+        service.set_learning_ingress(Some(ingress.clone())).unwrap();
+        super::record_haptic_completion(
+            completion(true, Some(damage_context())),
+            &service.pending_haptic_feedback,
+            true,
+        );
+        assert!(service.submit_haptic_feedback(16, crate::learning_engine::UserFeedback::Positive).is_err());
+        assert_eq!(service.pending_haptic_feedback().map(|item| item.request_id), Some(17));
+    }
+
+    #[test]
+    fn full_learning_queue_keeps_feedback_available_for_retry() {
         let (_engine, ingress) = enabled_learning();
         let outcome = crate::learning_engine::HapticOutcome {
             applied_intensity: 0.5,
@@ -1242,10 +1266,15 @@ mod tests {
         for _ in 0..crate::learning_engine::MAX_PENDING_OBSERVATIONS {
             assert_eq!(ingress.submit("player.damage", 0.9, outcome), crate::learning_engine::SubmitResult::Queued);
         }
-        assert_eq!(
-            super::record_haptic_completion(completion(true, Some(damage_context())), Some(&ingress), true),
-            Some(crate::learning_engine::SubmitResult::QueueFull),
+        let service = ControllerService::new().expect("controller service should start");
+        service.set_learning_ingress(Some(ingress)).unwrap();
+        super::record_haptic_completion(
+            completion(true, Some(damage_context())),
+            &service.pending_haptic_feedback,
+            true,
         );
+        assert!(service.submit_haptic_feedback(17, crate::learning_engine::UserFeedback::Positive).is_err());
+        assert_eq!(service.pending_haptic_feedback().map(|item| item.request_id), Some(17));
     }
 
     struct TestGameAdapter;
