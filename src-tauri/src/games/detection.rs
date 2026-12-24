@@ -100,17 +100,39 @@ pub fn detect_running_compatibility_target(
         else if lower.eq_ignore_ascii_case("gtaiv.exe") || lower.eq_ignore_ascii_case("gtaiv_eflc.exe") { 1 }
         else { 2 }
     });
-    for executable in executables {
+    let mut matched = executables.into_iter().filter_map(|executable| {
         let support = super::compatibility::native_support_for_executable(&executable);
-        if support == super::compatibility::NativeSupport::Unknown { continue; }
-        let decision = super::compatibility::decide(support, backend_available);
-        return Ok(Some(super::compatibility::RunningCompatibilityTarget {
-            executable,
-            strategy: decision.strategy,
-            reason: decision.reason,
+        (support != super::compatibility::NativeSupport::Unknown).then(|| {
+            let decision = super::compatibility::decide(support, backend_available);
+            (executable, decision)
+        })
+    }).collect::<Vec<_>>();
+
+    if matched.is_empty() {
+        return Ok(None);
+    }
+
+    // Multiple running games can request different input routes. Choosing the
+    // first tasklist row would make routing dependent on process-list order.
+    // Fail closed instead: the frontend must stop virtual XInput whenever the
+    // result is unsupported/ambiguous.
+    let first_strategy = matched[0].1.strategy.clone();
+    if matched.iter().any(|(_, decision)| decision.strategy != first_strategy) {
+        let names = matched.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", ");
+        return Ok(Some(super::games::compatibility::RunningCompatibilityTarget {
+            executable: names,
+            strategy: super::games::compatibility::InputStrategy::Unsupported,
+            reason: "Mehrere erkannte Spiele verlangen unterschiedliche Eingabestrategien. XInput wird zur Vermeidung doppelter Eingaben nicht automatisch gestartet.".into(),
         }));
     }
-    Ok(None)
+
+    matched.sort_by(|left, right| left.0.to_ascii_lowercase().cmp(&right.0.to_ascii_lowercase()));
+    let (executable, decision) = matched.remove(0);
+    Ok(Some(super::games::compatibility::RunningCompatibilityTarget {
+        executable,
+        strategy: decision.strategy,
+        reason: decision.reason,
+    }))
 }
 
 #[cfg(not(target_os = "windows"))]
