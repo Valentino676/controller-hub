@@ -274,23 +274,19 @@ pub fn start(
         .unwrap_or_default()
         .as_nanos();
     let pipe_name = format!("controllerhub-xinput-{}-{nonce}", std::process::id());
-    let startup_log = helper_runtime_dir.join("helper-startup.log");
-    // Remove previous output so a failed launch can never display stale diagnostics.
-    let _ = std::fs::remove_file(&startup_log);
     let app_executable = std::env::current_exe()
         .map_err(|error| format!("Controller-Hub-Anwendungspfad konnte nicht ermittelt werden: {error}"))?;
     let mask_state = app.path().app_local_data_dir()
         .map_err(|error| format!("Maskierungsstatus-Verzeichnis konnte nicht ermittelt werden: {error}"))?
         .join("hidhide-mask-state.json");
     let escaped_helper = helper.to_string_lossy().replace('\'', "''");
-    let escaped_startup_log = startup_log.to_string_lossy().replace('\'', "''");
     let escaped_app = app_executable.to_string_lossy().replace('\'', "''");
     let escaped_mask_state = mask_state.to_string_lossy().replace('\'', "''");
     // The helper configures HidHide before exposing the virtual controller.
     // Controller Hub itself is whitelisted so its HID input/output workers
     // continue to access the physical DualSense.
     let script = format!(
-        "$ErrorActionPreference = 'Stop'; try {{ $p = Start-Process -FilePath '{escaped_helper}' -ArgumentList @('--pipe','{pipe_name}','--startup-log','\"{escaped_startup_log}\"','--app-path','\"{escaped_app}\"','--mask-state','\"{escaped_mask_state}\"') -WindowStyle Hidden -Verb RunAs -PassThru; [Console]::Out.WriteLine('PID:' + $p.Id) }} catch {{ [Console]::Error.WriteLine('START_ERROR: ' + $_.Exception.Message); exit 23 }}"
+        "$ErrorActionPreference = 'Stop'; try {{ $p = Start-Process -FilePath '{escaped_helper}' -ArgumentList @('--pipe','{pipe_name}','--app-path','\\\"{escaped_app}\\\"','--mask-state','\\\"{escaped_mask_state}\\\"') -WindowStyle Hidden -Verb RunAs -PassThru; [Console]::Out.WriteLine('PID:' + $p.Id) }} catch {{ [Console]::Error.WriteLine('START_ERROR: ' + $_.Exception.Message); exit 23 }}"
     );
 
     let powershell = powershell_executable()?;
@@ -337,15 +333,9 @@ pub fn start(
                 retain_helper_session(state, launched_pid, &mask_state);
                 return Err(format!("Keine Verbindung zum erhöhten XInput-Helfer. {last_error} Helper-Ende nicht bestätigt: {cleanup_error}"));
             }
-            let diagnostic = std::fs::read_to_string(&startup_log)
-                .unwrap_or_default()
-                .trim()
-                .to_string();
-            return Err(if diagnostic.is_empty() {
-                format!("Keine Verbindung zum erhöhten XInput-Helfer. {last_error} Prozess-ID: {launched_pid}. Keine Startdiagnose des Helfers vorhanden.")
-            } else {
-                format!("Keine Verbindung zum erhöhten XInput-Helfer. {last_error} Helfer-Diagnose: {diagnostic}")
-            });
+            return Err(format!(
+                "Keine Verbindung zum erhöhten XInput-Helfer. {last_error} Prozess-ID: {launched_pid}. Der Helper hat vor dem Aufbau des authentifizierten Kanals beendet."
+            ));
         }
     };
 
