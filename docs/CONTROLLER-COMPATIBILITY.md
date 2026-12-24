@@ -9,10 +9,12 @@ Controller Hub provides two explicit, persistent controller routing modes. The s
 - The virtual controller is available system-wide to games that support XInput. The router no longer gates compatibility on the small GTA/FiveM executable catalogue.
 - Controller Hub bundles the official Nefarius HidHide 1.5.230 x64 installer and its MIT license. The Updates page provides an explicit **HidHide installieren** action. During Windows CI packaging, the installer is checked for its valid Nefarius Authenticode signature; at runtime, Controller Hub verifies the exact pinned SHA-256 before launching the vendor setup through Windows UAC. The installer is machine-wide; exit codes that require a reboot are reported and compatibility must wait until Windows has restarted.
 - Universal XInput startup requires HidHide to be installed and its CLI/driver to be reachable. The helper discovers the connected USB DualSense instance paths, adds only those paths to HidHide's existing deny-list, and whitelists the Controller Hub executable so its HID input/output workers retain access. The virtual Xbox controller is then exposed to games.
+- The routing contract in this PR is intentionally **system-wide**: the user chooses Universal XInput or Native DualSense globally. The executable catalogue returned by `get_running_compatibility_target` is diagnostic/advisory only and does not automatically switch a live global session. Per-game automatic native/XInput switching is a separate future feature and must not be implied by this PR.
+- If the helper exits unexpectedly, Controller Hub retains the HidHide recovery record. On the next app start, a dedicated elevated `--restore-hidhide` helper mode removes only the recorded entries; it does not require a connected controller. Device-stack restart is skipped for devnodes that are no longer present, so unplugged controllers do not block recovery. A remaining recovery file means restoration is still unconfirmed and a new XInput session must not start.
 - Controller Hub records only the HidHide entries it added and removes those entries when the XInput session stops. Existing user device/application entries are preserved. If HidHide's global cloak is already off but other devices are configured, or inverse cloak is enabled, Controller Hub refuses to change the global setting.
 - After changing HidHide, the helper asks Windows PnPUtil to restart only the exact DualSense HID child and USB base-container nodes returned by HidHide's device inventory. It does not restart unrelated devices. If Windows cannot restart a node, the helper reports that the controller must be unplugged and reconnected.
 - HidHide cannot block every Raw Input access path. A title using Raw Input may still enumerate the physical controller; such games need separate compatibility validation and must not be advertised as guaranteed duplicate-free.
-- DualSense Cross/Circle/Square/Triangle, L1/R1, Options, L3/R3, PS, touchpad click (Xbox View/Back), D-pad, both sticks and analog triggers are mapped. The DualSense microphone-mute control has no equivalent Xbox 360 gamepad button and is not forwarded as an XInput button.
+- DualSense Create maps to Xbox View/Back. Touchpad click is deliberately not mapped to View, so pressing both controls cannot create duplicate Back input. Cross/Circle/Square/Triangle, L1/R1, Options, L3/R3, PS, D-pad, both sticks and analog triggers are mapped. The microphone-mute control has no equivalent Xbox 360 gamepad button.
 - Games that do not implement controller input are not given keyboard/mouse emulation; they remain unchanged for this stage.
 - The current helper accepts DualSense USB devices. Bluetooth forwarding is not yet implemented and must not be described as supported.
 
@@ -36,9 +38,11 @@ FiveM telemetry remains an optional game-specific adapter. It is not responsible
 ## Validation still required
 
 - Windows CI, bundled HidHide installer hash/signature verification, and helper self-tests.
+- Exercise crash recovery with forced helper termination, unplugged controller, and Windows restart; verify the UI's pending/restored status against HidHide's actual device list.
 - Validate HidHide masking on physical USB DualSense devices, including HID child enumeration, reconnect/re-enumeration, and cleanup after normal and abnormal helper exit.
 - Physical DualSense USB input/output tests in both modes, including games that use DirectInput, XInput, and Raw Input.
 - Verify that native game input is not duplicated when Universal XInput mode is disabled.
+- The helper does not yet relay XInput output packets from HIDMaestro's `OutputReceived` event back to the physical DualSense. Game-originated rumble therefore remains unimplemented; implement and validate this independent feedback channel before claiming game rumble support.
 - Verify HID output coexistence and define arbitration for native game haptics.
 - Bluetooth input/output support.
 - Game start, loading transition, crash and clean-exit lifecycle tests.
