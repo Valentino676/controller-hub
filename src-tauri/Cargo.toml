@@ -8,7 +8,8 @@ edition = "2021"
 [features]
 default = []
 xinput-compatibility = []
-fivem-xinput = ["xinput-compatibility"]
+fivem-telemetry = []
+fivem-xinput = ["xinput-compatibility", "fivem-telemetry"]
 
 [lib]
 name = "controller_hub_lib"
