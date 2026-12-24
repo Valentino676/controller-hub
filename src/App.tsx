@@ -192,6 +192,7 @@ export default function App() {
   const [learningMessage, setLearningMessage] = useState("");
   const [pendingHapticFeedback, setPendingHapticFeedback] = useState<PendingHapticFeedback | null>(null);
   const [hapticFeedbackMessage, setHapticFeedbackMessage] = useState("");
+  const [hapticFeedbackBusy, setHapticFeedbackBusy] = useState(false);
   const [profileError, setProfileError] = useState("");
   const [audioConsentBusy, setAudioConsentBusy] = useState(false);
   const [availableUpdate, setAvailableUpdate] = useState<Awaited<ReturnType<typeof check>>>(null);
@@ -340,6 +341,7 @@ export default function App() {
     const pending = pendingHapticFeedback;
     if (!pending) return;
     setHapticFeedbackMessage("");
+    setHapticFeedbackBusy(true);
     try {
       await invoke("submit_haptic_feedback", { requestId: pending.requestId, feedback });
       setPendingHapticFeedback(null);
@@ -349,6 +351,8 @@ export default function App() {
       try {
         setPendingHapticFeedback(await invoke<PendingHapticFeedback | null>("get_pending_haptic_feedback"));
       } catch { /* keep the last visible candidate */ }
+    } finally {
+      setHapticFeedbackBusy(false);
     }
   };
 
@@ -1317,7 +1321,7 @@ export default function App() {
               <div className="settings-row"><div><strong>Controller-Backend</strong><span>Windows HID Input Engine</span></div><b>{status?.controllerBackend ?? "HID"}</b></div>
               <div className="settings-row"><div><strong>Universelle Learning Engine</strong><span>Optionales lokales Lernen. Startet nur nach deiner Aktivierung. Eine Haptik wird erst nach deiner ausdrücklichen Bewertung als Lernbeobachtung übernommen; rohe Game-Payloads werden nicht gespeichert.</span></div><button type="button" className="console-primary-button" disabled={engineLearningBusy || !learningStatus} onClick={() => void toggleLearningEngine()}>{engineLearningBusy ? "Bitte warten …" : learningStatus?.state === "enabled" ? "Deaktivieren" : learningStatus?.state === "paused" ? "Explizit fortsetzen" : "Aktivieren"}</button></div>
               {learningStatus && <div className="settings-row"><div><strong>Learning-Status</strong><span>{learningStatus.error || (learningStatus.state === "paused" ? "Wegen Ressourcenlimit pausiert. Keine automatische Reaktivierung." : learningMessage || (learningStatus.state === "enabled" ? "Worker aktiv; wartet zwischen Ereignissen ohne Polling." : "Kein Learning-Worker aktiv."))}</span></div><b>{learningStatus.state === "enabled" ? "Aktiv" : learningStatus.state === "paused" ? "Pausiert" : learningStatus.state === "error" ? "Fehler" : "Deaktiviert"}</b></div>}
-              {learningStatus?.state === "enabled" && pendingHapticFeedback && <div className="settings-row"><div><strong>Letzte Haptik bewerten</strong><span>{pendingHapticFeedback.eventType} · noch {Math.max(1, Math.ceil(pendingHapticFeedback.expiresInMs / 1000))} s verfügbar</span></div><div className="haptic-feedback-actions"><button type="button" className="console-primary-button" onClick={() => void submitHapticFeedback("positive")}>Passt</button><button type="button" className="console-primary-button" onClick={() => void submitHapticFeedback("neutral")}>Neutral</button><button type="button" className="console-primary-button" onClick={() => void submitHapticFeedback("negative")}>Nicht gut</button></div></div>}
+              {learningStatus?.state === "enabled" && pendingHapticFeedback && <div className="settings-row"><div><strong>Letzte Haptik bewerten</strong><span>{pendingHapticFeedback.eventType} · noch {Math.max(1, Math.ceil(pendingHapticFeedback.expiresInMs / 1000))} s verfügbar</span></div><div className="haptic-feedback-actions"><button type="button" className="console-primary-button" disabled={hapticFeedbackBusy} onClick={() => void submitHapticFeedback("positive")}>Passt</button><button type="button" className="console-primary-button" disabled={hapticFeedbackBusy} onClick={() => void submitHapticFeedback("neutral")}>Neutral</button><button type="button" className="console-primary-button" disabled={hapticFeedbackBusy} onClick={() => void submitHapticFeedback("negative")}>Nicht gut</button></div></div>}
               {hapticFeedbackMessage && <p className="output-feedback">{hapticFeedbackMessage}</p>}
               <div className="settings-row"><div><strong>Automatische Updates</strong><span>Signierte Development-Updates</span></div><b>Aktiviert</b></div>
               {FIVEM_ENABLED && <div className="settings-row"><div><strong>FiveM-Automatik</strong><span>FiveM wird automatisch erkannt. Der XInput-Modus startet im Hintergrund und wird beim Beenden von FiveM wieder gestoppt. Windows kann beim Start eine UAC-Bestätigung anzeigen.</span></div><b>Aktiviert</b></div>}
