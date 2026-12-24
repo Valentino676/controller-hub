@@ -12,6 +12,7 @@ Controller Hub provides two explicit, persistent controller routing modes. The s
 - Controller Hub records only the HidHide entries it added and removes those entries when the XInput session stops. Existing user device/application entries are preserved. If HidHide's global cloak is already off but other devices are configured, or inverse cloak is enabled, Controller Hub refuses to change the global setting.
 - After changing HidHide, the helper asks Windows PnPUtil to restart only the exact DualSense HID child and USB base-container nodes returned by HidHide's device inventory. It does not restart unrelated devices. If Windows cannot restart a node, the helper reports that the controller must be unplugged and reconnected.
 - HidHide cannot block every Raw Input access path. A title using Raw Input may still enumerate the physical controller; such games need separate compatibility validation and must not be advertised as guaranteed duplicate-free.
+- DualSense Cross/Circle/Square/Triangle, L1/R1, Options, L3/R3, PS, touchpad click (Xbox View/Back), D-pad, both sticks and analog triggers are mapped. The DualSense microphone-mute control has no equivalent Xbox 360 gamepad button and is not forwarded as an XInput button.
 - Games that do not implement controller input are not given keyboard/mouse emulation; they remain unchanged for this stage.
 - The current helper accepts DualSense USB devices. Bluetooth forwarding is not yet implemented and must not be described as supported.
 
