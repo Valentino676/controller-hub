@@ -23,7 +23,13 @@ internal static class HidHideSetup
     {
         var existingCli = TryFindCli();
         if (existingCli is not null)
-            return "HidHide ist bereits installiert. Controller Hub verwendet die vorhandene Treiberinstallation.";
+        {
+            // A CLI file alone does not prove that the kernel filter is
+            // installed and responding. Probe the driver before reporting
+            // success; never silently reinstall over a broken existing setup.
+            Run(existingCli, "--cloak-state");
+            return "HidHide ist bereits installiert und der Filtertreiber antwortet. Controller Hub verwendet die vorhandene Installation.";
+        }
 
         VerifyInstaller(installerPath);
 
