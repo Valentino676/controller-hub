@@ -58,6 +58,10 @@ internal static class Program
 
             WritePipeLine(pipe, "HELLO:" + Environment.ProcessId);
             var outputForwardingEnabled = 0;
+            var pendingRumbleLock = new object();
+            byte pendingLeftMotor = 0;
+            byte pendingRightMotor = 0;
+            var hasPendingRumble = false;
 
             try
             {
@@ -77,10 +81,19 @@ internal static class Program
                 using var controller = context.CreateController(profile);
                 controller.OutputReceived += (_, packet) =>
                 {
-                    if (System.Threading.Volatile.Read(ref outputForwardingEnabled) == 0 ||
-                        packet.Source != HMOutputSource.XInput ||
+                    if (packet.Source != HMOutputSource.XInput ||
                         !TryParseXInputRumble(packet.Data.Span, out var leftMotor, out var rightMotor))
                         return;
+                    lock (pendingRumbleLock)
+                    {
+                        if (System.Threading.Volatile.Read(ref outputForwardingEnabled) == 0)
+                        {
+                            pendingLeftMotor = leftMotor;
+                            pendingRightMotor = rightMotor;
+                            hasPendingRumble = true;
+                            return;
+                        }
+                    }
                     try { WritePipeLine(pipe, $"RUMBLE:{leftMotor}:{rightMotor}"); }
                     catch (IOException) { /* The bridge is already shutting down. */ }
                 };
@@ -89,7 +102,15 @@ internal static class Program
                 if (string.IsNullOrWhiteSpace(driverVersion))
                     throw new InvalidOperationException("Die gestartete HIDMaestro-Instanz hat keine aktive Treiberversion gemeldet.");
                 WritePipeLine(pipe, "READY:Treiber vorhanden · Version " + driverVersion + " · " + maskStatus);
-                System.Threading.Volatile.Write(ref outputForwardingEnabled, 1);
+                lock (pendingRumbleLock)
+                {
+                    System.Threading.Volatile.Write(ref outputForwardingEnabled, 1);
+                    if (hasPendingRumble)
+                    {
+                        WritePipeLine(pipe, $"RUMBLE:{pendingLeftMotor}:{pendingRightMotor}");
+                        hasPendingRumble = false;
+                    }
+                }
 
                 var report = new byte[ReportLength];
                 var stageMetrics = new HelperStageMetrics(startupLog);
@@ -121,7 +142,11 @@ internal static class Program
             }
             finally
             {
-                System.Threading.Volatile.Write(ref outputForwardingEnabled, 0);
+                lock (pendingRumbleLock)
+                {
+                    System.Threading.Volatile.Write(ref outputForwardingEnabled, 0);
+                    hasPendingRumble = false;
+                }
                 // Restore only the HidHide entries created by this session.
                 // Existing user entries and a pre-existing global cloak remain untouched.
                 try
