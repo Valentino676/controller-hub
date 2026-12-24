@@ -43,6 +43,35 @@ runs:
         }
         Copy-Item $uninstaller.FullName 'src-tauri/resources/HIDMaestroUninstall.exe' -Force
 
+    - name: Download and verify official HidHide installer
+      shell: pwsh
+      run: |
+        $installer = Join-Path $env:RUNNER_TEMP 'HidHide_1.5.230_x64.exe'
+        $url = 'https://github.com/nefarius/HidHide/releases/download/v1.5.230.0/HidHide_1.5.230_x64.exe'
+        $expected = 'f4bbbcb82e6258641b887c74bc81c4c5f66e4aa811808dfc304347687b7605f6'
+
+        Invoke-WebRequest -Uri $url -OutFile $installer
+        $actual = (Get-FileHash -Path $installer -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($actual -ne $expected) {
+          throw "HidHide installer SHA-256 mismatch: $actual"
+        }
+
+        $signature = Get-AuthenticodeSignature -FilePath $installer
+        if ($signature.Status -ne 'Valid' -or
+            -not $signature.SignerCertificate.Subject.Contains('Nefarius Software Solutions')) {
+          throw "HidHide installer Authenticode signature is not valid for Nefarius Software Solutions: $($signature.Status)"
+        }
+
+        New-Item -ItemType Directory -Force -Path 'src-tauri/resources' | Out-Null
+        Copy-Item $installer 'src-tauri/resources/HidHide_1.5.230_x64.exe' -Force
+
+        $license = Join-Path $env:RUNNER_TEMP 'HIDHIDE-LICENSE.txt'
+        Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/nefarius/HidHide/master/LICENSE' -OutFile $license
+        if (-not (Select-String -Path $license -Pattern 'MIT License' -Quiet)) {
+          throw 'Official HidHide MIT license text could not be verified.'
+        }
+        Copy-Item $license 'src-tauri/resources/HIDHIDE-LICENSE.txt' -Force
+
     - name: Run helper self-tests
       shell: pwsh
       run: |
