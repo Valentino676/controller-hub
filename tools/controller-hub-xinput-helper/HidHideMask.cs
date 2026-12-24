@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
@@ -23,11 +25,57 @@ internal static class HidHideMask
 
     private sealed record MaskState(string[] AddedDevicePaths, string AppPath, bool AddedApp, bool EnabledCloak);
 
-    private static void EnsureRecoveryDirectoryIsNotReparsePoint(string directory)
+    private static string ExpectedRecoveryStatePath() =>
+        Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+            "ControllerHub", "Recovery", "hidhide-mask-state.json");
+
+    private static void EnsureExpectedRecoveryStatePath(string statePath)
     {
-        if (Directory.Exists(directory) &&
-            (File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0)
+        if (!Path.IsPathFullyQualified(statePath) ||
+            !string.Equals(
+                Path.GetFullPath(statePath),
+                Path.GetFullPath(ExpectedRecoveryStatePath()),
+                StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException(
+                "HidHide-Recovery-Pfad liegt nicht im geschützten Controller-Hub-ProgramData-Verzeichnis.");
+    }
+
+    private static void EnsureRecoveryDirectoryIsProtected(string directory)
+    {
+        if (!Directory.Exists(directory))
+            throw new InvalidOperationException("Das geschützte HidHide-Recovery-Verzeichnis fehlt.");
+        if ((File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0)
             throw new InvalidOperationException("HidHide-Recovery-Verzeichnis darf kein Junction- oder Symlink-Ziel sein.");
+
+        var security = new DirectoryInfo(directory)
+            .GetAccessControl(AccessControlSections.Access | AccessControlSections.Owner);
+        if (!security.AreAccessRulesProtected)
+            throw new InvalidOperationException("HidHide-Recovery-Verzeichnis besitzt keine geschützte ACL.");
+
+        var owner = security.GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
+        var administrators = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+        if (owner is null || !owner.Equals(administrators))
+            throw new InvalidOperationException("HidHide-Recovery-Verzeichnis gehört nicht der lokalen Administratorgruppe.");
+
+        var untrusted = new HashSet<SecurityIdentifier>
+        {
+            new(WellKnownSidType.WorldSid, null),
+            new(WellKnownSidType.BuiltinUsersSid, null),
+            new(WellKnownSidType.AuthenticatedUserSid, null)
+        };
+        const FileSystemRights writeRights =
+            FileSystemRights.Write | FileSystemRights.Modify | FileSystemRights.FullControl |
+            FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership;
+        foreach (FileSystemAccessRule rule in security.GetAccessRules(true, true, typeof(SecurityIdentifier)))
+        {
+            if (rule.AccessControlType == AccessControlType.Allow &&
+                rule.IdentityReference is SecurityIdentifier sid &&
+                untrusted.Contains(sid) &&
+                (rule.FileSystemRights & writeRights) != 0)
+                throw new InvalidOperationException(
+                    "HidHide-Recovery-Verzeichnis erlaubt einem normalen Benutzer Schreibzugriff.");
+        }
     }
 
     private static void EnsureRecoveryFileIsNotReparsePoint(string path)
@@ -64,9 +112,9 @@ internal static class HidHideMask
             !File.Exists(appPath))
             throw new InvalidOperationException("Der vollständige Pfad der Controller-Hub-Anwendung ist ungültig.");
 
+        EnsureExpectedRecoveryStatePath(statePath);
         var recoveryDirectory = Path.GetDirectoryName(Path.GetFullPath(statePath))!;
-        Directory.CreateDirectory(recoveryDirectory);
-        EnsureRecoveryDirectoryIsNotReparsePoint(recoveryDirectory);
+        EnsureRecoveryDirectoryIsProtected(recoveryDirectory);
         EnsureRecoveryFileIsNotReparsePoint(statePath);
 
         // Recover a mask left behind by a previous abnormal process exit before
@@ -144,44 +192,47 @@ internal static class HidHideMask
         }
     }
 
+    private static MaskState ParseRecoveryState(string raw)
+    {
+        var state = JsonSerializer.Deserialize<MaskState>(raw)
+            ?? throw new InvalidOperationException("Die gespeicherte HidHide-Sitzung ist leer.");
+        if (state.AddedDevicePaths is null ||
+            state.AddedDevicePaths.Any(path => !IsSupportedDualSenseInstancePath(path)) ||
+            string.IsNullOrWhiteSpace(state.AppPath) || !Path.IsPathFullyQualified(state.AppPath))
+            throw new InvalidOperationException(
+                "Die gespeicherte HidHide-Sitzung enthält ungültige oder nicht zum DualSense gehörende Wiederherstellungspfade.");
+        return state;
+    }
+
     public static bool SelfTestCorruptRecoveryState()
     {
-        var path = Path.Combine(Path.GetTempPath(), "controller-hub-hidhide-invalid-" + Guid.NewGuid().ToString("N") + ".json");
         try
         {
-            File.WriteAllText(path, "{ this is not valid recovery json");
-            try
-            {
-                Disable(path);
-                return false;
-            }
-            catch (InvalidOperationException)
-            {
-                return File.Exists(path);
-            }
+            ParseRecoveryState("{ this is not valid recovery json");
+            return false;
         }
-        finally
+        catch (JsonException)
         {
-            try { File.Delete(path); } catch { }
+            return true;
+        }
+        catch (InvalidOperationException)
+        {
+            return true;
         }
     }
 
     public static string Disable(string statePath)
     {
+        EnsureExpectedRecoveryStatePath(statePath);
         var recoveryDirectory = Path.GetDirectoryName(Path.GetFullPath(statePath))
             ?? throw new InvalidOperationException("HidHide-Recovery-Pfad besitzt keinen Ordner.");
-        EnsureRecoveryDirectoryIsNotReparsePoint(recoveryDirectory);
+        EnsureRecoveryDirectoryIsProtected(recoveryDirectory);
         EnsureRecoveryFileIsNotReparsePoint(statePath);
         if (!File.Exists(statePath)) return "NO_PENDING_RECOVERY";
         MaskState state;
         try
         {
-            state = JsonSerializer.Deserialize<MaskState>(File.ReadAllText(statePath))
-                ?? throw new InvalidOperationException("Die gespeicherte HidHide-Sitzung ist leer.");
-            if (state.AddedDevicePaths is null ||
-                state.AddedDevicePaths.Any(path => !IsSupportedDualSenseInstancePath(path)) ||
-                string.IsNullOrWhiteSpace(state.AppPath) || !Path.IsPathFullyQualified(state.AppPath))
-                throw new InvalidOperationException("Die gespeicherte HidHide-Sitzung enthält ungültige oder nicht zum DualSense gehörende Wiederherstellungspfade.");
+            state = ParseRecoveryState(File.ReadAllText(statePath));
         }
         catch (Exception ex) when (ex is JsonException or IOException or InvalidOperationException)
         {
