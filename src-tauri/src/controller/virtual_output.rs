@@ -583,6 +583,71 @@ pub fn install_driver(app: tauri::AppHandle) -> Result<String, String> {
        else { format!("HIDMaestro-Treiberinstallation erfolgreich: {detail}") })
 }
 
+#[cfg(target_os = "windows")]
+pub fn install_hidhide(app: tauri::AppHandle) -> Result<String, String> {
+    use std::process::Command;
+    use tauri::Manager;
+
+    let resource_dir = app.path().resource_dir().map_err(|error| error.to_string())?;
+    let helper_candidates = [
+        resource_dir.join("resources").join("controller-hub-xinput-helper.exe"),
+        resource_dir.join("controller-hub-xinput-helper.exe"),
+    ];
+    let installer_candidates = [
+        resource_dir.join("resources").join("HidHide_1.5.230_x64.exe"),
+        resource_dir.join("HidHide_1.5.230_x64.exe"),
+    ];
+    let helper_source = helper_candidates.iter().find(|path| path.is_file()).cloned()
+        .ok_or_else(|| format!("Der Controller-Hub-Installationshelfer fehlt. Geprüft: {}",
+            helper_candidates.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("; ")))?;
+    let installer_source = installer_candidates.iter().find(|path| path.is_file()).cloned()
+        .ok_or_else(|| format!("Der mitgelieferte HidHide-Installer fehlt. Geprüft: {}",
+            installer_candidates.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("; ")))?;
+
+    let runtime_dir = app.path().app_local_data_dir().map_err(|error| error.to_string())?
+        .join("driver-installer");
+    std::fs::create_dir_all(&runtime_dir)
+        .map_err(|error| format!("Installationsverzeichnis konnte nicht erstellt werden: {error}"))?;
+    let helper = runtime_dir.join("controller-hub-xinput-helper.exe");
+    let installer = runtime_dir.join("HidHide_1.5.230_x64.exe");
+    std::fs::copy(&helper_source, &helper)
+        .map_err(|error| format!("Installationshelfer konnte nicht vorbereitet werden: {error}"))?;
+    std::fs::copy(&installer_source, &installer)
+        .map_err(|error| format!("HidHide-Setup konnte nicht vorbereitet werden: {error}"))?;
+
+    let escaped_helper = helper.to_string_lossy().replace('\'', "''");
+    let escaped_installer = installer.to_string_lossy().replace('\'', "''");
+    let script = format!(
+        "$ErrorActionPreference = 'Stop'; $p = Start-Process -FilePath '{escaped_helper}' -ArgumentList @('--install-hidhide','\"{escaped_installer}\"') -Verb RunAs -Wait -PassThru; exit $p.ExitCode"
+    );
+    let powershell = powershell_executable()?;
+    let output = Command::new(&powershell)
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .output()
+        .map_err(|error| format!("Windows-UAC für HidHide konnte nicht gestartet werden: {error}"))?;
+    let exit_code = output.status.code().unwrap_or(-1);
+    let detail = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if exit_code == 3010 || exit_code == 1641 {
+        return Ok(if detail.is_empty() {
+            "HidHide wurde installiert. Windows muss neu gestartet werden, bevor der Controller-Kompatibilitätsmodus verwendet werden kann.".into()
+        } else { detail });
+    }
+    if exit_code != 0 {
+        let error = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(if error.is_empty() {
+            format!("HidHide-Installation fehlgeschlagen oder UAC wurde abgebrochen (Exitcode {exit_code}).")
+        } else { format!("HidHide-Installation fehlgeschlagen: {error}") });
+    }
+    Ok(if detail.is_empty() {
+        "HidHide wurde installiert und der Treiberstatus erfolgreich geprüft.".into()
+    } else { detail })
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn install_hidhide(_app: tauri::AppHandle) -> Result<String, String> {
+    Err("Die HidHide-Treiberinstallation ist nur unter Windows verfügbar.".into())
+}
+
 #[cfg(not(target_os = "windows"))]
 pub fn install_driver(_app: tauri::AppHandle) -> Result<String, String> {
     Err("Die HIDMaestro-Treiberinstallation ist nur unter Windows verfügbar.".into())
