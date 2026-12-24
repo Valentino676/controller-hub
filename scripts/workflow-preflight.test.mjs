@@ -200,6 +200,10 @@ test('elevated operations require a protected per-machine installation', () => {
   assert.match(driverCommand, /EnsureControllerHubAppPathIsProtected\(appPath\)/);
   assert.match(hidHideCommand, /EnsureControllerHubAppPathIsProtected\(appPath\)/);
   assert.match(recoveryCommand, /EnsureControllerHubAppPathIsProtected\(appPath\)/);
+  const uninstallCommand = program.slice(program.indexOf('private static int UninstallDriverOnly'), program.indexOf('private static int InstallDriverOnly'));
+  assert.match(uninstallCommand, /EnsureControllerHubAppPathIsProtected\(appPath\)/);
+  assert.match(virtualOutput, /"--uninstall-driver"/);
+  assert.match(program, /args\.Length == 3 && args\[0\] == "--uninstall-driver"/);
   assert.match(program, /args\.Length == 2 && args\[0\] == "--install-driver"/);
   assert.match(program, /args\.Length == 3 && args\[0\] == "--restore-hidhide"/);
 });
