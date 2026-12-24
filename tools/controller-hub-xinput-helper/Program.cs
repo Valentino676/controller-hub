@@ -57,6 +57,7 @@ internal static class Program
                 pipe.WaitForConnectionAsync(connectTimeout.Token).GetAwaiter().GetResult();
 
             WritePipeLine(pipe, "HELLO:" + Environment.ProcessId);
+            var outputForwardingEnabled = 0;
 
             try
             {
@@ -76,7 +77,8 @@ internal static class Program
                 using var controller = context.CreateController(profile);
                 controller.OutputReceived += (_, packet) =>
                 {
-                    if (packet.Source != HMOutputSource.XInput ||
+                    if (System.Threading.Volatile.Read(ref outputForwardingEnabled) == 0 ||
+                        packet.Source != HMOutputSource.XInput ||
                         !TryParseXInputRumble(packet.Data.Span, out var leftMotor, out var rightMotor))
                         return;
                     try { WritePipeLine(pipe, $"RUMBLE:{leftMotor}:{rightMotor}"); }
@@ -87,6 +89,7 @@ internal static class Program
                 if (string.IsNullOrWhiteSpace(driverVersion))
                     throw new InvalidOperationException("Die gestartete HIDMaestro-Instanz hat keine aktive Treiberversion gemeldet.");
                 WritePipeLine(pipe, "READY:Treiber vorhanden · Version " + driverVersion + " · " + maskStatus);
+                System.Threading.Volatile.Write(ref outputForwardingEnabled, 1);
 
                 var report = new byte[ReportLength];
                 var stageMetrics = new HelperStageMetrics(startupLog);
@@ -118,6 +121,7 @@ internal static class Program
             }
             finally
             {
+                System.Threading.Volatile.Write(ref outputForwardingEnabled, 0);
                 // Restore only the HidHide entries created by this session.
                 // Existing user entries and a pre-existing global cloak remain untouched.
                 try
