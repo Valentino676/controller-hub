@@ -25,6 +25,10 @@ internal static class HidHideSetup
 
     public static string Install(string installerPath)
     {
+        var existingCli = TryFindCli();
+        if (existingCli is not null)
+            return "HidHide ist bereits installiert. Controller Hub verwendet die vorhandene Treiberinstallation.";
+
         VerifyInstaller(installerPath);
 
         var start = new ProcessStartInfo(installerPath)
@@ -99,7 +103,10 @@ internal static class HidHideSetup
                 "Der HidHide-Installer hat keine gültige Authenticode-Signatur von Nefarius Software Solutions.");
     }
 
-    private static string FindCli()
+    private static string FindCli() =>
+        TryFindCli() ?? throw new InvalidOperationException("HidHideCLI.exe wurde nach der Installation nicht gefunden.");
+
+    private static string? TryFindCli()
     {
         var root = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
@@ -109,8 +116,7 @@ internal static class HidHideSetup
             Path.Combine(root, "HidHideCLI.exe"),
             Path.Combine(root, "x64", "HidHideCLI.exe")
         };
-        return candidates.FirstOrDefault(File.Exists)
-            ?? throw new InvalidOperationException("HidHideCLI.exe wurde nach der Installation nicht gefunden.");
+        return candidates.FirstOrDefault(File.Exists);
     }
 
     private static void Run(string executable, params string[] arguments)
