@@ -264,6 +264,10 @@ mod windows_source {
         fn CloseHandle(handle: *mut c_void) -> i32;
     }
 
+    pub(super) fn snapshot_processes() -> Result<Vec<ProcessIdentity>, String> {
+        enumerate_processes()
+    }
+
     fn enumerate_processes() -> Result<Vec<ProcessIdentity>, String> {
         let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
         if snapshot as isize == -1 {
@@ -447,3 +451,8 @@ mod windows_source {
 
 #[cfg(windows)]
 pub use windows_source::ProcessLifecycleMonitor;
+
+#[cfg(windows)]
+pub fn enumerate_running_processes() -> Result<Vec<ProcessIdentity>, String> {
+    windows_source::snapshot_processes()
+}
