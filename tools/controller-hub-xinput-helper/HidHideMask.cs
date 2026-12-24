@@ -175,7 +175,6 @@ internal static class HidHideMask
             path.StartsWith("HID\\", StringComparison.OrdinalIgnoreCase) && IsDevicePresent(path));
         var dualSenseStillMasked = dualSensePathsAfter.Any(path =>
             remainingDevicesAfter.Contains(path, StringComparer.OrdinalIgnoreCase));
-        File.Delete(statePath);
         var status = !physicalControllerPresent
             ? "HIDHIDE_RESTORED_UNPLUGGED: HidHide-Einträge entfernt. Der DualSense ist aktuell nicht angeschlossen/aufgeführt und wird beim nächsten Verbinden wieder sichtbar."
             : dualSenseStillMasked
@@ -183,6 +182,7 @@ internal static class HidHideMask
                 : "HIDHIDE_RESTORED_VISIBLE: HidHide-Einträge entfernt und der angeschlossene DualSense-Gerätestack neu gestartet. Der physische Controller ist wieder freigegeben.";
         var statusPath = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(statePath))!, "hidhide-recovery-status.txt");
         File.WriteAllText(statusPath, status, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        File.Delete(statePath);
         return status;
     }
 
