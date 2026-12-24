@@ -272,14 +272,18 @@ fn get_xinput_compatibility_status(output: State<'_, VirtualOutputState>) -> boo
 #[cfg(feature = "xinput-compatibility")]
 #[tauri::command]
 async fn get_hidhide_recovery_status(app: tauri::AppHandle) -> Result<String, String> {
-    let path = app.path().app_local_data_dir()
-        .map_err(|error| error.to_string())?
-        .join("hidhide-mask-state.json");
-    if path.exists() {
-        Ok("HidHide-Wiederherstellung ausstehend. Der physische Controller ist möglicherweise noch maskiert.".into())
-    } else {
-        Ok("Keine ausstehende HidHide-Wiederherstellung. Es liegt kein gespeicherter Maskierungszustand vor.".into())
+    let dir = app.path().app_local_data_dir().map_err(|error| error.to_string())?;
+    let state_path = dir.join("hidhide-mask-state.json");
+    if state_path.exists() {
+        return Ok("HidHide-Wiederherstellung ausstehend. Der physische Controller ist möglicherweise noch maskiert.".into());
     }
+    let status_path = dir.join("hidhide-recovery-status.txt");
+    if status_path.exists() {
+        return std::fs::read_to_string(status_path)
+            .map(|status| status.trim().to_string())
+            .map_err(|error| format!("Letzter HidHide-Wiederherstellungsstatus konnte nicht gelesen werden: {error}"));
+    }
+    Ok("Keine ausstehende HidHide-Wiederherstellung. Es liegt kein gespeicherter Maskierungszustand vor.".into())
 }
 
 #[cfg(feature = "xinput-compatibility")]
