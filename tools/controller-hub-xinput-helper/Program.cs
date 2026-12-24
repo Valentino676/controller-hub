@@ -470,6 +470,15 @@ internal static class Program
 
         var report = new byte[ReportLength];
         report[0] = 0x01;
+        report[7] = 0xff; // USB report sequence/reserved byte must never be treated as buttons.
+        var reservedByteOnly = MapDualSenseReport(report, profile);
+        if (!reservedByteOnly.HasValue ||
+            reservedByteOnly.Value.Buttons != HMButton.None ||
+            reservedByteOnly.Value.Hat != HMHat.None)
+            return Fail("USB-Report-Byte 7 darf keine Button- oder D-Pad-Eingabe auslösen.");
+
+        Array.Clear(report);
+        report[0] = 0x01;
         report[1] = 0;
         report[2] = 255;
         report[3] = 128;
