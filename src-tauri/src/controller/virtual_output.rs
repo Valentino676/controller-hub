@@ -88,10 +88,10 @@ fn windows_program_files_dirs() -> Result<Vec<std::path::PathBuf>, String> {
 
     const FOLDER_IDS: [Guid; 2] = [
         Guid {
-            data1: 0xA77F5D77,
-            data2: 0x2E2B,
-            data3: 0x44C3,
-            data4: [0xA6, 0xA2, 0xAB, 0xA6, 0x01, 0x05, 0x4A, 0x51],
+            data1: 0x6D809377,
+            data2: 0x6AF0,
+            data3: 0x444B,
+            data4: [0x89, 0x57, 0xA3, 0x77, 0x3F, 0x02, 0x20, 0x0E],
         },
         Guid {
             data1: 0x7C5A40EF,
