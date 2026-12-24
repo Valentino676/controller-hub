@@ -151,10 +151,13 @@ internal static class HidHideMask
             args.Add(state.AppPath);
         }
 
-        // Do not turn off a global cloak if another application added entries
-        // while Controller Hub was running. That would expose unrelated devices.
+        // Do not turn off a global cloak unless at least one entry recorded
+        // by this session is still present. A fabricated/empty recovery journal
+        // must never be able to disable a pre-existing global HidHide setting.
         var remainingDevices = currentDevices.Except(state.AddedDevicePaths, StringComparer.OrdinalIgnoreCase).ToArray();
-        if (state.EnabledCloak && remainingDevices.Length == 0 &&
+        var shouldDisableCloak = ShouldDisableGlobalCloak(
+            state.EnabledCloak, state.AddedDevicePaths, currentDevices);
+        if (shouldDisableCloak && remainingDevices.Length == 0 &&
             ReadState(cli, "--cloak-state") == "--cloak-on")
             args.Add("--cloak-off");
 
@@ -166,7 +169,7 @@ internal static class HidHideMask
             throw new InvalidOperationException("HidHide meldet nach der Wiederherstellung weiterhin mindestens einen von Controller Hub hinzugefügten Gerätepfad als maskiert.");
         if (state.AddedApp && Run(cli, "--app-list").Contains(state.AppPath, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("Die Controller-Hub-Ausnahme konnte nicht aus HidHide entfernt werden.");
-        if (state.EnabledCloak && remainingDevicesAfter.Count == 0 &&
+        if (shouldDisableCloak && remainingDevicesAfter.Count == 0 &&
             ReadState(cli, "--cloak-state") == "--cloak-on")
             throw new InvalidOperationException("Der von Controller Hub aktivierte HidHide-Gerätefilter konnte nicht deaktiviert werden.");
 
@@ -187,6 +190,26 @@ internal static class HidHideMask
         return status;
     }
 
+
+    private static bool ShouldDisableGlobalCloak(
+        bool enabledBySession,
+        IEnumerable<string> sessionAddedPaths,
+        IEnumerable<string> currentPaths)
+    {
+        if (!enabledBySession) return false;
+        var current = new HashSet<string>(currentPaths, StringComparer.OrdinalIgnoreCase);
+        return sessionAddedPaths.Any(current.Contains);
+    }
+
+    public static bool SelfTestGlobalCloakRestoreRequiresOwnedEntry()
+    {
+        return !ShouldDisableGlobalCloak(true, Array.Empty<string>(), Array.Empty<string>()) &&
+            !ShouldDisableGlobalCloak(true, new[] { @"HID\\VID_054C&PID_0CE6&MI_03\\7&STALE" }, Array.Empty<string>()) &&
+            !ShouldDisableGlobalCloak(true, new[] { @"HID\\VID_054C&PID_0CE6&MI_03\\7&OWNED" },
+                new[] { @"HID\\VID_054C&PID_0CE6&MI_03\\7&OWNED", @"HID\\VID_054C&PID_0CE6&MI_03\\7&USER" }) &&
+            ShouldDisableGlobalCloak(true, new[] { @"HID\\VID_054C&PID_0CE6&MI_03\\7&OWNED" },
+                new[] { @"HID\\VID_054C&PID_0CE6&MI_03\\7&OWNED" });
+    }
 
     public static bool SelfTestDisconnectedRecoverySkipsDeviceRestart()
     {
