@@ -68,6 +68,7 @@ pub fn detect_running_profile(profiles: &[GameProfile]) -> Result<Option<GamePro
 #[cfg(target_os = "windows")]
 pub fn detect_running_compatibility_target(
     backend_available: bool,
+    profiles: &[GameProfile],
 ) -> Result<Option<super::compatibility::RunningCompatibilityTarget>, String> {
     use std::{os::windows::process::CommandExt, process::Stdio, time::{Duration, Instant}};
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -100,13 +101,38 @@ pub fn detect_running_compatibility_target(
         else if lower.eq_ignore_ascii_case("gtaiv.exe") || lower.eq_ignore_ascii_case("gtaiv_eflc.exe") { 1 }
         else { 2 }
     });
-    let mut matched = executables.into_iter().filter_map(|executable| {
+    let mut matched = executables.iter().cloned().filter_map(|executable| {
         let support = super::compatibility::native_support_for_executable(&executable);
         (support != super::compatibility::NativeSupport::Unknown).then(|| {
             let decision = super::compatibility::decide(support, backend_available);
             (executable, decision)
         })
     }).collect::<Vec<_>>();
+
+    // A user-created game profile is an explicit per-game routing preference.
+    // For an executable not present in the verified catalogue, "compatibility"
+    // opts into XInput; "native_first" fails closed rather than assuming that
+    // the game supports DualSense or exposing a second controller blindly.
+    if let Some(profile) = find_profile_for_processes(profiles, &executables) {
+        let profile_is_catalogued = profile.executable_names.iter().any(|pattern| {
+            matched.iter().any(|(executable, _)| executable_matches(pattern, executable))
+        });
+        if !profile_is_catalogued {
+            let decision = if profile.preferred_strategy == "compatibility" {
+                super::compatibility::decide(
+                    super::compatibility::NativeSupport::VerifiedGenericOnly,
+                    backend_available,
+                )
+            } else {
+                super::compatibility::CompatibilityDecision {
+                    strategy: super::compatibility::InputStrategy::Unsupported,
+                    reason: "Für dieses Spiel gibt es noch keinen verifizierten nativen DualSense-Katalogeintrag. Das Profil bevorzugt native Eingabe; XInput bleibt zur Vermeidung doppelter Controller-Eingaben deaktiviert. Stelle das Profil bei Bedarf ausdrücklich auf Kompatibilitätsmodus.".into(),
+                    may_show_playstation_glyphs: false,
+                }
+            };
+            matched.push((profile.display_name, decision));
+        }
+    }
 
     Ok(choose_compatibility_target(matched))
 }
@@ -143,6 +169,7 @@ fn choose_compatibility_target(
 #[cfg(not(target_os = "windows"))]
 pub fn detect_running_compatibility_target(
     _backend_available: bool,
+    _profiles: &[GameProfile],
 ) -> Result<Option<super::compatibility::RunningCompatibilityTarget>, String> {
     Ok(None)
 }
