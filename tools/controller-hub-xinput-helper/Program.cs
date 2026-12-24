@@ -368,7 +368,7 @@ internal static class Program
         if ((special & 0x01) != 0) buttons |= HMButton.Guide; // PS
         
 
-        var hat = (report[8] & 0x0f) switch
+        var hat = (report[7] & 0x0f) switch
         {
             0 => HMHat.North, 1 => HMHat.NorthEast, 2 => HMHat.East,
             3 => HMHat.SouthEast, 4 => HMHat.South, 5 => HMHat.SouthWest,
@@ -441,7 +441,7 @@ internal static class Program
         {
             Array.Clear(report);
             report[0] = 0x01;
-            report[8] = 0x08;
+            report[7] = 0x08;
             report[test.Index] |= test.Mask;
             var mappedButton = MapDualSenseReport(report, profile);
             if (!mappedButton.HasValue || mappedButton.Value.Buttons != test.Expected)
@@ -452,7 +452,7 @@ internal static class Program
         // than one button overwriting another.
         Array.Clear(report);
         report[0] = 0x01;
-        report[8] = (byte)(0x08 | 0x20 | 0x40);
+        report[7] = (byte)(0x08 | 0x20 | 0x40);
         report[8] = (byte)(0x01 | 0x10 | 0x20 | 0x40);
         report[9] = 0x03;
         var combined = MapDualSenseReport(report, profile);
@@ -465,7 +465,7 @@ internal static class Program
         // emit a second View/Back press.
         Array.Clear(report);
         report[0] = 0x01;
-        report[8] = 0x08;
+        report[7] = 0x08;
         report[9] = 0x02;
         var touchpadOnly = MapDualSenseReport(report, profile);
         if (!touchpadOnly.HasValue || touchpadOnly.Value.Buttons != HMButton.None)
@@ -505,7 +505,7 @@ internal static class Program
         report[4] = 128;
         report[5] = 255;
         report[6] = 0;
-        report[8] = 0x08;
+        report[7] = 0x08;
         var mapped = MapDualSenseReport(report, profile);
         if (!mapped.HasValue) return Fail("Gültiger USB-Report wurde verworfen.");
         if (mapped.Value.Axes is null || mapped.Value.Axes.Count < 4)
