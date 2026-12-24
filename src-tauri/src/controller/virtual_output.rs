@@ -60,6 +60,99 @@ fn windows_program_data_dir() -> Result<std::path::PathBuf, String> {
 }
 
 #[cfg(target_os = "windows")]
+fn windows_program_files_dirs() -> Result<Vec<std::path::PathBuf>, String> {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStringExt;
+
+    #[repr(C)]
+    struct Guid {
+        data1: u32,
+        data2: u16,
+        data3: u16,
+        data4: [u8; 8],
+    }
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn SHGetKnownFolderPath(
+            folder_id: *const Guid,
+            flags: u32,
+            token: isize,
+            path: *mut *mut u16,
+        ) -> i32;
+    }
+    #[link(name = "ole32")]
+    extern "system" {
+        fn CoTaskMemFree(memory: *mut c_void);
+    }
+
+    const FOLDER_IDS: [Guid; 2] = [
+        Guid {
+            data1: 0xA77F5D77,
+            data2: 0x2E2B,
+            data3: 0x44C3,
+            data4: [0xA6, 0xA2, 0xAB, 0xA6, 0x01, 0x05, 0x4A, 0x51],
+        },
+        Guid {
+            data1: 0x7C5A40EF,
+            data2: 0xA0FB,
+            data3: 0x4BFC,
+            data4: [0x87, 0x4A, 0xC0, 0xF2, 0xE0, 0xB9, 0xFA, 0x8E],
+        },
+    ];
+
+    let mut directories = Vec::new();
+    for folder_id in &FOLDER_IDS {
+        let mut raw_path: *mut u16 = std::ptr::null_mut();
+        let result = unsafe { SHGetKnownFolderPath(folder_id, 0, 0, &mut raw_path) };
+        if result < 0 || raw_path.is_null() {
+            continue;
+        }
+        let mut length = 0usize;
+        unsafe {
+            while *raw_path.add(length) != 0 {
+                length += 1;
+            }
+        }
+        let path = unsafe {
+            std::ffi::OsString::from_wide(std::slice::from_raw_parts(raw_path, length))
+        };
+        unsafe { CoTaskMemFree(raw_path.cast()) };
+        let path = std::path::PathBuf::from(path);
+        if path.is_dir() {
+            directories.push(path);
+        }
+    }
+
+    if directories.is_empty() {
+        return Err("Windows-ProgramFiles-Verzeichnisse konnten nicht ermittelt werden.".into());
+    }
+    Ok(directories)
+}
+
+#[cfg(target_os = "windows")]
+fn ensure_per_machine_install(app_executable: &std::path::Path) -> Result<(), String> {
+    let executable = app_executable.canonicalize()
+        .map_err(|error| format!("Controller-Hub-Programmdatei konnte nicht aufgelöst werden: {error}"))?;
+    if !executable.is_file() {
+        return Err("Controller-Hub-Programmdatei ist keine reguläre Datei.".into());
+    }
+    let executable = executable.to_string_lossy().to_ascii_lowercase();
+    for directory in windows_program_files_dirs()? {
+        let directory = directory.canonicalize()
+            .map_err(|error| format!("ProgramFiles-Pfad konnte nicht aufgelöst werden: {error}"))?;
+        let mut prefix = directory.to_string_lossy().trim_end_matches(['\\', '/']).to_ascii_lowercase();
+        prefix.push('\\');
+        if executable.starts_with(&prefix) {
+            return Ok(());
+        }
+    }
+    Err(
+        "Der erhöhte Controller-Hub-Helper ist nur aus einer geschützten Per-Machine-Installation unter Program Files zulässig. Bitte die aktuelle Benutzerinstallation deinstallieren und den Per-Machine-Installer verwenden.".into()
+    )
+}
+
+#[cfg(target_os = "windows")]
 pub fn hidhide_state_path() -> Result<std::path::PathBuf, String> {
     Ok(windows_program_data_dir()?
         .join("ControllerHub")
