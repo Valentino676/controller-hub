@@ -653,9 +653,15 @@ async fn is_fivem_running() -> Result<bool, String> {
 }
 
 #[tauri::command]
-async fn get_running_compatibility_target() -> Result<Option<games::compatibility::RunningCompatibilityTarget>, String> {
-    tauri::async_runtime::spawn_blocking(|| {
-        games::detection::detect_running_compatibility_target(cfg!(feature = "xinput-compatibility"))
+async fn get_running_compatibility_target(
+    app: tauri::AppHandle,
+) -> Result<Option<games::compatibility::RunningCompatibilityTarget>, String> {
+    let profiles = get_game_profiles(app).await?;
+    tauri::async_runtime::spawn_blocking(move || {
+        games::detection::detect_running_compatibility_target(
+            cfg!(feature = "xinput-compatibility"),
+            &profiles,
+        )
     })
     .await
     .map_err(|error| format!("Automatische Controller-Kompatibilität konnte nicht geprüft werden: {error}"))?
