@@ -582,17 +582,17 @@ async fn save_game_profile(
     .await
     .map_err(|error| format!("Spielprofil konnte nicht gespeichert werden: {error}"))??;
 
-    // Keep both the session coordinator and process discovery aligned with the
-    // profile file. Otherwise edited executable names would remain stale until
-    // the next application restart.
+    // Apply the new profile policy before changing process discovery filters.
+    // The coordinator acknowledgement closes the window in which a newly
+    // discovered process could otherwise be evaluated against stale consent.
+    if let Some(coordinator) = app.try_state::<games::session_coordinator::GameSessionCoordinator>() {
+        coordinator.update_profiles(profiles.clone())?;
+    }
     #[cfg(target_os = "windows")]
     if let Some(monitor) = app.try_state::<games::process_lifecycle_adapter::ProcessLifecycleMonitor>() {
         monitor.update_executable_names(
             profiles.iter().flat_map(|profile| profile.executable_names.iter().cloned()),
         );
-    }
-    if let Some(coordinator) = app.try_state::<games::session_coordinator::GameSessionCoordinator>() {
-        coordinator.update_profiles(profiles)?;
     }
 
     Ok(())
