@@ -1273,47 +1273,44 @@ pub fn uninstall(
     app: tauri::AppHandle,
     state: &VirtualOutputState,
 ) -> Result<(), String> {
-    use std::process::Command;
     use tauri::Manager;
 
     state.stop()?;
-
     let resource_dir = app.path().resource_dir().map_err(|error| error.to_string())?;
-    let uninstaller_candidates = [
+    let candidates = [
         resource_dir.join("HIDMaestroUninstall.exe"),
         resource_dir.join("resources").join("HIDMaestroUninstall.exe"),
     ];
-    let uninstaller = uninstaller_candidates
-        .iter()
-        .find(|candidate| candidate.is_file())
+    let uninstaller = candidates.iter().find(|candidate| candidate.is_file())
         .cloned()
-        .ok_or_else(|| {
-            format!(
-                "Der HIDMaestro-Uninstaller wurde an keinem erwarteten Speicherort gefunden. Geprüft: {}",
-                uninstaller_candidates
-                    .iter()
-                    .map(|path| path.display().to_string())
-                    .collect::<Vec<_>>()
-                    .join("; ")
-            )
-        })?;
+        .ok_or_else(|| format!(
+            "Der HIDMaestro-Uninstaller wurde an keinem erwarteten Speicherort gefunden. Geprüft: {}",
+            candidates.iter().map(|path| path.display().to_string()).collect::<Vec<_>>().join("; ")
+        ))?;
 
-    let escaped_path = uninstaller.to_string_lossy().replace('\'', "''");
-    let script = format!("Start-Process -FilePath '{escaped_path}' -Verb RunAs");
-    let powershell = powershell_executable()?;
-    let launch = Command::new(&powershell)
-        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-        .output()
-        .map_err(|error| format!("Uninstaller konnte nicht gestartet werden: {error}"))?;
-    if !launch.status.success() {
-        let detail = String::from_utf8_lossy(&launch.stderr).trim().to_string();
-        return Err(if detail.is_empty() {
-            "Die Administratorfreigabe wurde abgebrochen oder der Uninstaller konnte nicht gestartet werden.".into()
+    let result = run_elevated_helper_command(
+        &app,
+        &[
+            "--uninstall-driver".into(),
+            uninstaller.to_string_lossy().into_owned(),
+            std::env::current_exe()
+                .map_err(|error| error.to_string())?
+                .to_string_lossy()
+                .into_owned(),
+        ],
+    )?;
+    if result.exit_code != 0 {
+        let detail = if result.stderr.trim().is_empty() {
+            result.stdout.trim().to_string()
         } else {
-            format!("Uninstaller konnte nicht gestartet werden: {detail}")
+            result.stderr.trim().to_string()
+        };
+        return Err(if detail.is_empty() {
+            format!("HIDMaestro-Deinstallation fehlgeschlagen (Exitcode {}).", result.exit_code)
+        } else {
+            format!("HIDMaestro-Deinstallation fehlgeschlagen: {detail}")
         });
     }
-
     Ok(())
 }
 
