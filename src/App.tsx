@@ -173,6 +173,11 @@ export default function App() {
   const [runtimeError, setRuntimeError] = useState("");
   const [hardwareMessage, setHardwareMessage] = useState("");
   const [fivemRunning, setFivemRunning] = useState(false);
+  const [compatibilityRunning, setCompatibilityRunning] = useState(false);
+  const [compatibilityGame, setCompatibilityGame] = useState<string | null>(null);
+  const [compatibilityMessage, setCompatibilityMessage] = useState("");
+  const compatibilityRunningRef = useRef(compatibilityRunning);
+  compatibilityRunningRef.current = compatibilityRunning;
   const autoStartBusyRef = useRef(false);
   const autoStartedSessionRef = useRef(false);
   const autoManagedSessionRef = useRef(false);
