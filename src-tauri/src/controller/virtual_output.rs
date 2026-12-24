@@ -99,15 +99,9 @@ pub fn recover_hidhide_on_startup(app: &tauri::AppHandle) -> Result<Option<Strin
     }
 
     // The previous helper may still be running briefly after its client
-    // disappears. Never launch a second elevated recovery helper against a
-    // live session; wait for the process to release its pipe first.
-    for _ in 0..40 {
-        if !helper_process_exists()? { break; }
-        std::thread::sleep(std::time::Duration::from_millis(250));
-    }
-    if helper_process_exists()? {
-        return Err("Der vorherige XInput-Helper läuft noch. Die HidHide-Wiederherstellung wurde aus Sicherheitsgründen nicht parallel gestartet.".into());
-    }
+    // disappears. Wait once for all matching processes rather than spawning
+    // repeated PowerShell queries in a polling loop.
+    wait_for_helper_processes_exit(12)?;
 
     let helper = app.path()
         .resolve("resources/controller-hub-xinput-helper.exe", tauri::path::BaseDirectory::Resource)
@@ -505,6 +499,24 @@ fn helper_process_exists() -> Result<bool, String> {
         "$p = @(Get-Process -Name controller-hub-xinput-helper -ErrorAction SilentlyContinue); if ($p.Count -gt 0) { exit 0 } else { exit 1 }",
         "XInput-Helfer",
     )
+}
+
+#[cfg(target_os = "windows")]
+fn wait_for_helper_processes_exit(timeout_seconds: u32) -> Result<(), String> {
+    use std::process::Command;
+    let script = format!(
+        "$p = @(Get-Process -Name controller-hub-xinput-helper -ErrorAction SilentlyContinue); if ($p.Count -gt 0) {{ $ids = @($p | ForEach-Object {{ $_.Id }}); Wait-Process -Id $ids -Timeout {timeout_seconds} -ErrorAction SilentlyContinue }}; if (@(Get-Process -Name controller-hub-xinput-helper -ErrorAction SilentlyContinue).Count -gt 0) {{ exit 1 }} else {{ exit 0 }}"
+    );
+    let powershell = powershell_executable()?;
+    let output = Command::new(&powershell)
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .output()
+        .map_err(|error| format!("Helper-Prozessstatus konnte nicht abgewartet werden: {error}"))?;
+    match output.status.code() {
+        Some(0) => Ok(()),
+        Some(1) => Err("Der vorherige XInput-Helper läuft noch. Die HidHide-Wiederherstellung wurde aus Sicherheitsgründen nicht parallel gestartet.".into()),
+        _ => Err("Der Prozessstatus des vorherigen XInput-Helpers ist unbekannt; die Wiederherstellung wurde blockiert.".into()),
+    }
 }
 
 #[cfg(target_os = "windows")]
