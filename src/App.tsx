@@ -12,6 +12,7 @@ import {
 type Device = {
   name: string;
   model: string;
+  connection: "usb" | "bluetooth" | "unknown";
   transport: string;
   vendorId: number;
   productId: number;
@@ -583,7 +584,7 @@ export default function App() {
         const universalMode = universalXInputEnabledRef.current;
         const usbDualSenseConnected = controllerState.devices.some((device) =>
           device.vendorId === 0x054c && (device.productId === 0x0ce6 || device.productId === 0x0df2)
-          && device.transport.toLowerCase().includes("usb")
+          && device.connection === "usb"
         );
         if (universalMode && usbDualSenseConnected) {
           if (!autoStartedSessionRef.current && !autoStartBusyRef.current) {
@@ -1251,6 +1252,7 @@ export default function App() {
               </div>
               {compatibilityGame && compatibilityRunning && <p className="output-feedback">Ausgabe: {compatibilityGame}</p>}
               {compatibilityMessage && <p className="output-feedback">{compatibilityMessage}</p>}
+              <p className="tester-footnote">Haptic Intelligence bleibt in beiden Modi aktiv und gibt eigene Effekte über den separaten HID-Ausgabepfad aus. Die konfliktfreie Mischung mit gleichzeitig gesendeten nativen Spiel-Haptikreports wird noch separat validiert.</p>
             </section>
             {FIVEM_ENABLED && <section className="tester-card tester-output-card profile-fivem-card">
               <div className="tester-card-heading">
