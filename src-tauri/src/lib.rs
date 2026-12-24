@@ -1220,7 +1220,7 @@ pub fn run() {
 
 #[cfg(all(test, target_os = "windows", feature = "fivem-telemetry"))]
 mod vehicle_reference_transaction_tests {
-    use super::{read_bounded_bytes, replace_file_and_publish_transactionally};
+    use super::replace_file_and_publish_transactionally;
     use crate::games::vehicle_reference::MAX_REFERENCE_DATABASE_BYTES;
     use std::path::PathBuf;
 
