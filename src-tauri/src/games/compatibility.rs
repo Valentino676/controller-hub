@@ -81,10 +81,16 @@ pub fn decision_for_executable(
 /// API; unknown executables remain unknown rather than being guessed.
 pub fn native_support_for_executable(executable: &str) -> NativeSupport {
     let executable = executable.rsplit(['/', char::from(92)]).next().unwrap_or(executable);
+    // Rockstar explicitly documents DualSense support with adaptive triggers
+    // for the Enhanced PC edition. Keep it native so the virtual XInput device
+    // is suppressed; the Legacy executable remains on the generic XInput route.
+    if executable.eq_ignore_ascii_case("GTA5_Enhanced.exe") {
+        return NativeSupport::VerifiedDualSense;
+    }
+
     if executable.eq_ignore_ascii_case("GTAIV.exe")
         || executable.eq_ignore_ascii_case("GTAIV_EFLC.exe")
         || executable.eq_ignore_ascii_case("GTA5.exe")
-        || executable.eq_ignore_ascii_case("GTA5_Enhanced.exe")
         || (executable.to_ascii_lowercase().starts_with("fivem_b")
             && executable.to_ascii_lowercase().ends_with("_gtaprocess.exe"))
     {
@@ -128,7 +134,7 @@ mod tests {
         assert_eq!(native_support_for_executable("GTAIV.exe"), NativeSupport::VerifiedGenericOnly);
         assert_eq!(native_support_for_executable("FiveM_b3095_GTAProcess.exe"), NativeSupport::VerifiedGenericOnly);
         assert_eq!(native_support_for_executable("GTA5.exe"), NativeSupport::VerifiedGenericOnly);
-        assert_eq!(native_support_for_executable("GTA5_Enhanced.exe"), NativeSupport::VerifiedGenericOnly);
+        assert_eq!(native_support_for_executable("GTA5_Enhanced.exe"), NativeSupport::VerifiedDualSense);
         assert_eq!(native_support_for_executable("FiveM.exe"), NativeSupport::Unknown);
     }
 
@@ -136,6 +142,13 @@ mod tests {
     fn executable_decision_keeps_unsupported_games_inactive() {
         let decision = super::decision_for_executable("unlisted-game.exe", true);
         assert_eq!(decision.strategy, InputStrategy::Unsupported);
+    }
+
+    #[test]
+    fn enhanced_gta_uses_native_dualsense_and_suppresses_virtual_xinput() {
+        let decision = super::decision_for_executable("GTA5_Enhanced.exe", true);
+        assert_eq!(decision.strategy, InputStrategy::NativeDualSense);
+        assert!(decision.may_show_playstation_glyphs);
     }
 
     #[test]
