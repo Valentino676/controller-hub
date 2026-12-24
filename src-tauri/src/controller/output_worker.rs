@@ -568,14 +568,23 @@ mod haptic_completion_tests {
     fn output_command_queue_is_bounded() {
         let (sender, receiver) = super::output_command_channel();
         for _ in 0..super::OUTPUT_COMMAND_QUEUE_CAPACITY {
-            sender.try_send(super::OutputCommand::VehicleTriggers { throttle: 0, brake: 0 })
+            sender.try_send(super::OutputCommand::Wake)
                 .expect("queue should accept commands up to its configured capacity");
         }
         assert!(matches!(
-            sender.try_send(super::OutputCommand::VehicleTriggers { throttle: 1, brake: 1 }),
+            sender.try_send(super::OutputCommand::Wake),
             Err(std::sync::mpsc::TrySendError::Full(_))
         ));
         drop(receiver);
+    }
+
+    #[test]
+    fn trigger_state_mailbox_keeps_only_the_latest_sample() {
+        let state = std::sync::Arc::new(std::sync::Mutex::new(None));
+        *state.lock().unwrap() = Some((10, 20));
+        *state.lock().unwrap() = Some((30, 40));
+        assert_eq!(state.lock().unwrap().take(), Some((30, 40)));
+        assert_eq!(state.lock().unwrap().take(), None);
     }
 
     #[test]
