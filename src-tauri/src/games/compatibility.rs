@@ -65,7 +65,7 @@ pub fn native_dualsense_supported(executable: &str) -> bool {
     const VERIFIED_NATIVE_EXECUTABLES: &[&str] = &[
         // Add an executable only after native DualSense support is verified.
     ];
-    let executable = executable.rsplit(['\\\\', '/']).next().unwrap_or(executable);
+    let executable = executable.rsplit(['/', char::from(92)]).next().unwrap_or(executable);
     VERIFIED_NATIVE_EXECUTABLES
         .iter()
         .any(|known| executable.eq_ignore_ascii_case(known))
