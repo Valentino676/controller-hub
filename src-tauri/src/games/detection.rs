@@ -24,31 +24,58 @@ pub fn detect_running_compatibility_target(
         else if name.eq_ignore_ascii_case("gtaiv.exe") || name.eq_ignore_ascii_case("gtaiv_eflc.exe") { 1 }
         else { 2 }
     });
-    let mut matched = executables.iter().cloned().filter_map(|executable| {
-        let support = super::compatibility::native_support_for_executable(&executable);
-        (support != super::compatibility::NativeSupport::Unknown).then(|| {
-            let decision = super::compatibility::decide(support, backend_available);
-            (executable, decision)
-        })
-    }).collect::<Vec<_>>();
-
-    // A user-created game profile is an explicit per-game routing preference.
-    // For an executable not present in the verified catalogue, "compatibility"
-    // opts into XInput; "native_first" fails closed rather than assuming that
-    // the game supports DualSense or exposing a second controller blindly.
-    if let Some(profile) = find_profile_for_processes(profiles, &executables) {
-        let profile_is_catalogued = profile.executable_names.iter().any(|pattern| {
-            matched.iter().any(|(executable, _)| executable_matches(pattern, executable))
-        });
-        if !profile_is_catalogued {
-            let decision = profile_fallback_decision(&profile, backend_available);
-            matched.push((profile.display_name, decision));
-        }
-    }
-
-    Ok(choose_compatibility_target(matched))
+    Ok(resolve_compatibility_target_for_processes(
+        profiles,
+        &executables,
+        backend_available,
+    ))
 }
 
+
+fn resolve_compatibility_target_for_processes(
+    profiles: &[GameProfile],
+    executables: &[String],
+    backend_available: bool,
+) -> Option<super::compatibility::RunningCompatibilityTarget> {
+    let mut matched = Vec::new();
+    for executable in executables {
+        let support = super::compatibility::native_support_for_executable(executable);
+        if support != super::compatibility::NativeSupport::Unknown {
+            matched.push((
+                executable.clone(),
+                super::compatibility::decide(support, backend_available),
+            ));
+            continue;
+        }
+
+        // Resolve every unknown running executable independently. Looking up
+        // just the first matching profile can miss conflicting routes when
+        // several games are open at once.
+        let matching_profiles = profiles.iter().filter(|profile| {
+            profile.executable_names.iter().any(|pattern| {
+                !pattern.eq_ignore_ascii_case("steam.exe") &&
+                    executable_matches(pattern, executable)
+            })
+        }).collect::<Vec<_>>();
+
+        match matching_profiles.as_slice() {
+            [] => {}
+            [profile] => matched.push((
+                format!("{} ({})", profile.display_name, executable),
+                profile_fallback_decision(profile, backend_available),
+            )),
+            _ => matched.push((
+                executable.clone(),
+                super::compatibility::CompatibilityDecision {
+                    strategy: super::compatibility::InputStrategy::Unsupported,
+                    reason: "Mehrere Spielprofile passen auf denselben Prozess. XInput bleibt zur Vermeidung doppelter Eingaben deaktiviert.".into(),
+                    may_show_playstation_glyphs: false,
+                },
+            )),
+        }
+    }
+    choose_compatibility_target(matched)
+}
 
 fn profile_fallback_decision(
     profile: &GameProfile,
@@ -248,7 +275,7 @@ mod compatibility_route_tests {
 
 #[cfg(test)]
 mod profile_route_tests {
-    use super::profile_fallback_decision;
+    use super::{profile_fallback_decision, resolve_compatibility_target_for_processes};
     use crate::games::{compatibility::InputStrategy, profile::GameProfile};
 
     fn profile(preferred_strategy: &str) -> GameProfile {
@@ -263,6 +290,43 @@ mod profile_route_tests {
             invert_y: false,
             audio_capture_enabled: false,
         }
+    }
+
+    #[test]
+    fn multiple_unknown_running_games_resolve_each_profile_before_route_selection() {
+        let profiles = vec![
+            profile("native_first"),
+            GameProfile {
+                id: "other-game".into(),
+                display_name: "Other Game".into(),
+                executable_names: vec!["other-game.exe".into()],
+                preferred_strategy: "compatibility".into(),
+                deadzone_left: 0.08,
+                deadzone_right: 0.08,
+                invert_x: false,
+                invert_y: false,
+                audio_capture_enabled: false,
+            },
+        ];
+        let target = resolve_compatibility_target_for_processes(
+            &profiles,
+            &["custom-game.exe".into(), "other-game.exe".into()],
+            true,
+        ).unwrap();
+        assert_eq!(target.strategy, InputStrategy::Unsupported);
+        assert!(target.reason.contains("unterschiedliche Eingabestrategien"));
+    }
+
+    #[test]
+    fn overlapping_profiles_for_one_process_fail_closed() {
+        let profiles = vec![profile("native_first"), profile("compatibility")];
+        let target = resolve_compatibility_target_for_processes(
+            &profiles,
+            &["custom-game.exe".into()],
+            true,
+        ).unwrap();
+        assert_eq!(target.strategy, InputStrategy::Unsupported);
+        assert!(target.reason.contains("Mehrere Spielprofile"));
     }
 
     #[test]
