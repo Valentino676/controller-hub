@@ -991,7 +991,7 @@ mod powershell_path_tests {
         let normalized = path.to_string_lossy().to_ascii_lowercase();
         assert!(path.is_absolute());
         assert!(path.is_file());
-        assert!(normalized.ends_with(r"\\windowspowershell\\v1.0\\powershell.exe"));
-        assert!(normalized.contains(r"\\system32\\") || normalized.contains(r"\\syswow64\\"));
+        assert!(normalized.ends_with(r"\windowspowershell\v1.0\powershell.exe"));
+        assert!(normalized.contains(r"\system32\") || normalized.contains(r"\syswow64\"));
     }
 }
