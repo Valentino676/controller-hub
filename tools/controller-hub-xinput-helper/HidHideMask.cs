@@ -114,6 +114,9 @@ internal static class HidHideMask
 
         var directory = Path.GetDirectoryName(expected)
             ?? throw new InvalidOperationException("Helper-Laufzeitverzeichnis besitzt keinen Ordner.");
+        var controllerRoot = Path.GetDirectoryName(directory)
+            ?? throw new InvalidOperationException("Controller-Hub-ProgramData-Verzeichnis besitzt keinen Ordner.");
+        EnsureRecoveryDirectoryIsProtected(controllerRoot);
         EnsureRecoveryDirectoryIsProtected(directory);
         EnsureRecoveryFileIsProtected(expected);
     }
