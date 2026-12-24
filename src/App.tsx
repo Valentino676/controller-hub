@@ -648,6 +648,24 @@ export default function App() {
                 setCompatibilityGame(null);
                 setCompatibilityMessage("XInput-Ausgabe konnte nicht gestartet werden: " + String(error));
               }
+              // A helper can fail after HidHide was enabled but before the
+              // session handshake completed. Recover only when a journal proves
+              // that masking is still pending; a plain UAC denial stays silent.
+              void invoke<string>("get_hidhide_recovery_status")
+                .then((recoveryStatus) => {
+                  if (!recoveryStatus.startsWith("HidHide-Wiederherstellung ausstehend")) return null;
+                  return invoke("stop_xinput_compatibility")
+                    .catch(() => { /* stop confirms the helper exit before recovery */ })
+                    .then(() => invoke<string>("recover_hidhide_now"));
+                })
+                .then((recoveryResult) => {
+                  if (mounted && recoveryResult?.startsWith("HIDHIDE_RESTORED_")) {
+                    setCompatibilityMessage(recoveryResult);
+                  }
+                })
+                .catch((recoveryError) => {
+                  if (mounted) setCompatibilityMessage("XInput-Start fehlgeschlagen und HidHide-Wiederherstellung nicht bestätigt: " + String(recoveryError));
+                });
             } finally {
               autoStartBusyRef.current = false;
             }
