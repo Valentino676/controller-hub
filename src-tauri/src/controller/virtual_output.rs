@@ -19,6 +19,7 @@ struct Session {
     stop: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
     helper_pid: u32,
+    mask_state_path: std::path::PathBuf,
 }
 
 impl VirtualOutputState {
@@ -59,13 +60,20 @@ impl VirtualOutputState {
         wait_for_helper_exit(session.helper_pid, 12)
             .map_err(|error| format!("{error} Die Sitzungszuordnung bleibt erhalten; bitte den Helferstatus prüfen und erneut versuchen."))?;
 
-        // Only release ownership after the exact helper PID is confirmed exited.
+        // A missing recovery record is the helper's confirmation that HidHide
+        // entries were restored. If it remains, do not report stop/update safe.
+        if session.mask_state_path.exists() {
+            return Err("Der XInput-Helfer wurde beendet, aber der HidHide-Wiederherstellungsstatus ist noch vorhanden. Die Geräte-Maskierung konnte nicht bestätigt zurückgesetzt werden; Schließen und Update bleiben gesperrt.".into());
+        }
+
+        // Only release ownership after the exact helper PID is confirmed exited
+        // and its HidHide recovery record has been removed.
         *guard = None;
         Ok(())
     }
 }
 
-fn retain_helper_session(state: &VirtualOutputState, helper_pid: u32) {
+fn retain_helper_session(state: &VirtualOutputState, helper_pid: u32, mask_state_path: &std::path::Path) {
     let mut current = state.session.lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     if current.is_none() {
@@ -73,6 +81,7 @@ fn retain_helper_session(state: &VirtualOutputState, helper_pid: u32) {
             stop: Arc::new(AtomicBool::new(true)),
             worker: None,
             helper_pid,
+            mask_state_path: mask_state_path.to_path_buf(),
         });
     }
 }
@@ -268,7 +277,7 @@ pub fn start(
         Some(pipe) => pipe,
         None => {
             if let Err(cleanup_error) = wait_for_helper_exit(launched_pid, 12) {
-                retain_helper_session(state, launched_pid);
+                retain_helper_session(state, launched_pid, &mask_state);
                 return Err(format!("Keine Verbindung zum erhöhten XInput-Helfer. {last_error} Helper-Ende nicht bestätigt: {cleanup_error}"));
             }
             let diagnostic = std::fs::read_to_string(&startup_log)
@@ -322,7 +331,7 @@ pub fn start(
         Err(error) => {
             drop(pipe);
             if let Err(cleanup_error) = wait_for_helper_exit(helper_pid, 12) {
-                retain_helper_session(state, helper_pid);
+                retain_helper_session(state, helper_pid, &mask_state);
                 return Err(format!("Keine Rückmeldung vom XInput-Helfer: {error}. Helper-Ende nicht bestätigt: {cleanup_error}"));
             }
             return Err(format!("Keine Rückmeldung vom XInput-Helfer: {error}"));
@@ -359,7 +368,7 @@ pub fn start(
                 .session
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            *current = Some(Session { stop, worker: Some(worker), helper_pid });
+            *current = Some(Session { stop, worker: Some(worker), helper_pid, mask_state_path: mask_state.clone() });
             Ok(format!("XInput-Bridge gestartet. HIDMaestro-Treiberstatus: {driver_outcome}. Bitte den virtuellen Controller in Windows und anschließend im Spiel prüfen."))
         }
         Ok(Err(error)) => {
