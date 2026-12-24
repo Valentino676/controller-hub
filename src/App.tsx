@@ -554,20 +554,10 @@ export default function App() {
               autoStartBusyRef.current = true;
               try {
                 await invoke("stop_xinput_compatibility");
-                let telemetryStopWarning = "";
-                if (FIVEM_ENABLED) {
-                  try {
-                    await invoke("stop_fivem_telemetry");
-                  } catch (telemetryStopError) {
-                    telemetryStopWarning = String(telemetryStopError);
-                  }
-                }
                 autoManagedSessionRef.current = false;
                 if (mounted) {
                   setFivemRunning(false);
-                  setTelemetry(null);
                   setFivemMessage("Kein unterstütztes Spiel mehr erkannt. XInput wurde gestoppt.");
-                  if (telemetryStopWarning) setTelemetryMessage("Warnung beim Trigger-Reset: " + telemetryStopWarning);
                 }
               } catch (error) {
                 if (mounted) setFivemMessage("Automatisches Stoppen fehlgeschlagen: " + String(error));
