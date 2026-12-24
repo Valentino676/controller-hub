@@ -25,6 +25,8 @@ pub struct ControllerService {
     haptics_enabled: Arc<AtomicBool>,
     haptics_intensity: Arc<AtomicU8>,
     learning_enabled: Arc<AtomicBool>,
+    learning_ingress: Arc<Mutex<Option<LearningIngress>>>,
+    pending_haptic_feedback: Arc<Mutex<Option<PendingHapticFeedback>>>,
     worker: Arc<WorkerHandle>,
     output: Arc<OutputWorkerHandle>,
     latest_report: Arc<(Mutex<Option<([u8; 64], std::time::Instant)>>, Condvar)>,
@@ -495,7 +497,13 @@ impl ControllerService {
             .map_err(|error| format!("HID-Controller-Dienst konnte nicht gestartet werden: {error}"))?;
 
         let learning_enabled = Arc::new(AtomicBool::new(false));
-        let haptics = Arc::new(HapticWorkerHandle::new(output_sender, Arc::clone(&learning_enabled))?);
+        let learning_ingress = Arc::new(Mutex::new(None));
+        let pending_haptic_feedback = Arc::new(Mutex::new(None));
+        let haptics = Arc::new(HapticWorkerHandle::new(
+            output_sender,
+            Arc::clone(&learning_enabled),
+            Arc::clone(&pending_haptic_feedback),
+        )?);
         let haptics_enabled = Arc::new(AtomicBool::new(false));
         let haptics_intensity = Arc::new(AtomicU8::new(70));
 
@@ -507,6 +515,8 @@ impl ControllerService {
             haptics_enabled,
             haptics_intensity,
             learning_enabled,
+            learning_ingress,
+            pending_haptic_feedback,
             worker: Arc::new(WorkerHandle {
                 sender,
                 join: Mutex::new(Some(join)),
