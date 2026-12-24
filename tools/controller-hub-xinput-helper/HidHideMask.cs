@@ -102,6 +102,22 @@ internal static class HidHideMask
         }
     }
 
+    public static void EnsureHelperRuntimeIsProtected()
+    {
+        var expected = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+            "ControllerHub", "HelperRuntime", "controller-hub-xinput-helper.exe");
+        var actual = Process.GetCurrentProcess().MainModule?.FileName
+            ?? throw new InvalidOperationException("Der aktuelle Helper-Programmdateipfad konnte nicht gelesen werden.");
+        if (!string.Equals(Path.GetFullPath(actual), Path.GetFullPath(expected), StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Der erhöhte Helper wird nicht aus dem geschützten ProgramData-Laufzeitverzeichnis ausgeführt.");
+
+        var directory = Path.GetDirectoryName(expected)
+            ?? throw new InvalidOperationException("Helper-Laufzeitverzeichnis besitzt keinen Ordner.");
+        EnsureRecoveryDirectoryIsProtected(directory);
+        EnsureRecoveryFileIsProtected(expected);
+    }
+
     private static void EnsureRecoveryFileIsProtected(string path)
     {
         if (!File.Exists(path)) return;
