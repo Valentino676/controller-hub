@@ -822,7 +822,7 @@ fn worker_loop(
     }
 }
 
-const HID_NO_DEVICE_IDLE_WAIT: Duration = Duration::from_millis(10);
+const HID_NO_DEVICE_IDLE_WAIT: Duration = Duration::from_millis(50);
 // DualSense USB reports arrive at up to 250 Hz. A 4 ms blocking HID read
 // preserves that cadence while preventing a 1 ms timeout/retry wake-up loop.
 const HID_INPUT_READ_TIMEOUT_MS: i32 = 4;
@@ -1443,7 +1443,7 @@ mod tests {
     #[test]
     fn hid_worker_uses_report_cadence_timeout_and_parks_without_a_device() {
         assert_eq!(HID_INPUT_READ_TIMEOUT_MS, 4);
-        assert_eq!(worker_idle_wait(false), Some(Duration::from_millis(10)));
+        assert_eq!(worker_idle_wait(false), Some(Duration::from_millis(50)));
         assert_eq!(worker_idle_wait(true), None);
     }
 
