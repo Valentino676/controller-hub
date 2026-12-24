@@ -726,6 +726,17 @@ export default function App() {
     // Start system-wide XInput shortly after app startup when the saved mode and USB controller allow it.
     const gameDetectionStartup = window.setTimeout(() => { void refreshActiveGame(); }, 3000);
     const gameDetectionTimer = window.setInterval(() => { void refreshActiveGame(); }, 5000);
+    // Keep the visible helper state fresh without rerunning process/game detection.
+    const compatibilityStatusTimer = window.setInterval(() => {
+      void invoke<boolean>("get_xinput_compatibility_status")
+        .then((helperAlive) => {
+          if (mounted) {
+            setCompatibilityRunning(helperAlive);
+            if (!helperAlive) setCompatibilityGame(null);
+          }
+        })
+        .catch(() => { /* Preserve the last confirmed state when IPC is unavailable. */ });
+    }, 1000);
 
 
     return () => {
@@ -737,6 +748,7 @@ export default function App() {
       window.clearInterval(timer);
       window.clearTimeout(gameDetectionStartup);
       window.clearInterval(gameDetectionTimer);
+      window.clearInterval(compatibilityStatusTimer);
     };
   }, []);
 
