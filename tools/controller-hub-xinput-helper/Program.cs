@@ -347,11 +347,13 @@ internal static class Program
     internal static HMGamepadState? MapDualSenseReport(byte[] report, HMProfile profile)
     {
         if (report.Length != ReportLength || report[0] != 0x01) return null;
-        // DualSense USB input report: byte 7 = D-pad/face buttons,
-        // byte 8 = shoulders/system controls, byte 9 = PS/touchpad/mute.
-        var face = report[7];
-        var shoulder = report[8];
-        var special = report[9];
+        // USB report byte 0 is the report ID. Button payload starts at
+        // wire byte 8 (payload byte 7), matching the Rust USB parser.
+        // wire byte 8 = D-pad/face buttons, byte 9 = shoulders/system,
+        // byte 10 = PS/touchpad/mute.
+        var face = report[8];
+        var shoulder = report[9];
+        var special = report[10];
         var buttons = HMButton.None;
         if ((face & 0x20) != 0) buttons |= HMButton.A;
         if ((face & 0x40) != 0) buttons |= HMButton.B;
@@ -368,7 +370,7 @@ internal static class Program
         if ((special & 0x01) != 0) buttons |= HMButton.Guide; // PS
         
 
-        var hat = (report[7] & 0x0f) switch
+        var hat = (report[8] & 0x0f) switch
         {
             0 => HMHat.North, 1 => HMHat.NorthEast, 2 => HMHat.East,
             3 => HMHat.SouthEast, 4 => HMHat.South, 5 => HMHat.SouthWest,
@@ -426,22 +428,22 @@ internal static class Program
         report[4] = 128;
         report[5] = 255;
         report[6] = 0;
-        report[7] = 0x08;
+        report[8] = 0x08;
 
         var buttonCases = new (int Index, byte Mask, HMButton Expected)[]
         {
-            (7, 0x20, HMButton.A), (7, 0x40, HMButton.B),
-            (7, 0x10, HMButton.X), (7, 0x80, HMButton.Y),
-            (8, 0x01, HMButton.LeftBumper), (8, 0x02, HMButton.RightBumper),
-            (8, 0x10, HMButton.Back), (8, 0x20, HMButton.Start),
-            (8, 0x40, HMButton.LeftStick), (8, 0x80, HMButton.RightStick),
-            (9, 0x01, HMButton.Guide)
+            (8, 0x20, HMButton.A), (8, 0x40, HMButton.B),
+            (8, 0x10, HMButton.X), (8, 0x80, HMButton.Y),
+            (9, 0x01, HMButton.LeftBumper), (9, 0x02, HMButton.RightBumper),
+            (9, 0x10, HMButton.Back), (9, 0x20, HMButton.Start),
+            (9, 0x40, HMButton.LeftStick), (9, 0x80, HMButton.RightStick),
+            (10, 0x01, HMButton.Guide)
         };
         foreach (var test in buttonCases)
         {
             Array.Clear(report);
             report[0] = 0x01;
-            report[7] = 0x08;
+            report[8] = 0x08;
             report[test.Index] |= test.Mask;
             var mappedButton = MapDualSenseReport(report, profile);
             if (!mappedButton.HasValue || mappedButton.Value.Buttons != test.Expected)
@@ -452,9 +454,9 @@ internal static class Program
         // than one button overwriting another.
         Array.Clear(report);
         report[0] = 0x01;
-        report[7] = (byte)(0x08 | 0x20 | 0x40);
-        report[8] = (byte)(0x01 | 0x10 | 0x20 | 0x40);
-        report[9] = 0x03;
+        report[8] = (byte)(0x08 | 0x20 | 0x40);
+        report[9] = (byte)(0x01 | 0x10 | 0x20 | 0x40);
+        report[10] = 0x03;
         var combined = MapDualSenseReport(report, profile);
         var expectedCombined = HMButton.A | HMButton.B | HMButton.LeftBumper |
             HMButton.Start | HMButton.LeftStick | HMButton.Guide | HMButton.Back;
@@ -465,8 +467,8 @@ internal static class Program
         // emit a second View/Back press.
         Array.Clear(report);
         report[0] = 0x01;
-        report[7] = 0x08;
-        report[9] = 0x02;
+        report[8] = 0x08;
+        report[10] = 0x02;
         var touchpadOnly = MapDualSenseReport(report, profile);
         if (!touchpadOnly.HasValue || touchpadOnly.Value.Buttons != HMButton.None)
             return Fail("Touchpad-Klick darf nicht zusätzlich Create/View auslösen.");
@@ -481,7 +483,7 @@ internal static class Program
         {
             Array.Clear(report);
             report[0] = 0x01;
-            report[7] = direction;
+            report[8] = direction;
             var mappedDpad = MapDualSenseReport(report, profile);
             if (!mappedDpad.HasValue || mappedDpad.Value.Hat != dpadCases[direction])
                 return Fail($"D-Pad-Mapping für Richtung {direction} ist falsch.");
@@ -491,7 +493,7 @@ internal static class Program
         {
             Array.Clear(report);
             report[0] = 0x01;
-            report[7] = invalidDirection;
+            report[8] = invalidDirection;
             var mappedDpad = MapDualSenseReport(report, profile);
             if (!mappedDpad.HasValue || mappedDpad.Value.Hat != HMHat.None)
                 return Fail($"Ungültiger D-Pad-Wert {invalidDirection} muss neutral bleiben.");
@@ -505,7 +507,7 @@ internal static class Program
         report[4] = 128;
         report[5] = 255;
         report[6] = 0;
-        report[7] = 0x08;
+        report[8] = 0x08;
         var mapped = MapDualSenseReport(report, profile);
         if (!mapped.HasValue) return Fail("Gültiger USB-Report wurde verworfen.");
         if (mapped.Value.Axes is null || mapped.Value.Axes.Count < 4)
