@@ -164,6 +164,13 @@ test('FiveM telemetry is excluded from stable XInput builds', () => {
   assert.doesNotMatch(releaseWorkflow, /--features fivem-xinput/);
 });
 
+test('Windows validation runs tests for universal XInput and FiveM feature sets', () => {
+  const workflow = readFileSync(resolve('.github/workflows/build-windows.yml'), 'utf8');
+  assert.match(workflow, /cargo test --locked --manifest-path src-tauri\/Cargo\.toml --no-default-features/);
+  assert.match(workflow, /cargo test --locked --manifest-path src-tauri\/Cargo\.toml --features xinput-compatibility/);
+  assert.match(workflow, /cargo test --locked --manifest-path src-tauri\/Cargo\.toml --features fivem-xinput/);
+});
+
 test('development updates require an explicit publish marker or manual dispatch', () => {
   const workflow = readFileSync(resolve('.github/workflows/dev-update.yml'), 'utf8');
   assert.match(
