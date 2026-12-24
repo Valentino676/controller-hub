@@ -527,6 +527,7 @@ impl FiveMTelemetryRuntime {
     }
 
     pub fn set_learning_store(&self, store: VehicleLearningStores) -> Result<(), String> {
+        store.validate()?;
         let mut learning = self.learning.lock().map_err(|_| "Lernprofil-Sperre beschädigt.".to_owned())?;
         *learning = store;
         Ok(())
