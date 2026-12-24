@@ -71,7 +71,10 @@ pub fn validate_profiles(profiles: &[GameProfile]) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::GameProfile;
+    use super::{
+        default_profiles, validate_profiles, GameProfile,
+        MAX_GAME_PROFILES, MAX_PROFILE_FIELD_BYTES,
+    };
 
     fn sample() -> GameProfile {
         GameProfile {
