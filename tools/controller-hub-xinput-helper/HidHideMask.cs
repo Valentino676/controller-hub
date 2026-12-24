@@ -23,6 +23,8 @@ internal static class HidHideMask
                (status & DnPresent) != 0;
     }
 
+    private const int MaxRecoveryStateBytes = 64 * 1024;
+    private const int MaxRecoveryDevicePaths = 16;
     private sealed record MaskState(string[] AddedDevicePaths, string AppPath, bool AddedApp, bool EnabledCloak);
 
     private static string ExpectedRecoveryStatePath() =>
@@ -263,14 +265,28 @@ internal static class HidHideMask
 
     private static MaskState ParseRecoveryState(string raw)
     {
+        if (System.Text.Encoding.UTF8.GetByteCount(raw) > MaxRecoveryStateBytes)
+            throw new InvalidOperationException("Die gespeicherte HidHide-Sitzung überschreitet das Größenlimit.");
         var state = JsonSerializer.Deserialize<MaskState>(raw)
             ?? throw new InvalidOperationException("Die gespeicherte HidHide-Sitzung ist leer.");
         if (state.AddedDevicePaths is null ||
-            state.AddedDevicePaths.Any(path => !IsSupportedDualSenseInstancePath(path)) ||
-            string.IsNullOrWhiteSpace(state.AppPath) || !Path.IsPathFullyQualified(state.AppPath))
+            state.AddedDevicePaths.Length > MaxRecoveryDevicePaths ||
+            state.AddedDevicePaths.Any(path =>
+                path.Length > 512 || !IsSupportedDualSenseInstancePath(path)) ||
+            string.IsNullOrWhiteSpace(state.AppPath) ||
+            state.AppPath.Length > 1024 ||
+            !Path.IsPathFullyQualified(state.AppPath))
             throw new InvalidOperationException(
                 "Die gespeicherte HidHide-Sitzung enthält ungültige oder nicht zum DualSense gehörende Wiederherstellungspfade.");
         return state;
+    }
+
+    private static MaskState ReadRecoveryState(string path)
+    {
+        var file = new FileInfo(path);
+        if (file.Length > MaxRecoveryStateBytes)
+            throw new InvalidOperationException("Die gespeicherte HidHide-Sitzung überschreitet das Größenlimit.");
+        return ParseRecoveryState(File.ReadAllText(path));
     }
 
     public static bool SelfTestCorruptRecoveryState()
@@ -301,7 +317,7 @@ internal static class HidHideMask
         MaskState state;
         try
         {
-            state = ParseRecoveryState(File.ReadAllText(statePath));
+            state = ReadRecoveryState(statePath);
         }
         catch (Exception ex) when (ex is JsonException or IOException or InvalidOperationException)
         {
