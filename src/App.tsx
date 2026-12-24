@@ -1176,6 +1176,31 @@ export default function App() {
           <div className="console-page">
             <div className="console-page-heading"><div className="console-eyebrow">CONTROLLER HUB / PROFILE</div><h1>Profile</h1><p>Deine gespeicherten Controller-Konfigurationen.</p></div>
             {profileError && <p className="profile-error">{profileError}</p>}
+            <section className="tester-card tester-output-card">
+              <div className="tester-card-heading">
+                <div><div className="console-eyebrow">UNIVERSAL CONTROLLER COMPATIBILITY</div><h2>Automatische Controller-Kompatibilität</h2></div>
+                <span className={"tester-output-tag " + (compatibilityRunning ? "channel-state" : "")}>{compatibilityRunning ? "AKTIV" : "BEREIT"}</span>
+              </div>
+              <p className="tester-footnote">
+                Controller Hub erkennt verifizierte Spiele automatisch. Wenn ein Spiel einen generischen Gamepad-Eingang erwartet, wird der DualSense als virtueller Xbox-Controller bereitgestellt. Spiele ohne bestätigte Controller-Kompatibilität bleiben vorerst unverändert.
+              </p>
+              {compatibilityGame && <p className="output-feedback">Aktives Spiel: {compatibilityGame}</p>}
+              {compatibilityMessage && <p className="output-feedback">{compatibilityMessage}</p>}
+              {compatibilityRunning && <div className="output-actions">
+                <button className="test-action" onClick={async () => {
+                  try {
+                    await invoke("stop_xinput_compatibility");
+                    autoManagedSessionRef.current = false;
+                    autoStartedSessionRef.current = false;
+                    setCompatibilityRunning(false);
+                    setCompatibilityGame(null);
+                    setCompatibilityMessage("XInput-Kompatibilität manuell gestoppt.");
+                  } catch (error) {
+                    setCompatibilityMessage("Stoppen fehlgeschlagen: " + String(error));
+                  }
+                }}>Kompatibilität stoppen</button>
+              </div>}
+            </section>
             {FIVEM_ENABLED && <section className="tester-card tester-output-card profile-fivem-card">
               <div className="tester-card-heading">
                 <div><div className="console-eyebrow">KOMPATIBILITÄTSPROFIL</div><h2>FiveM · XInput</h2></div>
