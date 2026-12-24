@@ -5,9 +5,12 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+use std::io::Read;
+use std::path::Path;
 use std::sync::{OnceLock, RwLock};
 
 pub const REFERENCE_SCHEMA_VERSION: u32 = 1;
+pub const MAX_REFERENCE_DATABASE_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -67,6 +70,44 @@ pub struct ImportReport {
     pub with_handling: usize,
     pub without_handling: usize,
     pub edition: GameEdition,
+}
+
+pub fn read_reference_database(
+    path: &Path,
+    expected_edition: GameEdition,
+) -> Result<VehicleReferenceDatabase, String> {
+    let file = std::fs::File::open(path)
+        .map_err(|error| format!("Vehicle reference database could not be opened: {error}"))?;
+    let metadata = file.metadata()
+        .map_err(|error| format!("Vehicle reference database metadata could not be read: {error}"))?;
+    if metadata.len() > MAX_REFERENCE_DATABASE_BYTES {
+        return Err(format!(
+            "Vehicle reference database exceeds the {} MiB safety limit.",
+            MAX_REFERENCE_DATABASE_BYTES / (1024 * 1024)
+        ));
+    }
+
+    // Bound the actual read as well as the metadata check to avoid a growth
+    // race replacing a small file with an unbounded one between the two.
+    let mut bytes = Vec::with_capacity(metadata.len().min(MAX_REFERENCE_DATABASE_BYTES) as usize);
+    file.take(MAX_REFERENCE_DATABASE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("Vehicle reference database could not be read: {error}"))?;
+    if bytes.len() as u64 > MAX_REFERENCE_DATABASE_BYTES {
+        return Err(format!(
+            "Vehicle reference database exceeds the {} MiB safety limit.",
+            MAX_REFERENCE_DATABASE_BYTES / (1024 * 1024)
+        ));
+    }
+    let raw = String::from_utf8(bytes)
+        .map_err(|error| format!("Vehicle reference database is not valid UTF-8: {error}"))?;
+    let database: VehicleReferenceDatabase = serde_json::from_str(&raw)
+        .map_err(|error| format!("Vehicle reference database is invalid JSON: {error}"))?;
+    if database.edition != expected_edition {
+        return Err("Stored reference edition mismatch.".into());
+    }
+    database.validate()?;
+    Ok(database)
 }
 
 impl VehicleReferenceDatabase {
@@ -273,6 +314,21 @@ mod tests {
         assert_eq!(report.vehicles, 1);
         assert_eq!(report.with_handling, 1);
         assert_eq!(report.edition, GameEdition::Legacy);
+    }
+
+    #[test]
+    fn rejects_reference_database_over_the_bounded_file_size() {
+        let path = std::env::temp_dir().join(format!(
+            "controller-hub-reference-oversize-{}-{}.json",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(MAX_REFERENCE_DATABASE_BYTES + 1).unwrap();
+        drop(file);
+        let error = read_reference_database(&path, GameEdition::Legacy).unwrap_err();
+        assert!(error.contains("safety limit"));
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]
