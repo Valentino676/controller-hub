@@ -125,6 +125,14 @@ test('development update path filter covers all Tauri, frontend, helper and gene
   }
 });
 
+test('elevated helper never writes startup diagnostics to a user-controlled path', () => {
+  const helper = readFileSync(resolve('tools/controller-hub-xinput-helper/Program.cs'), 'utf8');
+  const virtualOutput = readFileSync(resolve('src-tauri/src/controller/virtual_output.rs'), 'utf8');
+  assert.match(helper, /args\.Length != 6/);
+  assert.doesNotMatch(helper, /--startup-log|File\.AppendAllText/);
+  assert.doesNotMatch(virtualOutput, /startup_log|escaped_startup_log|--startup-log/);
+});
+
 test('FiveM telemetry is excluded from stable XInput builds', () => {
   const cargo = readFileSync(resolve('src-tauri/Cargo.toml'), 'utf8');
   const lib = readFileSync(resolve('src-tauri/src/lib.rs'), 'utf8');
