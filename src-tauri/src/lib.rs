@@ -15,6 +15,50 @@ use tauri::{Manager, State};
 #[cfg(feature = "xinput-compatibility")]
 use tauri::Emitter;
 
+const MAX_PROFILE_STORE_BYTES: u64 = games::profile::MAX_PROFILE_STORE_BYTES;
+
+fn read_bounded_text(path: &std::path::Path, limit: u64) -> Result<String, String> {
+    use std::io::Read;
+    let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
+    let metadata = file.metadata().map_err(|error| error.to_string())?;
+    if metadata.len() > limit {
+        return Err(format!("Datei überschreitet das Größenlimit von {limit} Bytes."));
+    }
+    let mut bytes = Vec::with_capacity(metadata.len().min(limit) as usize);
+    file.take(limit + 1).read_to_end(&mut bytes).map_err(|error| error.to_string())?;
+    if bytes.len() as u64 > limit {
+        return Err(format!("Datei überschreitet das Größenlimit von {limit} Bytes."));
+    }
+    String::from_utf8(bytes).map_err(|error| format!("Datei enthält ungültiges UTF-8: {error}"))
+}
+
+fn write_file_atomically(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    let parent = path.parent().ok_or_else(|| "Zieldatei besitzt keinen übergeordneten Ordner.".to_string())?;
+    std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    let name = path.file_name().and_then(|name| name.to_str())
+        .ok_or_else(|| "Ungültiger Zieldateiname.".to_string())?;
+    let nonce = format!(
+        "{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .map_err(|error| error.to_string())?.as_nanos()
+    );
+    let temp = parent.join(format!("{name}.{nonce}.tmp"));
+    let result = (|| -> Result<(), String> {
+        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&temp)
+            .map_err(|error| error.to_string())?;
+        file.write_all(bytes).map_err(|error| error.to_string())?;
+        file.sync_all().map_err(|error| error.to_string())?;
+        drop(file);
+        replace_file_atomically(&temp, path)
+    })();
+    if result.is_err() && temp.exists() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    result
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct LearningHostStatus {
@@ -605,7 +649,12 @@ where
     Ok(())
 }
 
-#[cfg(all(target_os = "windows", feature = "xinput-compatibility"))]
+#[cfg(not(target_os = "windows"))]
+fn replace_file_atomically(source: &std::path::Path, destination: &std::path::Path) -> Result<(), String> {
+    std::fs::rename(source, destination).map_err(|error| format!("Datei konnte nicht atomar ersetzt werden: {error}"))
+}
+
+#[cfg(target_os = "windows")]
 fn replace_file_atomically(source: &std::path::Path, destination: &std::path::Path) -> Result<(), String> {
     use std::os::windows::ffi::OsStrExt;
     const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
@@ -644,10 +693,8 @@ async fn label_fivem_vehicle(
     tauri::async_runtime::spawn_blocking(move || -> Result<usize, String> {
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let target = dir.join("fivem_vehicle_profiles.json");
-        let temp = dir.join("fivem_vehicle_profiles.json.tmp");
         let raw = serde_json::to_vec_pretty(&store).map_err(|e| e.to_string())?;
-        std::fs::write(&temp, raw).map_err(|e| e.to_string())?;
-        replace_file_atomically(&temp, &target)?;
+        write_file_atomically(&target, &raw)?;
         Ok(store.self_store.profiles.len() + store.ambient_store.profiles.len())
     }).await.map_err(|e| e.to_string())?
 }
@@ -663,8 +710,11 @@ async fn get_game_profiles(
             if !file.exists() {
                 return Ok(games::profile::default_profiles());
             }
-            let raw = std::fs::read_to_string(file).map_err(|e| e.to_string())?;
-            serde_json::from_str(&raw).map_err(|e| e.to_string())
+            let raw = read_bounded_text(&file, MAX_PROFILE_STORE_BYTES)?;
+            let profiles: Vec<games::profile::GameProfile> =
+                serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+            games::profile::validate_profiles(&profiles)?;
+            Ok(profiles)
         },
     )
     .await
@@ -690,17 +740,20 @@ async fn set_game_audio_capture_consent(
         std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
         let file = dir.join("profiles.json");
         let mut profiles = if file.exists() {
-            let raw = std::fs::read_to_string(&file).map_err(|error| error.to_string())?;
-            serde_json::from_str::<Vec<games::profile::GameProfile>>(&raw)
-                .map_err(|error| format!("Gespeicherte Spielprofile sind beschädigt: {error}"))?
+            let raw = read_bounded_text(&file, MAX_PROFILE_STORE_BYTES)?;
+            let profiles: Vec<games::profile::GameProfile> = serde_json::from_str(&raw)
+                .map_err(|error| format!("Gespeicherte Spielprofile sind beschädigt: {error}"))?;
+            games::profile::validate_profiles(&profiles)?;
+            profiles
         } else {
             games::profile::default_profiles()
         };
         let profile = profiles.iter_mut().find(|profile| profile.id == profile_id)
             .ok_or_else(|| format!("Spielprofil '{profile_id}' wurde nicht gefunden."))?;
         profile.audio_capture_enabled = enabled;
-        let raw = serde_json::to_string_pretty(&profiles).map_err(|error| error.to_string())?;
-        std::fs::write(file, raw).map_err(|error| error.to_string())?;
+        games::profile::validate_profiles(&profiles)?;
+        let raw = serde_json::to_vec_pretty(&profiles).map_err(|error| error.to_string())?;
+        write_file_atomically(&file, &raw)?;
         Ok(profiles)
     }).await.map_err(|error| format!("Audio-Freigabe konnte nicht gespeichert werden: {error}"))??;
 
@@ -771,12 +824,14 @@ async fn save_game_profile(
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let file = dir.join("profiles.json");
         let mut profiles = if file.exists() {
-            let raw = std::fs::read_to_string(&file).map_err(|e| e.to_string())?;
-            serde_json::from_str::<Vec<games::profile::GameProfile>>(&raw).map_err(|error| {
+            let raw = read_bounded_text(&file, MAX_PROFILE_STORE_BYTES)?;
+            let profiles: Vec<games::profile::GameProfile> = serde_json::from_str(&raw).map_err(|error| {
                 format!(
                     "Die gespeicherten Spielprofile sind beschädigt. Die Datei wurde nicht überschrieben: {error}"
                 )
-            })?
+            })?;
+            games::profile::validate_profiles(&profiles)?;
+            profiles
         } else {
             games::profile::default_profiles()
         };
@@ -792,8 +847,9 @@ async fn save_game_profile(
             profile.audio_capture_enabled = false;
             profiles.push(profile);
         }
-        let raw = serde_json::to_string_pretty(&profiles).map_err(|e| e.to_string())?;
-        std::fs::write(file, raw).map_err(|e| e.to_string())?;
+        games::profile::validate_profiles(&profiles)?;
+        let raw = serde_json::to_vec_pretty(&profiles).map_err(|e| e.to_string())?;
+        write_file_atomically(&file, &raw)?;
         Ok(profiles)
     })
     .await
