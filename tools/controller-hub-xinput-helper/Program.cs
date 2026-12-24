@@ -15,6 +15,8 @@ internal static class Program
         if (args.Length == 1 && args[0] == "--install-driver") return InstallDriverOnly();
         if (args.Length == 2 && args[0] == "--install-hidhide" && !string.IsNullOrWhiteSpace(args[1]))
             return InstallHidHideOnly(args[1]);
+        if (args.Length == 2 && args[0] == "--verify-hidhide-installer" && !string.IsNullOrWhiteSpace(args[1]))
+            return VerifyHidHideInstaller(args[1]);
         if (args.Length != 8 || args[0] != "--pipe" ||
             string.IsNullOrWhiteSpace(args[1]) ||
             args[1].Any(c => !char.IsAsciiLetterOrDigit(c) && c != '-') ||
@@ -120,6 +122,21 @@ internal static class Program
             }
             catch { }
             Console.Error.WriteLine(ex);
+            return 1;
+        }
+    }
+
+    private static int VerifyHidHideInstaller(string installerPath)
+    {
+        try
+        {
+            HidHideSetup.VerifyInstaller(installerPath);
+            Console.WriteLine("Official HidHide installer hash and Authenticode signature verified.");
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine(ex.GetType().Name + ": " + ex.Message);
             return 1;
         }
     }
