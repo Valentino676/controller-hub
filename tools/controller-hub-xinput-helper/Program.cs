@@ -223,11 +223,9 @@ internal static class Program
         if ((face & 0x80) != 0) buttons |= HMButton.Y;
         if ((shoulder & 0x01) != 0) buttons |= HMButton.LeftBumper;
         if ((shoulder & 0x02) != 0) buttons |= HMButton.RightBumper;
-        // PS5 GTA V Third Person layout: Square switches camera (face bit 0x10 -> X
-        // above). The touchpad click is a separate input and must NOT replace Square.
-        // Touchpad click is not assigned in our captured PS5 GTA layout. Do not
-        // turn it into Xbox View/Back; touchpad swipe gestures (Stealth / Look Behind)
-        // require separate gesture handling and are intentionally not mapped here.
+        // Standard DualSense-to-XInput face-button mapping: Cross=A, Circle=B,
+        // Square=X and Triangle=Y. The touchpad click remains unassigned; it
+        // must not be conflated with the Xbox View/Back button.
         if ((shoulder & 0x20) != 0) buttons |= HMButton.Start; // Options
         if ((shoulder & 0x40) != 0) buttons |= HMButton.LeftStick; // L3
         if ((shoulder & 0x80) != 0) buttons |= HMButton.RightStick; // R3
@@ -249,8 +247,7 @@ internal static class Program
                 // for the HIDMaestro Xbox profile. Inverting them here made up read as down.
                 leftStickY: NormalizeStick(report[2]),
                 rightStickX: NormalizeStick(report[3]),
-                // GTA's "Kamera invertieren" reference is Off, so keep the right Y axis
-                // in the same non-inverted orientation.
+                // Preserve the controller's standard vertical axis orientation.
                 rightStickY: NormalizeStick(report[4]),
                 leftTrigger: report[5] / 255.0f,
                 rightTrigger: report[6] / 255.0f),
