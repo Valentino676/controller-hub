@@ -458,8 +458,8 @@ async fn import_gta_vehicle_reference(
         // returning an error, so disk and memory cannot silently diverge.
         replace_file_atomically(&temp, &target)?;
         if let Err(registry_error) = games::vehicle_reference::set_reference_databases(databases) {
-            let rollback_result = match previous {
-                Some(previous_bytes) => {
+            let rollback_result: Result<(), String> = match previous {
+                Some(previous_bytes) => (|| -> Result<(), String> {
                     use std::io::Write;
                     let mut rollback = std::fs::OpenOptions::new()
                         .write(true)
@@ -470,7 +470,7 @@ async fn import_gta_vehicle_reference(
                     rollback.sync_all().map_err(|error| error.to_string())?;
                     drop(rollback);
                     replace_file_atomically(&rollback_temp, &target)
-                }
+                })(),
                 None => std::fs::remove_file(&target).map_err(|error| error.to_string()),
             };
             return match rollback_result {
