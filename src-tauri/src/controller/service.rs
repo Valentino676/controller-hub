@@ -1243,8 +1243,8 @@ mod tests {
     #[test]
     fn identical_controller_models_on_distinct_hid_paths_are_not_deduplicated() {
         let mut seen = HashSet::new();
-        let first = CStr::from_bytes_with_nul(b"HID\\VID_054C&PID_0CE6&MI_03\\7&ONE\\0").unwrap();
-        let second = CStr::from_bytes_with_nul(b"HID\\VID_054C&PID_0CE6&MI_03\\7&TWO\\0").unwrap();
+        let first = CStr::from_bytes_with_nul(b"HID\\VID_054C&PID_0CE6&MI_03\\7&ONE\0").unwrap();
+        let second = CStr::from_bytes_with_nul(b"HID\\VID_054C&PID_0CE6&MI_03\\7&TWO\0").unwrap();
         assert!(super::remember_device_path(&mut seen, first));
         assert!(super::remember_device_path(&mut seen, second));
         assert!(!super::remember_device_path(&mut seen, first));
