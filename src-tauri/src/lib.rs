@@ -403,12 +403,20 @@ async fn import_gta_vehicle_reference(
             games::vehicle_reference::GameEdition::Enhanced => "gta_enhanced_vehicle_reference.json",
         };
         let target = dir.join(file_name);
-        let temp = dir.join(format!("{file_name}.tmp"));
+        let nonce = format!(
+            "{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|error| error.to_string())?
+                .as_nanos()
+        );
+        let temp = dir.join(format!("{file_name}.{nonce}.tmp"));
+        let rollback_temp = dir.join(format!("{file_name}.{nonce}.rollback"));
         let raw = serde_json::to_vec_pretty(&database).map_err(|e| e.to_string())?;
-        std::fs::write(&temp, raw).map_err(|e| e.to_string())?;
 
-        // Build the next registry in memory first; publish it only after both
-        // edition datasets validate, so a failed import keeps the old registry.
+        // Validate the complete next registry before touching either persistent
+        // state or the live registry.
         let other_edition = match edition {
             games::vehicle_reference::GameEdition::Legacy => games::vehicle_reference::GameEdition::Enhanced,
             games::vehicle_reference::GameEdition::Enhanced => games::vehicle_reference::GameEdition::Legacy,
@@ -427,8 +435,49 @@ async fn import_gta_vehicle_reference(
             other.validate()?;
             databases.push(other);
         }
-        games::vehicle_reference::set_reference_databases(databases)?;
+
+        // Stage and flush the new file before replacing the current edition.
+        {
+            use std::io::Write;
+            let mut staged = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&temp)
+                .map_err(|error| format!("Fahrzeugreferenz konnte nicht sicher vorbereitet werden: {error}"))?;
+            staged.write_all(&raw).map_err(|error| error.to_string())?;
+            staged.sync_all().map_err(|error| error.to_string())?;
+        }
+        let previous = if target.exists() {
+            Some(std::fs::read(&target).map_err(|error| error.to_string())?)
+        } else {
+            None
+        };
+
+        // Commit disk state first. If publishing the already-validated registry
+        // fails, restore the previous file (or remove the new one) before
+        // returning an error, so disk and memory cannot silently diverge.
         replace_file_atomically(&temp, &target)?;
+        if let Err(registry_error) = games::vehicle_reference::set_reference_databases(databases) {
+            let rollback_result = match previous {
+                Some(previous_bytes) => {
+                    use std::io::Write;
+                    let mut rollback = std::fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(&rollback_temp)
+                        .map_err(|error| error.to_string())?;
+                    rollback.write_all(&previous_bytes).map_err(|error| error.to_string())?;
+                    rollback.sync_all().map_err(|error| error.to_string())?;
+                    drop(rollback);
+                    replace_file_atomically(&rollback_temp, &target)
+                }
+                None => std::fs::remove_file(&target).map_err(|error| error.to_string()),
+            };
+            return match rollback_result {
+                Ok(()) => Err(format!("Fahrzeugreferenz-Registry konnte nicht aktualisiert werden; Datei wurde zurückgesetzt: {registry_error}")),
+                Err(rollback_error) => Err(format!("KRITISCH: Registry-Update fehlgeschlagen: {registry_error}; Dateizurücksetzung fehlgeschlagen: {rollback_error}. Rollback-Datei: {}", rollback_temp.display())),
+            };
+        }
         Ok(report)
     }).await.map_err(|e| e.to_string())?
 }
