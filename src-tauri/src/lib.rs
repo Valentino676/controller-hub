@@ -271,6 +271,14 @@ fn get_xinput_compatibility_status(output: State<'_, VirtualOutputState>) -> boo
 
 #[cfg(feature = "xinput-compatibility")]
 #[tauri::command]
+async fn install_hidhide_driver(app: tauri::AppHandle) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || controller::virtual_output::install_hidhide(app))
+        .await
+        .map_err(|error| format!("HidHide-Installation konnte nicht ausgeführt werden: {error}"))?
+}
+
+#[cfg(feature = "xinput-compatibility")]
+#[tauri::command]
 async fn install_fivem_driver(app: tauri::AppHandle) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || controller::virtual_output::install_driver(app))
         .await
@@ -894,6 +902,7 @@ pub fn run() {
         get_xinput_compatibility_status,
         start_fivem_xinput,
         install_fivem_driver,
+        install_hidhide_driver,
         stop_fivem_xinput,
         remove_fivem_driver,
         get_fivem_xinput_status,
