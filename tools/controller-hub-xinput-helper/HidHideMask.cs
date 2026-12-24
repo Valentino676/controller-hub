@@ -121,9 +121,10 @@ internal static class HidHideMask
         {
             state = JsonSerializer.Deserialize<MaskState>(File.ReadAllText(statePath))
                 ?? throw new InvalidOperationException("Die gespeicherte HidHide-Sitzung ist leer.");
-            if (state.AddedDevicePaths is null || state.AddedDevicePaths.Any(string.IsNullOrWhiteSpace) ||
+            if (state.AddedDevicePaths is null ||
+                state.AddedDevicePaths.Any(path => !IsSupportedDualSenseInstancePath(path)) ||
                 string.IsNullOrWhiteSpace(state.AppPath) || !Path.IsPathFullyQualified(state.AppPath))
-                throw new InvalidOperationException("Die gespeicherte HidHide-Sitzung enthält ungültige Wiederherstellungsdaten.");
+                throw new InvalidOperationException("Die gespeicherte HidHide-Sitzung enthält ungültige oder nicht zum DualSense gehörende Wiederherstellungspfade.");
         }
         catch (Exception ex) when (ex is JsonException or IOException or InvalidOperationException)
         {
