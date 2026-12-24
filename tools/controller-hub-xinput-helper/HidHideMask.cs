@@ -41,7 +41,13 @@ internal static class HidHideMask
             .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         var state = new MaskState(addedPaths, appPath, !appAlreadyAllowed, !cloakEnabled);
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(statePath))!);
-        File.WriteAllText(statePath, JsonSerializer.Serialize(state));
+        // Persist ownership atomically before touching the global HidHide
+        // configuration. A crash must never leave hidden devices without a
+        // complete recovery record.
+        var temporaryStatePath = statePath + ".tmp";
+        File.WriteAllText(temporaryStatePath, JsonSerializer.Serialize(state));
+        if (File.Exists(statePath)) File.Delete(statePath);
+        File.Move(temporaryStatePath, statePath);
 
         try
         {
@@ -70,8 +76,20 @@ internal static class HidHideMask
     public static void Disable(string statePath)
     {
         if (!File.Exists(statePath)) return;
-        var state = JsonSerializer.Deserialize<MaskState>(File.ReadAllText(statePath))
-            ?? throw new InvalidOperationException("Die gespeicherte HidHide-Sitzung ist beschädigt; die Maskierung bleibt unverändert.");
+        MaskState state;
+        try
+        {
+            state = JsonSerializer.Deserialize<MaskState>(File.ReadAllText(statePath))
+                ?? throw new InvalidOperationException("Die gespeicherte HidHide-Sitzung ist leer.");
+            if (state.AddedDevicePaths is null || state.AddedDevicePaths.Any(string.IsNullOrWhiteSpace) ||
+                string.IsNullOrWhiteSpace(state.AppPath) || !Path.IsPathFullyQualified(state.AppPath))
+                throw new InvalidOperationException("Die gespeicherte HidHide-Sitzung enthält ungültige Wiederherstellungsdaten.");
+        }
+        catch (Exception ex) when (ex is JsonException or IOException or InvalidOperationException)
+        {
+            throw new InvalidOperationException(
+                "Die gespeicherte HidHide-Sitzung ist beschädigt. HidHide wurde aus Sicherheitsgründen nicht verändert; manuelle Prüfung erforderlich.", ex);
+        }
 
         var cli = FindCli();
         var currentDevices = ParseCommandList(Run(cli, "--dev-list"), "--dev-hide");
