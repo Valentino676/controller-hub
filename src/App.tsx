@@ -590,7 +590,12 @@ export default function App() {
           FIVEM_ENABLED ? invoke<boolean>("is_fivem_running") : Promise.resolve(false),
           invoke<ControllerState>("get_controller_state"),
           invoke<boolean>("get_xinput_compatibility_status").catch(() => false),
-          invoke<{ executable: string; strategy: "native_dualsense" | "xinput_compatibility" | "unsupported"; reason: string } | null>("get_running_compatibility_target").catch(() => null),
+          invoke<{ executable: string; strategy: "native_dualsense" | "xinput_compatibility" | "unsupported"; reason: string } | null>("get_running_compatibility_target")
+            .catch((error) => ({
+              executable: "Prozessprüfung",
+              strategy: "unsupported" as const,
+              reason: "Die laufenden Spiele konnten nicht zuverlässig erkannt werden: " + String(error),
+            })),
         ]);
         if (mounted) {
           const previouslyManaged = autoManagedSessionRef.current;
