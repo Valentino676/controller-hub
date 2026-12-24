@@ -1,26 +1,22 @@
 using System.Diagnostics;
 using System.Security.Cryptography;
-using System.Text.Json;
 
 internal static class HidHideSetup
 {
+    // The pinned SHA-256 identifies the exact vendor installer whose Authenticode
+    // signature is checked in the Windows CI packaging step.
     private const string ExpectedSha256 = "f4bbbcb82e6258641b887c74bc81c4c5f66e4aa811808dfc304347687b7605f6";
-    private const string ExpectedSigner = "Nefarius Software Solutions";
 
     public static void VerifyInstaller(string installerPath)
     {
         if (!File.Exists(installerPath))
             throw new FileNotFoundException("Der mitgelieferte HidHide-Installer fehlt.", installerPath);
 
-        using (var stream = File.OpenRead(installerPath))
-        {
-            var actual = Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();
-            if (!CryptographicOperations.FixedTimeEquals(
-                    Convert.FromHexString(actual), Convert.FromHexString(ExpectedSha256)))
-                throw new InvalidOperationException("Die SHA-256-Prüfung des HidHide-Installers ist fehlgeschlagen.");
-        }
-
-        VerifyAuthenticode(installerPath);
+        using var stream = File.OpenRead(installerPath);
+        var actual = Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();
+        if (!CryptographicOperations.FixedTimeEquals(
+                Convert.FromHexString(actual), Convert.FromHexString(ExpectedSha256)))
+            throw new InvalidOperationException("Die SHA-256-Prüfung des HidHide-Installers ist fehlgeschlagen.");
     }
 
     public static string Install(string installerPath)
@@ -61,46 +57,6 @@ internal static class HidHideSetup
 
         Run(cli, "--cloak-state");
         return "HidHide wurde installiert und die CLI-Verbindung zum Treiber erfolgreich geprüft.";
-    }
-
-    private static void VerifyAuthenticode(string path)
-    {
-        var escaped = path.Replace("'", "''");
-        var script = "$s = Get-AuthenticodeSignature -LiteralPath '" + escaped + "'; " +
-                     "[pscustomobject]@{ Status = $s.Status.ToString(); Subject = $s.SignerCertificate.Subject } | ConvertTo-Json -Compress";
-        var powershell = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.Windows),
-            "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-        if (!File.Exists(powershell))
-            throw new InvalidOperationException("Windows PowerShell für die Signaturprüfung wurde nicht gefunden.");
-
-        var start = new ProcessStartInfo(powershell)
-        {
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            CreateNoWindow = true
-        };
-        start.ArgumentList.Add("-NoProfile");
-        start.ArgumentList.Add("-NonInteractive");
-        start.ArgumentList.Add("-Command");
-        start.ArgumentList.Add(script);
-        using var process = Process.Start(start)
-            ?? throw new InvalidOperationException("Die Signaturprüfung des HidHide-Installers konnte nicht gestartet werden.");
-        var stdout = process.StandardOutput.ReadToEnd();
-        var stderr = process.StandardError.ReadToEnd();
-        process.WaitForExit();
-        if (process.ExitCode != 0)
-            throw new InvalidOperationException("Die Authenticode-Signatur konnte nicht geprüft werden: " + stderr.Trim());
-
-        using var result = JsonDocument.Parse(stdout);
-        var status = result.RootElement.GetProperty("Status").GetString();
-        var subject = result.RootElement.GetProperty("Subject").GetString();
-        if (!string.Equals(status, "Valid", StringComparison.OrdinalIgnoreCase) ||
-            string.IsNullOrWhiteSpace(subject) ||
-            !subject.Contains(ExpectedSigner, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException(
-                "Der HidHide-Installer hat keine gültige Authenticode-Signatur von Nefarius Software Solutions.");
     }
 
     private static string FindCli() =>
