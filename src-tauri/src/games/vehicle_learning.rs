@@ -145,7 +145,10 @@ impl VehicleLearningStore {
             return Err("Fahrzeugbezeichnung muss 1 bis 64 Zeichen lang sein.");
         }
         let vector = feature_vector(features)?;
-        if let Some(profile) = self.profiles.iter_mut().find(|p| p.label.eq_ignore_ascii_case(label)) {
+        if let Some(profile) = self.profiles.iter_mut().find(|p| p.label.trim().eq_ignore_ascii_case(label)) {
+            // Canonicalize legacy padded labels when they are next trained so
+            // validation and subsequent lookups use the same normalized key.
+            profile.label = label.to_owned();
             let n = profile.samples_seen.min(10_000) as f32;
             // Bounded online mean; adapts slowly after the first calibration samples.
             let alpha = 1.0 / (n + 1.0).min(32.0);
@@ -259,6 +262,23 @@ mod tests {
             }],
         };
         assert!(invalid.validate().unwrap_err().contains("feature values"));
+    }
+
+    #[test]
+    fn training_reuses_legacy_label_with_surrounding_whitespace() {
+        let mut store = VehicleLearningStore {
+            schema_version: 1,
+            profiles: vec![VehicleSoundProfile {
+                label: "  Coupe  ".into(),
+                samples_seen: 1,
+                centroid: [0.2; FEATURE_COUNT],
+            }],
+        };
+        store.label_sample("Coupe", f(0.4, 0.7, 0.2, 0.1)).unwrap();
+        assert_eq!(store.profiles.len(), 1);
+        assert_eq!(store.profiles[0].label, "Coupe");
+        assert_eq!(store.profiles[0].samples_seen, 2);
+        assert!(store.validate().is_ok());
     }
 
     #[test]

@@ -58,7 +58,7 @@ CreateThread(function()
         elseif seatedVehicle then
             -- Revoke driver authority immediately on driver-to-passenger changes,
             -- then keep only a low-rate anonymous occupancy heartbeat.
-            if wasDriving or now - lastSentAt >= heartbeatIntervalMs then
+            if wasDriving or elapsedSince(now, lastSentAt) >= heartbeatIntervalMs then
                 sendVehicleState(0.0, 0.0, nil, nil, nil, nil, false, false, true)
                 lastSentAt = now
             end
