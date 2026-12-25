@@ -632,9 +632,15 @@ Protect-File $pidFile
         u8::from(profile.invert_x),
         u8::from(profile.invert_y),
     );
-    pipe.write_all(configuration.as_bytes())
-        .and_then(|_| pipe.flush())
-        .map_err(|error| format!("Profilkonfiguration konnte nicht an den XInput-Helper übertragen werden: {error}"))?;
+    if let Err(error) = pipe.write_all(configuration.as_bytes()).and_then(|_| pipe.flush()) {
+        drop(pipe);
+        if let Err(cleanup_error) = wait_for_helper_exit(helper_pid, 12) {
+            retain_helper_session(state, helper_pid, &mask_state);
+            return Err(format!("Profilkonfiguration konnte nicht an den XInput-Helper übertragen werden: {error}. Helper-Ende nicht bestätigt: {cleanup_error}"));
+        }
+        if mask_state.exists() { retain_helper_session(state, helper_pid, &mask_state); }
+        return Err(format!("Profilkonfiguration konnte nicht an den XInput-Helper übertragen werden: {error}"));
+    }
 
     let response = match read_pipe_line(&mut pipe, Duration::from_secs(180)) {
         Ok(response) => response,
