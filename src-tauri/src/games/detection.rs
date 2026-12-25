@@ -230,17 +230,21 @@ mod tests {
 }
 
 
-/// Returns the PID of the actual FiveM GTA process (not the launcher).
+/// Returns the verified process identity of the actual FiveM GTA process.
 #[cfg(target_os = "windows")]
-pub fn find_fivem_process_id() -> Result<Option<u32>, String> {
+pub fn find_fivem_process_identity() -> Result<Option<super::process_lifecycle_adapter::ProcessIdentity>, String> {
     Ok(super::process_lifecycle_adapter::enumerate_running_processes()?
         .into_iter()
-        .find(|process| is_fivem_game_process(&process.executable))
-        .map(|process| process.pid))
+        .find(|process| is_fivem_game_process(&process.executable)))
 }
 
 #[cfg(not(target_os = "windows"))]
-pub fn find_fivem_process_id() -> Result<Option<u32>, String> { Ok(None) }
+pub fn find_fivem_process_identity() -> Result<Option<super::process_lifecycle_adapter::ProcessIdentity>, String> { Ok(None) }
+
+/// Returns the PID of the actual FiveM GTA process (not the launcher).
+pub fn find_fivem_process_id() -> Result<Option<u32>, String> {
+    Ok(find_fivem_process_identity()?.map(|process| process.pid))
+}
 
 fn is_fivem_game_process(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
