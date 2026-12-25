@@ -97,6 +97,7 @@ function buildLatencyChartPoints(intervals: number[] | undefined): string {
 
 const UPDATER_ENABLED = import.meta.env.VITE_UPDATER_ENABLED === "true";
 const FIVEM_ENABLED = import.meta.env.VITE_FIVEM_ENABLED === "true";
+const XINPUT_ENABLED = import.meta.env.VITE_XINPUT_ENABLED === "true";
 
 const nav = [
   { id: "overview", label: "Übersicht", Icon: Home },
@@ -622,7 +623,7 @@ export default function App() {
 
         // Universal mode is system-wide and deliberately independent of a
         // curated executable list. It stays ready for any XInput-capable game.
-        const universalMode = universalXInputEnabledRef.current;
+        const universalMode = XINPUT_ENABLED && universalXInputEnabledRef.current;
         const usbDualSenseConnected = controllerState.devices.some((device) =>
           device.vendorId === 0x054c && (device.productId === 0x0ce6 || device.productId === 0x0df2)
           && device.connection === "usb"
@@ -1370,7 +1371,7 @@ export default function App() {
           <div className="console-page">
             <div className="console-page-heading"><div className="console-eyebrow">CONTROLLER HUB / PROFILE</div><h1>Profile</h1><p>Deine gespeicherten Controller-Konfigurationen.</p></div>
             {profileError && <p className="profile-error">{profileError}</p>}
-            <section className="tester-card tester-output-card">
+            {XINPUT_ENABLED && <section className="tester-card tester-output-card">
               <div className="tester-card-heading">
                 <div><div className="console-eyebrow">UNIVERSAL CONTROLLER COMPATIBILITY</div><h2>Controller-Kompatibilitätsmodus</h2></div>
                 <span className={"tester-output-tag " + (compatibilityRunning ? "channel-state" : "")}>{compatibilityRunning ? "XINPUT AKTIV" : universalXInputEnabled ? "BEREIT" : "NATIV"}</span>
@@ -1387,7 +1388,7 @@ export default function App() {
               {compatibilityGame && compatibilityRunning && <p className="output-feedback">Ausgabe: {compatibilityGame}</p>}
               {compatibilityMessage && <p className="output-feedback">{compatibilityMessage}</p>}
               <p className="tester-footnote">Haptic Intelligence bleibt in beiden Modi aktiv und gibt eigene Effekte über den separaten HID-Ausgabepfad aus. Die konfliktfreie Mischung mit gleichzeitig gesendeten nativen Spiel-Haptikreports wird noch separat validiert.</p>
-            </section>
+            </section>}
             {FIVEM_ENABLED && <section className="tester-card tester-output-card profile-fivem-card">
               <div className="tester-card-heading">
                 <div><div className="console-eyebrow">KOMPATIBILITÄTSPROFIL</div><h2>FiveM · XInput</h2></div>
