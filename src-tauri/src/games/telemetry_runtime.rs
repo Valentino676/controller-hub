@@ -545,7 +545,7 @@ mod tests {
     #[test]
     fn fivem_telemetry_starts_without_wasapi_when_profile_consent_is_disabled() {
         let runtime = FiveMTelemetryRuntime::default();
-        runtime.start(42, false).expect("telemetry should start without audio consent");
+        runtime.start(42, 1234, false).expect("telemetry should start without audio consent");
         let snapshot = runtime.snapshot().expect("telemetry snapshot should remain available");
         assert!(snapshot.running);
         assert!(!snapshot.estimate.valid);
@@ -556,7 +556,7 @@ mod tests {
     #[test]
     fn revoking_audio_consent_keeps_the_telemetry_session_alive() {
         let runtime = FiveMTelemetryRuntime::default();
-        runtime.start(42, false).expect("telemetry should start without audio consent");
+        runtime.start(42, 1234, false).expect("telemetry should start without audio consent");
         runtime.set_audio_capture_consent(false).expect("revocation should be accepted");
         let snapshot = runtime.snapshot().expect("telemetry should remain available after revocation");
         assert!(snapshot.running);
