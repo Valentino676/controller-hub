@@ -771,10 +771,9 @@ async fn persist_game_profiles(
 }
 
 
-#[tauri::command]
-async fn get_game_profiles(
-    app: tauri::AppHandle,
-) -> Result<Vec<games::profile::GameProfile>, String> {
+static PROFILE_MUTATION_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+async fn load_game_profiles(app: tauri::AppHandle) -> Result<Vec<games::profile::GameProfile>, String> {
     let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
     tauri::async_runtime::spawn_blocking(
         move || -> Result<Vec<games::profile::GameProfile>, String> {
@@ -793,6 +792,14 @@ async fn get_game_profiles(
     .map_err(|error| format!("Spielprofile konnten nicht geladen werden: {error}"))?
 }
 
+#[tauri::command]
+async fn get_game_profiles(
+    app: tauri::AppHandle,
+) -> Result<Vec<games::profile::GameProfile>, String> {
+    let _guard = PROFILE_MUTATION_LOCK.lock().await;
+    load_game_profiles(app).await
+}
+
 
 #[tauri::command]
 async fn set_game_audio_capture_consent(
@@ -806,7 +813,8 @@ async fn set_game_audio_capture_consent(
     }
     #[cfg(feature = "fivem-telemetry")]
     let telemetry_profile_id = profile_id.clone();
-    let previous_profiles = get_game_profiles(app.clone()).await?;
+    let _profile_guard = PROFILE_MUTATION_LOCK.lock().await;
+    let previous_profiles = load_game_profiles(app.clone()).await?;
     #[cfg(feature = "fivem-telemetry")]
     let previous_telemetry_consent = previous_profiles.iter()
         .find(|profile| profile.id == telemetry_profile_id)
@@ -913,7 +921,8 @@ async fn save_game_profile(
     profile: games::profile::GameProfile,
 ) -> Result<(), String> {
     profile.validate().map_err(str::to_string)?;
-    let previous_profiles = get_game_profiles(app.clone()).await?;
+    let _profile_guard = PROFILE_MUTATION_LOCK.lock().await;
+    let previous_profiles = load_game_profiles(app.clone()).await?;
     let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
 
     let profiles = tauri::async_runtime::spawn_blocking(move || -> Result<Vec<games::profile::GameProfile>, String> {
