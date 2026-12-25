@@ -79,7 +79,7 @@ internal static class Program
             // integrity Controller Hub client; the DACL still limits access to this SID.
             using var pipe = NamedPipeServerStreamAcl.Create(
                 args[1], PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
-                PipeOptions.None, 4096, 4096, pipeSecurity);
+                PipeOptions.Asynchronous, 4096, 4096, pipeSecurity);
             using (var connectTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(30)))
                 pipe.WaitForConnectionAsync(connectTimeout.Token).GetAwaiter().GetResult();
 
