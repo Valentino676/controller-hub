@@ -580,7 +580,7 @@ export default function App() {
       });
 
     let gameDetectionBusy = false;
-    let fiveMTelemetryProcessIdentityentity: string | null = null;
+    let fiveMTelemetryProcessIdentity: string | null = null;
     const refreshActiveGame = async () => {
       if (!compatibilitySettingsLoadedRef.current || gameDetectionBusy) return;
       gameDetectionBusy = true;
