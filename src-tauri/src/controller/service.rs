@@ -546,7 +546,8 @@ impl ControllerService {
         let (guard, _) = changed
             .wait_timeout_while(guard, timeout, |current| {
                 current.as_ref().is_none_or(|(_, received_at)| {
-                    last_seen.is_some_and(|seen| *received_at <= seen)
+                    received_at.elapsed() > Duration::from_millis(250)
+                        || last_seen.is_some_and(|seen| *received_at <= seen)
                 })
             })
             .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -568,7 +569,16 @@ impl ControllerService {
     pub fn state(&self) -> Result<ControllerState, String> {
         // UI polling reads an immutable snapshot. It never waits behind HID discovery,
         // device I/O or output-report operations on the worker thread.
-        Ok(self.state_cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone())
+        let mut snapshot = self.state_cache.lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+        let report_is_fresh = self.latest_report.0.lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .is_some_and(|(_, received_at)| received_at.elapsed() <= Duration::from_millis(250));
+        if !report_is_fresh {
+            snapshot.input = None;
+        }
+        Ok(snapshot)
     }
 
     pub fn latency_metrics(&self) -> HidLatencyMetrics {
@@ -1497,6 +1507,30 @@ mod tests {
 
         assert_eq!(metrics.forward_ages_us.len(), LatencyAccumulator::MAX_STAGE_SAMPLES);
         assert_eq!(metrics.pipe_write_durations_us.len(), LatencyAccumulator::MAX_STAGE_SAMPLES);
+    }
+
+    #[test]
+    fn report_waiter_does_not_spin_on_an_expired_cached_report() {
+        use std::time::{Duration, Instant};
+
+        let service = ControllerService::new().expect("worker should start");
+        let stale_report = [0x01; 64];
+        *service.latest_report.0.lock().unwrap() =
+            Some((stale_report, Instant::now() - Duration::from_secs(1)));
+
+        let publisher = service.clone();
+        let waiter = thread::spawn(move || {
+            publisher.wait_for_input_report_with_age(None, Duration::from_secs(1))
+        });
+        thread::sleep(Duration::from_millis(20));
+        let fresh_report = [0x02; 64];
+        let received_at = Instant::now();
+        *service.latest_report.0.lock().unwrap() = Some((fresh_report, received_at));
+        service.latest_report.1.notify_one();
+
+        let received = waiter.join().expect("waiter thread should finish")
+            .expect("fresh report should wake waiter");
+        assert_eq!(received.0, fresh_report);
     }
 
     #[test]
