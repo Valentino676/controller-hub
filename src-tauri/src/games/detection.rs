@@ -177,15 +177,7 @@ fn find_profile_for_processes(profiles: &[GameProfile], processes: &[String]) ->
 }
 
 fn executable_matches(pattern: &str, process: &str) -> bool {
-    let pattern = pattern.to_ascii_lowercase();
-    let process = process.to_ascii_lowercase();
-    if let Some((prefix, suffix)) = pattern.split_once("xxxx") {
-        return process.starts_with(prefix) && process.ends_with(suffix);
-    }
-    if let Some((prefix, suffix)) = pattern.split_once('*') {
-        return process.starts_with(prefix) && process.ends_with(suffix);
-    }
-    pattern == process
+    super::profile::executable_matches(pattern, process)
 }
 
 #[cfg(test)]
