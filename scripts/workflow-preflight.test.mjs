@@ -204,6 +204,19 @@ test('FiveM telemetry is excluded from stable XInput builds', () => {
   assert.doesNotMatch(releaseWorkflow, /--features fivem-xinput/);
 });
 
+test('XInput UI is only enabled when the matching backend feature is compiled', () => {
+  const app = readFileSync(resolve('src/App.tsx'), 'utf8');
+  const build = readFileSync(resolve('.github/workflows/build-windows.yml'), 'utf8');
+  const release = readFileSync(resolve('.github/workflows/release.yml'), 'utf8');
+  const dev = readFileSync(resolve('.github/workflows/dev-update.yml'), 'utf8');
+  assert.match(app, /const XINPUT_ENABLED = import\.meta\.env\.VITE_XINPUT_ENABLED === "true"/);
+  assert.match(app, /const universalMode = XINPUT_ENABLED && universalXInputEnabledRef\.current/);
+  assert.match(app, /\{XINPUT_ENABLED && <section className="tester-card tester-output-card">/);
+  assert.match(build, /VITE_XINPUT_ENABLED: "true"/);
+  assert.match(release, /VITE_XINPUT_ENABLED: "true"/);
+  assert.match(dev, /VITE_XINPUT_ENABLED: "true"/);
+});
+
 test('FiveM telemetry follows the active GTA process PID across fast restarts', () => {
   const app = readFileSync(resolve('src/App.tsx'), 'utf8');
   const lib = readFileSync(resolve('src-tauri/src/lib.rs'), 'utf8');
