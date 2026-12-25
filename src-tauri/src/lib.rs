@@ -587,9 +587,11 @@ async fn start_fivem_telemetry(
     app: tauri::AppHandle,
     runtime: State<'_, games::telemetry_runtime::FiveMTelemetryRuntime>,
 ) -> Result<games::telemetry_runtime::FiveMTelemetrySnapshot, String> {
-    let pid = tauri::async_runtime::spawn_blocking(games::detection::find_fivem_process_id)
+    let process = tauri::async_runtime::spawn_blocking(games::detection::find_fivem_process_identity)
         .await.map_err(|e| e.to_string())??
         .ok_or("FiveM-GTA-Prozess wurde nicht gefunden.")?;
+    let pid = process.pid;
+    let process_started_at_100ns = process.started_at_100ns;
     let runtime = runtime.inner().clone();
     // The FiveM audio path is governed by the same explicit per-profile
     // consent as the generic session coordinator. No audio capture is started
@@ -614,7 +616,7 @@ async fn start_fivem_telemetry(
         Ok(Some(parsed))
     }).await.map_err(|e| e.to_string())??;
     if let Some(store) = store { runtime.set_learning_store(store)?; }
-    runtime.start(pid, audio_capture_allowed)?;
+    runtime.start(pid, process_started_at_100ns, audio_capture_allowed)?;
     runtime.snapshot()
 }
 
@@ -876,9 +878,14 @@ async fn set_game_audio_capture_consent(
 
 #[cfg(feature = "fivem-telemetry")]
 #[tauri::command]
-async fn get_fivem_process_id() -> Result<Option<u32>, String> {
-    tauri::async_runtime::spawn_blocking(games::detection::find_fivem_process_id)
-        .await.map_err(|error| format!("FiveM-PID-Erkennung konnte nicht abgeschlossen werden: {error}"))?
+async fn get_fivem_process_id() -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        games::detection::find_fivem_process_identity().map(|process| {
+            process.map(|identity| format!("{}:{}", identity.pid, identity.started_at_100ns))
+        })
+    })
+    .await
+    .map_err(|error| format!("FiveM-Prozessidentität konnte nicht ermittelt werden: {error}"))?
 }
 
 #[cfg(feature = "fivem-telemetry")]
