@@ -183,8 +183,6 @@ export default function App() {
   const universalXInputEnabledRef = useRef(universalXInputEnabled);
   universalXInputEnabledRef.current = universalXInputEnabled;
   const compatibilitySettingsLoadedRef = useRef(false);
-  const compatibilityRunningRef = useRef(compatibilityRunning);
-  compatibilityRunningRef.current = compatibilityRunning;
   const autoStartBusyRef = useRef(false);
   const autoStartBlockedRef = useRef(false);
   const autoStartedSessionRef = useRef(false);
@@ -689,7 +687,7 @@ export default function App() {
               detail + " Virtueller XInput-Controller bleibt deaktiviert."
             );
           }
-          if (compatibilityRunningRef.current && !autoStartBusyRef.current) {
+          if (helperAlive && !autoStartBusyRef.current) {
             autoStartBusyRef.current = true;
             try {
               await invoke("stop_xinput_compatibility");
@@ -706,7 +704,7 @@ export default function App() {
           }
         } else if (universalMode && !usbDualSenseConnected) {
           autoStartBlockedRef.current = false;
-          if (compatibilityRunningRef.current && autoManagedSessionRef.current && !autoStartBusyRef.current) {
+          if (helperAlive && autoManagedSessionRef.current && !autoStartBusyRef.current) {
             // Do not leave a stale virtual gamepad behind after the physical
             // DualSense disconnects. Only stop sessions that this auto-manager owns.
             autoStartBusyRef.current = true;
@@ -725,7 +723,7 @@ export default function App() {
             } finally {
               autoStartBusyRef.current = false;
             }
-          } else if (!compatibilityRunningRef.current) {
+          } else if (!helperAlive) {
             setCompatibilityMessage("Warte auf einen verbundenen DualSense per USB …");
           }
         }
