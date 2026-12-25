@@ -529,6 +529,8 @@ internal static class Program
             return Fail("HidHide-Recovery akzeptiert einen übergroßen Datensatz.");
         if (!HidHideMask.SelfTestRejectsUnprotectedAppPath())
             return Fail("Der erhöhte Helper akzeptiert eine App außerhalb von Program Files.");
+        if (!HidHideMask.SelfTestRejectsUnprotectedInstallerPath())
+            return Fail("Der erhöhte Helper akzeptiert einen HidHide-Installer aus einem benutzerbeschreibbaren Pfad.");
         if (!HidHideSetup.IsRebootRequired(3010) ||
             !HidHideSetup.IsRebootRequired(1641) ||
             HidHideSetup.IsRebootRequired(0) ||
