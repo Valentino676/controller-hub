@@ -620,6 +620,13 @@ impl ControllerService {
     /// Apply the persisted UI profile to the isolated haptic evaluator.
     pub fn set_haptic_profile(&self, enabled: bool, intensity_percent: u8) -> Result<(), String> {
         if intensity_percent > 100 { return Err("Haptik-Intensität muss zwischen 0 und 100 liegen.".into()); }
+        // Complete the physical safety reset before publishing the disabled
+        // profile. If the HID output worker is unavailable, keep the previous
+        // logical profile rather than reporting a partially applied change.
+        if !enabled {
+            self.output.set_vehicle_triggers(0, 0)
+                .map_err(|error| format!("Trigger-Reset beim Deaktivieren fehlgeschlagen: {error}"))?;
+        }
         self.haptics.set_profile(HapticProfile {
             enabled,
             intensity: f32::from(intensity_percent) / 100.0,
@@ -627,10 +634,6 @@ impl ControllerService {
         })?;
         self.haptics_enabled.store(enabled, Ordering::Release);
         self.haptics_intensity.store(intensity_percent, Ordering::Release);
-        if !enabled {
-            self.output.set_vehicle_triggers(0, 0)
-                .map_err(|error| format!("Trigger-Reset beim Deaktivieren fehlgeschlagen: {error}"))?;
-        }
         Ok(())
     }
 
