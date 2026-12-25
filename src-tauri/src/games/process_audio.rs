@@ -24,7 +24,7 @@ mod platform {
     type FeatureResult = Result<CapturedAudioFeatures, String>;
     type Subscriber = SyncSender<FeatureResult>;
 
-    /// One physical WASAPI stream per process ID. Multiple consumers (for
+    /// One physical WASAPI stream per verified process identity (PID plus creation time). Multiple consumers (for
     /// example the generic session source and the FiveM adapter) subscribe to
     /// this stream and receive independent bounded feature queues.
     struct SharedCapture {
@@ -145,7 +145,7 @@ mod platform {
                         started_at: session_started_at,
                     });
 
-                    // Another caller may have completed startup for this PID while
+                    // Another caller may have completed startup for this process identity while
                     // this worker initialized. Recheck under the registry lock and
                     // reuse the winner; discard the duplicate after releasing lock.
                     let (selected, is_new) = {
