@@ -85,6 +85,8 @@ struct LearningHostStatus {
     error: Option<String>,
 }
 
+static LEARNING_LIFECYCLE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[tauri::command]
 async fn set_learning_enabled(
     app: tauri::AppHandle,
@@ -92,6 +94,10 @@ async fn set_learning_enabled(
     service: State<'_, controller::ControllerService>,
     enabled: bool,
 ) -> Result<(), String> {
+    // Serialize the host transition together with the service-ingress update.
+    // LearningHost protects its worker internally, but the Tauri command also
+    // has to prevent a stale ingress clone from being attached after a stop.
+    let _lifecycle_guard = LEARNING_LIFECYCLE_LOCK.lock().await;
     let host = host.inner().clone();
     let service = service.inner().clone();
     let store_path = app.path().app_config_dir()
