@@ -895,7 +895,7 @@ export default function App() {
     setDriverBusy(true);
     setDriverMessage("Treiberinstallation wird gestartet. Bitte die Windows-UAC-Abfrage bestätigen …");
     try {
-      const result = await invoke<string>("install_fivem_driver");
+      const result = await invoke<string>("install_xinput_driver");
       setDriverMessage(result);
     } catch (e) {
       setDriverMessage("Treiberinstallation fehlgeschlagen: " + String(e));
@@ -1555,7 +1555,7 @@ export default function App() {
               </button>
               {updateState === "available" && <button className="console-install-button" onClick={() => void installAvailableUpdate()}>Jetzt installieren</button>}
             </section>
-            <section className="update-console-card driver-console-card">
+            {XINPUT_ENABLED && <section className="update-console-card driver-console-card">
               <div className="update-console-icon"><ShieldCheck size={30}/></div>
               <div className="update-console-copy">
                 <div className="console-eyebrow">CONTROLLER DEVICE FILTER</div>
@@ -1565,8 +1565,8 @@ export default function App() {
               <button className="console-primary-button" onClick={() => void installHidHide()} disabled={hidhideBusy || compatibilityRunning || fivemRunning}>
                 <ShieldCheck size={17}/>{hidhideBusy ? "Installiere …" : "HidHide installieren"}
               </button>
-            </section>
-            <section className="update-console-card driver-console-card">
+            </section>}
+            {XINPUT_ENABLED && <section className="update-console-card driver-console-card">
               <div className="update-console-icon"><ShieldCheck size={30}/></div>
               <div className="update-console-copy">
                 <div className="console-eyebrow">VIRTUAL-CONTROLLER-TREIBER</div>
@@ -1576,7 +1576,7 @@ export default function App() {
               <button className="console-primary-button" onClick={() => void installDriver()} disabled={driverBusy || compatibilityRunning || fivemRunning}>
                 <ShieldCheck size={17}/>{driverBusy ? "Prüfe / aktualisiere …" : "Treiber prüfen / aktualisieren"}
               </button>
-            </section>
+            </section>}
             <section className="update-channel-card"><div><strong>Development Channel</strong><span>Signierte Entwicklungsversionen und neue Funktionen vor dem öffentlichen Release.</span></div><span className="channel-state">AKTIV</span></section>
           </div>
         ) : (
