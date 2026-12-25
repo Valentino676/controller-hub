@@ -597,7 +597,6 @@ export default function App() {
               reason: "Die laufenden Spiele konnten nicht zuverlässig erkannt werden: " + String(error),
             })),
         ]);
-        const fiveMDetected = fiveMProcessId !== null;
         if (mounted) {
           const previouslyManaged = autoManagedSessionRef.current;
           setCompatibilityRunning(helperAlive);
