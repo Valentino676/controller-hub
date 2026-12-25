@@ -355,6 +355,17 @@ async fn stop_xinput_compatibility(
 
 #[cfg(feature = "xinput-compatibility")]
 #[tauri::command]
+fn update_xinput_profile(
+    output: State<'_, VirtualOutputState>,
+    profile: Option<games::profile::GameProfile>,
+) -> Result<(), String> {
+    let profile = profile.unwrap_or_else(|| games::profile::default_profiles().remove(0));
+    profile.validate().map_err(str::to_string)?;
+    output.update_profile(&profile)
+}
+
+#[cfg(feature = "xinput-compatibility")]
+#[tauri::command]
 fn get_xinput_compatibility_status(output: State<'_, VirtualOutputState>) -> bool {
     output.is_running()
 }
@@ -1171,6 +1182,7 @@ pub fn run() {
         start_xinput_compatibility,
         stop_xinput_compatibility,
         get_xinput_compatibility_status,
+        update_xinput_profile,
         get_hidhide_recovery_status,
         recover_hidhide_now,
         #[cfg(feature = "fivem-telemetry")]
