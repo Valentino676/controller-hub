@@ -567,6 +567,7 @@ mod tests {
         let session = slot.as_ref().unwrap();
         assert_eq!(session.process_started_at_100ns, 5678);
         assert!(session.started_at >= first_started_at);
+        drop(slot);
         runtime.stop().expect("telemetry should stop cleanly");
     }
 
