@@ -338,6 +338,7 @@ internal static class HidHideMask
         if (paths.Count == 0)
             throw new InvalidOperationException(
                 "HidHide erkennt keinen angeschlossenen DualSense über USB. Verbinde den Controller neu und versuche es erneut.");
+        ValidateRecoveryDevicePaths(paths);
 
         var addedPaths = paths.Where(path => !existingDevices.Contains(path, StringComparer.OrdinalIgnoreCase))
             .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
@@ -385,6 +386,30 @@ internal static class HidHideMask
         {
             try { Disable(statePath); } catch { }
             throw;
+        }
+    }
+
+    private static void ValidateRecoveryDevicePaths(IReadOnlyCollection<string> paths)
+    {
+        if (paths.Count > MaxRecoveryDevicePaths ||
+            paths.Any(path => path.Length > 512 || !IsSupportedDualSenseInstancePath(path)))
+            throw new InvalidOperationException(
+                "Die erkannte DualSense-Geräteliste überschreitet die sicheren HidHide-Recovery-Grenzen.");
+    }
+
+    public static bool SelfTestRejectsOversizedRecoveryPathSet()
+    {
+        var paths = Enumerable.Range(0, MaxRecoveryDevicePaths + 1)
+            .Select(index => $@"USB\VID_054C&PID_0CE6\DEVICE-{index}")
+            .ToArray();
+        try
+        {
+            ValidateRecoveryDevicePaths(paths);
+            return false;
+        }
+        catch (InvalidOperationException)
+        {
+            return true;
         }
     }
 
