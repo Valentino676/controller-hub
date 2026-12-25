@@ -637,13 +637,26 @@ internal static class HidHideMask
                 if (!IsSupportedDualSenseInstancePath(path)) continue;
                 if (device.TryGetProperty("present", out var present) &&
                     present.ValueKind == JsonValueKind.False) continue;
+
+                // HID instance IDs alone do not identify the transport: a
+                // Bluetooth DualSense can also enumerate below HID\\VID_054C.
+                // Accept HID children only when HidHideMaestro reports their
+                // exact supported USB base-container instance. Direct USB
+                // instance paths are independently safe to include.
+                var baseContainerPath = GetString(device, "baseContainerDeviceInstancePath");
+                var hasUsbBaseContainer =
+                    !string.IsNullOrWhiteSpace(baseContainerPath) &&
+                    baseContainerPath.StartsWith("USB\\", StringComparison.OrdinalIgnoreCase) &&
+                    IsSupportedDualSenseInstancePath(baseContainerPath);
+                var isUsbInstancePath = path.StartsWith("USB\\", StringComparison.OrdinalIgnoreCase);
+                if (!isUsbInstancePath && !hasUsbBaseContainer) continue;
+
                 result.Add(path);
 
                 // HidHide requires the USB base-container instance as well as
                 // the HID child for XInput clients, which can open the parent
                 // path and bypass a HID-child-only cloak.
-                var baseContainerPath = GetString(device, "baseContainerDeviceInstancePath");
-                if (IsSupportedDualSenseInstancePath(baseContainerPath ?? string.Empty))
+                if (hasUsbBaseContainer)
                     result.Add(baseContainerPath!);
                 // Do not cloak an arbitrary XUSB companion path: it can refer
                 // to a virtual Xbox node rather than the physical Sony device.
@@ -657,6 +670,33 @@ internal static class HidHideMask
         element.TryGetProperty(property, out var value) && value.ValueKind == JsonValueKind.String
             ? value.GetString()
             : null;
+
+    public static bool SelfTestFindDualSensePathsIncludesUsbAndExcludesBluetooth()
+    {
+        const string inventory = """
+        [
+          {
+            "devices": [
+              {
+                "deviceInstancePath": "HID\\\\VID_054C&PID_0CE6&MI_03\\\\USB-GAMEPAD",
+                "baseContainerDeviceInstancePath": "USB\\\\VID_054C&PID_0CE6\\\\USB-BASE",
+                "present": true
+              },
+              {
+                "deviceInstancePath": "HID\\\\VID_054C&PID_0CE6&MI_03\\\\BT-GAMEPAD",
+                "baseContainerDeviceInstancePath": "BTHENUM\\\\DEV_BTDUALSENSE\\\\BT-BASE",
+                "present": true
+              }
+            ]
+          }
+        ]
+        """;
+        using var document = JsonDocument.Parse(inventory);
+        var paths = FindDualSensePaths(document.RootElement);
+        return paths.Contains(@"HID\\VID_054C&PID_0CE6&MI_03\\USB-GAMEPAD", StringComparer.OrdinalIgnoreCase)
+            && paths.Contains(@"USB\\VID_054C&PID_0CE6\\USB-BASE", StringComparer.OrdinalIgnoreCase)
+            && !paths.Contains(@"HID\\VID_054C&PID_0CE6&MI_03\\BT-GAMEPAD", StringComparer.OrdinalIgnoreCase);
+    }
 
     public static bool SelfTestAppListUsesExactPathMatching()
     {
