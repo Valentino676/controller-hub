@@ -119,8 +119,17 @@ impl Drop for GameSessionCoordinator {
 }
 
 fn profile_for_process<'a>(profiles: &'a [GameProfile], process: &ProcessIdentity) -> Option<&'a GameProfile> {
+    // Steam and FiveM launchers are not the gameplay process. In particular,
+    // the GTA profile's FiveM_bXXXX pattern must bind to the actual GTA process
+    // rather than starting an audio capture on FiveM.exe.
+    if process.executable.eq_ignore_ascii_case("steam.exe")
+        || process.executable.eq_ignore_ascii_case("fivem.exe")
+    {
+        return None;
+    }
     let mut matching_profiles = profiles.iter().filter(|profile| {
-        profile.executable_names.iter().any(|name| name.eq_ignore_ascii_case(&process.executable))
+        profile.executable_names.iter().any(|name|
+            super::profile::executable_matches(name, &process.executable))
     });
     let profile = matching_profiles.next()?;
     // A process mapped to multiple profiles has ambiguous consent. Fail closed:
