@@ -89,22 +89,24 @@ Start the Tauri development application:
 npm run tauri dev
 ```
 
-The standard development command runs without the optional virtual XInput backend; its XInput controls stay hidden unless the matching Rust feature and frontend flag are both enabled. To test universal USB XInput locally, use PowerShell:
+The standard development command runs without the optional virtual XInput backend; its XInput controls stay hidden unless the matching Rust feature and frontend flag are both enabled. The elevated helper intentionally rejects binaries outside a protected per-machine installation under Program Files, so running `tauri dev` directly is not a supported way to test virtual XInput.
+
+To build a local universal USB XInput test installer, use PowerShell, install the resulting NSIS package per-machine, and launch the installed application:
 
 ```powershell
 $env:VITE_XINPUT_ENABLED = "true"
-npm run tauri dev -- --features xinput-compatibility
+npm run tauri build -- --config src-tauri/tauri.compatibility-test.conf.json --features xinput-compatibility --bundles nsis
 ```
 
-For the separate FiveM development adapter, also enable its frontend flag and Rust feature:
+For the separate FiveM development adapter, use its dedicated test installer:
 
 ```powershell
 $env:VITE_FIVEM_ENABLED = "true"
 $env:VITE_XINPUT_ENABLED = "true"
-npm run tauri dev -- --features fivem-xinput
+npm run tauri build -- --config src-tauri/tauri.fivem-test.conf.json --features fivem-xinput --bundles nsis
 ```
 
-The dedicated development build workflow configures the backend features and matching frontend visibility explicitly.
+The dedicated development build workflows configure the backend features and matching frontend visibility explicitly.
 
 ## Safety and driver handling
 
