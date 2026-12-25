@@ -680,8 +680,8 @@ export default function App() {
               autoStartBusyRef.current = false;
             }
           }
-          if (helperAlive && profile) {
-            const profileKey = JSON.stringify(profile);
+          if (helperAlive) {
+            const profileKey = JSON.stringify(profile ?? null);
             if (profileKey !== lastXInputProfileKeyRef.current && !autoStartBusyRef.current) {
               autoStartBusyRef.current = true;
               try {
