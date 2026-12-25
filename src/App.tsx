@@ -188,6 +188,7 @@ export default function App() {
   const autoStartBlockedRef = useRef(false);
   const autoStartedSessionRef = useRef(false);
   const autoManagedSessionRef = useRef(false);
+  const lastXInputProfileKeyRef = useRef<string | null>(null);
   const fivemRunningRef = useRef(fivemRunning);
   fivemRunningRef.current = fivemRunning;
   const [fivemMessage, setFivemMessage] = useState("");
@@ -639,6 +640,7 @@ export default function App() {
             setCompatibilityMessage("DualSense erkannt. Universelle XInput-Ausgabe wird gestartet …");
             try {
               const result = await invoke<string>("start_xinput_compatibility", { profile });
+              lastXInputProfileKeyRef.current = JSON.stringify(profile ?? null);
               autoManagedSessionRef.current = true;
               if (mounted) {
                 setCompatibilityRunning(true);
@@ -674,6 +676,20 @@ export default function App() {
                 .catch((recoveryError) => {
                   if (mounted) setCompatibilityMessage("XInput-Start fehlgeschlagen und HidHide-Wiederherstellung nicht bestätigt: " + String(recoveryError));
                 });
+            } finally {
+              autoStartBusyRef.current = false;
+            }
+          }
+        } else if (shouldRunXInput && helperAlive && profile) {
+          const profileKey = JSON.stringify(profile);
+          if (profileKey !== lastXInputProfileKeyRef.current && !autoStartBusyRef.current) {
+            autoStartBusyRef.current = true;
+            try {
+              await invoke("update_xinput_profile", { profile });
+              lastXInputProfileKeyRef.current = profileKey;
+              if (mounted) setCompatibilityMessage("Aktives Spielprofil wurde auf die laufende XInput-Ausgabe übertragen.");
+            } catch (error) {
+              if (mounted) setCompatibilityMessage("Aktives Spielprofil konnte nicht live übernommen werden: " + String(error));
             } finally {
               autoStartBusyRef.current = false;
             }
