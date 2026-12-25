@@ -68,6 +68,68 @@ mod peer_auth {
         fn Process32FirstW(snapshot: *mut c_void, entry: *mut ProcessEntry32W) -> i32;
         fn Process32NextW(snapshot: *mut c_void, entry: *mut ProcessEntry32W) -> i32;
         fn CloseHandle(handle: *mut c_void) -> i32;
+        fn OpenProcess(desired_access: u32, inherit_handle: i32, process_id: u32) -> *mut c_void;
+        fn GetProcessTimes(
+            process: *mut c_void,
+            creation: *mut FileTime,
+            exit: *mut FileTime,
+            kernel: *mut FileTime,
+            user: *mut FileTime,
+        ) -> i32;
+        fn QueryFullProcessImageNameW(
+            process: *mut c_void,
+            flags: u32,
+            image_name: *mut u16,
+            size: *mut u32,
+        ) -> i32;
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct FileTime {
+        low: u32,
+        high: u32,
+    }
+
+    #[derive(Clone)]
+    struct ProcessInfo {
+        parent_pid: u32,
+        started_at_100ns: u64,
+        executable: String,
+    }
+
+    fn process_info(process_id: u32) -> Option<(u64, String)> {
+        const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process_id) };
+        if handle.is_null() {
+            return None;
+        }
+        let mut creation = FileTime::default();
+        let mut exit = FileTime::default();
+        let mut kernel = FileTime::default();
+        let mut user = FileTime::default();
+        let times_ok = unsafe {
+            GetProcessTimes(handle, &mut creation, &mut exit, &mut kernel, &mut user)
+        };
+        let mut image = vec![0u16; 32_768];
+        let mut image_length = image.len() as u32;
+        let image_ok = unsafe {
+            QueryFullProcessImageNameW(handle, 0, image.as_mut_ptr(), &mut image_length)
+        };
+        unsafe { CloseHandle(handle); }
+        if times_ok == 0 || image_ok == 0 || image_length == 0 || image_length as usize > image.len() {
+            return None;
+        }
+        Some((
+            ((creation.high as u64) << 32) | creation.low as u64,
+            String::from_utf16_lossy(&image[..image_length as usize]),
+        ))
+    }
+
+    fn snapshot_name_matches(snapshot_name: &str, actual_path: &str) -> bool {
+        std::path::Path::new(actual_path)
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case(snapshot_name))
     }
 
     #[link(name = "iphlpapi")]
@@ -89,21 +151,27 @@ mod peer_auth {
 
     fn is_fivem_process_or_descendant(
         process_id: u32,
-        parents: &HashMap<u32, u32>,
-        executables: &HashMap<u32, String>,
+        processes: &HashMap<u32, ProcessInfo>,
     ) -> bool {
         let mut current = process_id;
         for _ in 0..32 {
-            let Some(name) = executables.get(&current) else {
+            let Some(info) = processes.get(&current) else {
                 return false;
             };
-            if is_fivem_game_executable(name) {
+            if is_fivem_game_executable(&info.executable) {
                 return true;
             }
-            let Some(parent) = parents.get(&current).copied() else {
+            let parent = info.parent_pid;
+            if parent == 0 || parent == current {
+                return false;
+            }
+            // A real parent must predate its child. If a parent PID was reused
+            // after the child started, reject the ancestry rather than trusting
+            // the unrelated process now occupying that PID.
+            let Some(parent_info) = processes.get(&parent) else {
                 return false;
             };
-            if parent == 0 || parent == current {
+            if parent_info.started_at_100ns > info.started_at_100ns {
                 return false;
             }
             current = parent;
@@ -111,7 +179,7 @@ mod peer_auth {
         false
     }
 
-    fn process_snapshot() -> Option<(HashMap<u32, u32>, HashMap<u32, String>)> {
+    fn process_snapshot() -> Option<HashMap<u32, ProcessInfo>> {
         let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
         if snapshot as isize == -1 {
             return None;
@@ -128,15 +196,24 @@ mod peer_auth {
             flags: 0,
             executable: [0; MAX_PATH],
         };
-        let mut parents = HashMap::new();
-        let mut executables = HashMap::new();
+        let mut processes = HashMap::new();
         let mut ok = unsafe { Process32FirstW(snapshot, &mut entry) } != 0;
         while ok {
             let end = entry.executable.iter().position(|unit| *unit == 0).unwrap_or(MAX_PATH);
-            let name = String::from_utf16_lossy(&entry.executable[..end]);
-            if entry.process_id != 0 && !name.is_empty() {
-                parents.insert(entry.process_id, entry.parent_process_id);
-                executables.insert(entry.process_id, name);
+            let snapshot_name = String::from_utf16_lossy(&entry.executable[..end]);
+            if entry.process_id != 0 && !snapshot_name.is_empty() {
+                // Toolhelp's name/parent fields and the live process identity
+                // must refer to the same process. A PID can be reused between
+                // snapshot creation and this handle-based query.
+                if let Some((started_at_100ns, actual_path)) = process_info(entry.process_id) {
+                    if snapshot_name_matches(&snapshot_name, &actual_path) {
+                        processes.insert(entry.process_id, ProcessInfo {
+                            parent_pid: entry.parent_process_id,
+                            started_at_100ns,
+                            executable: snapshot_name,
+                        });
+                    }
+                }
             }
             ok = unsafe { Process32NextW(snapshot, &mut entry) } != 0;
         }
@@ -145,7 +222,7 @@ mod peer_auth {
         if last_error.raw_os_error().unwrap_or(0) != 18 {
             return None;
         }
-        Some((parents, executables))
+        Some(processes)
     }
 
     fn tcp_owner_pid(remote_port: u16) -> Option<u32> {
@@ -208,10 +285,24 @@ mod peer_auth {
         let Some(process_id) = tcp_owner_pid(remote_port) else {
             return false;
         };
-        let Some((parents, executables)) = process_snapshot() else {
+        let Some(processes) = process_snapshot() else {
             return false;
         };
-        is_fivem_process_or_descendant(process_id, &parents, &executables)
+        // Re-read the socket owner through a live process handle after the
+        // snapshot. If its PID was reused during enumeration, the creation
+        // timestamp and executable must still match the captured process info.
+        let Some((started_at_100ns, actual_path)) = process_info(process_id) else {
+            return false;
+        };
+        let Some(snapshot_owner) = processes.get(&process_id) else {
+            return false;
+        };
+        if snapshot_owner.started_at_100ns != started_at_100ns
+            || !snapshot_name_matches(&snapshot_owner.executable, &actual_path)
+        {
+            return false;
+        }
+        is_fivem_process_or_descendant(process_id, &processes)
     }
 
     #[cfg(test)]
