@@ -35,6 +35,7 @@ mod peer_auth {
     const TCP_TABLE_OWNER_PID_ALL: u32 = 5;
     const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
     const MIB_TCP_STATE_ESTAB: u32 = 5;
+    const BRIDGE_LOCAL_PORT: u16 = 47831;
 
     #[repr(C)]
     struct ProcessEntry32W {
@@ -190,7 +191,10 @@ mod peer_auth {
                 std::ptr::read_unaligned(base.add(4 + index * row_size).cast::<MibTcpRowOwnerPid>())
             };
             let row_remote_port = u16::from_be(row.remote_port as u16);
+            let row_local_port = u16::from_be(row.local_port as u16);
             if row.state == MIB_TCP_STATE_ESTAB
+                && row.local_addr == loopback
+                && row_local_port == BRIDGE_LOCAL_PORT
                 && row.remote_addr == loopback
                 && row_remote_port == remote_port
             {
