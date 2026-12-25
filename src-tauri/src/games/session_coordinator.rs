@@ -206,6 +206,23 @@ mod tests {
     }
 
     #[test]
+    fn fivem_audio_consent_matches_the_game_process_not_the_launcher() {
+        let profiles = crate::games::profile::default_profiles();
+        assert!(profile_for_process(&profiles, &ProcessIdentity {
+            pid: 44,
+            executable: "FiveM_b3095_GTAProcess.exe".into(),
+        }).is_some());
+        assert!(profile_for_process(&profiles, &ProcessIdentity {
+            pid: 45,
+            executable: "FiveM.exe".into(),
+        }).is_none());
+        assert!(profile_for_process(&profiles, &ProcessIdentity {
+            pid: 46,
+            executable: "steam.exe".into(),
+        }).is_none());
+    }
+
+    #[test]
     fn ambiguous_executable_profile_mapping_disables_audio_capture() {
         let first = profile(true);
         let mut second = profile(false);
