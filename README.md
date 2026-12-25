@@ -89,7 +89,22 @@ Start the Tauri development application:
 npm run tauri dev
 ```
 
-The standard development command does not by itself enable the separately gated FiveM XInput feature. The dedicated development build workflow configures the FiveM feature and its frontend visibility explicitly.
+The standard development command runs without the optional virtual XInput backend; its XInput controls stay hidden unless the matching Rust feature and frontend flag are both enabled. To test universal USB XInput locally, use PowerShell:
+
+```powershell
+$env:VITE_XINPUT_ENABLED = "true"
+npm run tauri dev -- --features xinput-compatibility
+```
+
+For the separate FiveM development adapter, also enable its frontend flag and Rust feature:
+
+```powershell
+$env:VITE_FIVEM_ENABLED = "true"
+$env:VITE_XINPUT_ENABLED = "true"
+npm run tauri dev -- --features fivem-xinput
+```
+
+The dedicated development build workflow configures the backend features and matching frontend visibility explicitly.
 
 ## Safety and driver handling
 
