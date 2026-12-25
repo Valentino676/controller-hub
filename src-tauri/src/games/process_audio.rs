@@ -256,13 +256,14 @@ mod platform {
 
     fn capture_worker(
         pid: u32,
+        process_started_at_100ns: u64,
         session_started_at: Instant,
         stop: Arc<AtomicBool>,
         running: Arc<AtomicBool>,
         subscribers: Arc<Mutex<Vec<Subscriber>>>,
         startup: SyncSender<Result<(), String>>,
     ) {
-        let result = run_capture(pid, session_started_at, &stop, &subscribers, &startup);
+        let result = run_capture(pid, process_started_at_100ns, session_started_at, &stop, &subscribers, &startup);
         running.store(false, Ordering::Release);
         if let Err(error) = result {
             // Before readiness, report the initialization error synchronously
@@ -275,12 +276,16 @@ mod platform {
 
     fn run_capture(
         pid: u32,
+        process_started_at_100ns: u64,
         session_started_at: Instant,
         stop: &AtomicBool,
         subscribers: &Mutex<Vec<Subscriber>>,
         startup: &SyncSender<Result<(), String>>,
     ) -> Result<(), String> {
         use wasapi::{initialize_mta, AudioClient, Direction, SampleType, StreamMode, WaveFormat};
+        if !crate::games::process_lifecycle_adapter::process_identity_is_current(pid, process_started_at_100ns) {
+            return Err("Audio-Capture-Zielprozess wurde beendet oder seine PID wurde wiederverwendet.".into());
+        }
         initialize_mta().ok()
             .map_err(|e| format!("WASAPI COM-Initialisierung fehlgeschlagen: {e}"))?;
         let mut client = AudioClient::new_application_loopback_client(pid, true)
@@ -302,7 +307,14 @@ mod platform {
 
         let mut bytes = vec![0_u8; 8_192 * 2 * std::mem::size_of::<f32>()];
         let mut mono = Vec::with_capacity(8_192);
+        let mut next_identity_check = Instant::now();
         while !stop.load(Ordering::Acquire) {
+            if Instant::now() >= next_identity_check {
+                if !crate::games::process_lifecycle_adapter::process_identity_is_current(pid, process_started_at_100ns) {
+                    return Err("Audio-Capture-Zielprozess wurde beendet oder seine PID wurde wiederverwendet.".into());
+                }
+                next_identity_check = Instant::now() + Duration::from_millis(500);
+            }
             let packet_frames = capture.get_next_packet_size()
                 .map_err(|e| format!("WASAPI-Paketstatus fehlgeschlagen: {e}"))?
                 .unwrap_or(0);
