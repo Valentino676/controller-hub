@@ -23,7 +23,7 @@
 
   function flushVehiclePayload() {
     if (vehiclePostInFlight || pendingVehiclePayload === null || vehicleFlushTimer !== null) return;
-    const waitMs = Math.max(0, MIN_VEHICLE_INTERVAL_MS - (Date.now() - lastVehiclePostAt));
+    const waitMs = Math.max(0, MIN_VEHICLE_INTERVAL_MS - (performance.now() - lastVehiclePostAt));
     if (waitMs > 0) {
       vehicleFlushTimer = window.setTimeout(() => {
         vehicleFlushTimer = null;
@@ -35,7 +35,7 @@
     const payload = pendingVehiclePayload;
     pendingVehiclePayload = null;
     vehiclePostInFlight = true;
-    lastVehiclePostAt = Date.now();
+    lastVehiclePostAt = performance.now();
 
     fetch(endpoint, {
       method: 'POST',
