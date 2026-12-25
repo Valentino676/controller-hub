@@ -8,7 +8,7 @@
 
   StrCpy $R9 0
   ctrlhub_graceful_wait:
-    nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "$state = Join-Path $env:ProgramData ''ControllerHub\Recovery\hidhide-mask-state.json''; if ((Get-Process -Name controller-hub-xinput-helper -ErrorAction SilentlyContinue) -or (Test-Path -LiteralPath $state)) { exit 1 } else { exit 0 }"'
+    nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "$state = Join-Path $env:ProgramData ControllerHub\Recovery\hidhide-mask-state.json; if ((Get-Process -Name controller-hub-xinput-helper -ErrorAction SilentlyContinue) -or (Test-Path -LiteralPath $state)) { exit 1 } else { exit 0 }"'
     Pop $R8
     Pop $R7
     StrCmp $R8 "0" ctrlhub_update_wait_done
