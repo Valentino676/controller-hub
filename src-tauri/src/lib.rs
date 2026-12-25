@@ -1092,9 +1092,21 @@ pub fn run() {
     #[cfg(feature = "fivem-telemetry")]
     let telemetry_runtime = games::telemetry_runtime::FiveMTelemetryRuntime::default();
     #[cfg(feature = "fivem-telemetry")]
+    {
+        let (fivem_adapter, fivem_mapper) = fivem_bridge::adapter_registration();
+        game_event_runtime
+            .register_adapter(
+                fivem_adapter,
+                games::event_core::SourceTrust::Unverified,
+                fivem_mapper,
+            )
+            .expect("FiveM event adapter registration failed");
+    }
+    #[cfg(feature = "fivem-telemetry")]
     if let Err(error) = fivem_bridge::start(
         controller_service.clone(),
         std::sync::Arc::new(telemetry_runtime.clone()),
+        game_event_runtime.clone(),
     ) {
         diagnostics::record("game_bridge", &format!("startup_failed: {error}"));
     }
