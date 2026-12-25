@@ -104,7 +104,7 @@ jobs:
           tagName: ${{ github.ref_name }}
           releaseName: "Controller Hub ${{ github.ref_name }}"
           releaseBody: ${{ steps.release_notes.outputs.body }}
-          releaseDraft: false
+          releaseDraft: true
           prerelease: false
           uploadUpdaterJson: true
           updaterJsonPreferNsis: true
