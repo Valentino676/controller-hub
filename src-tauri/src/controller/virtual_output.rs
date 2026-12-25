@@ -547,6 +547,69 @@ Protect-Directory $root
 Protect-Directory $runtime
 Protect-Directory $recovery
 
+function Assert-TrustedSourcePath([string]$path, [string]$appPath) {
+    $fullPath = [System.IO.Path]::GetFullPath($path)
+    $fullAppPath = [System.IO.Path]::GetFullPath($appPath)
+    if (-not (Test-Path -LiteralPath $fullPath -PathType Leaf) -or
+        -not (Test-Path -LiteralPath $fullAppPath -PathType Leaf)) {
+        throw 'Bundled helper source or installed application is missing.'
+    }
+
+    $roots = @($env:ProgramFiles, ${env:ProgramFiles(x86)}) |
+        Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
+        ForEach-Object { [System.IO.Path]::GetFullPath($_).TrimEnd('\', '/') }
+    $root = $null
+    foreach ($candidate in $roots) {
+        $prefix = $candidate + [System.IO.Path]::DirectorySeparatorChar
+        if ($fullPath.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase) -and
+            $fullAppPath.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+            $root = $candidate
+            break
+        }
+    }
+    if ($null -eq $root) {
+        throw 'Bundled helper source is not under the same protected Program Files root as Controller Hub.'
+    }
+
+    $untrustedSids = @('S-1-1-0', 'S-1-5-32-545', 'S-1-5-11')
+    $forbidden = [System.Security.AccessControl.FileSystemRights]::Write -bor
+        [System.Security.AccessControl.FileSystemRights]::Modify -bor
+        [System.Security.AccessControl.FileSystemRights]::FullControl -bor
+        [System.Security.AccessControl.FileSystemRights]::ChangePermissions -bor
+        [System.Security.AccessControl.FileSystemRights]::TakeOwnership -bor
+        [System.Security.AccessControl.FileSystemRights]::Delete -bor
+        [System.Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor
+        [System.Security.AccessControl.FileSystemRights]::CreateFiles -bor
+        [System.Security.AccessControl.FileSystemRights]::CreateDirectories
+
+    $currentPath = $fullPath
+    while ($true) {
+        $item = Get-Item -LiteralPath $currentPath -Force
+        if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "Bundled helper source path contains a junction or symbolic link: $currentPath"
+        }
+        $acl = Get-Acl -LiteralPath $currentPath
+        foreach ($rule in $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) {
+            if ($rule.AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Allow -and
+                $untrustedSids -contains $rule.IdentityReference.Value -and
+                (($rule.FileSystemRights -band $forbidden) -ne 0)) {
+                throw "Bundled helper source path is writable by an untrusted user: $currentPath"
+            }
+        }
+        if ([string]::Equals(
+            [System.IO.Path]::GetFullPath($currentPath).TrimEnd('\', '/'),
+            $root,
+            [System.StringComparison]::OrdinalIgnoreCase)) {
+            break
+        }
+        $parent = Split-Path -Parent $currentPath
+        if ([string]::IsNullOrWhiteSpace($parent) -or $parent -eq $currentPath) {
+            throw 'Could not validate the complete bundled helper source path.'
+        }
+        $currentPath = $parent
+    }
+}
+
 function Assert-NotReparseFile([string]$path) {
     if (Test-Path -LiteralPath $path) {
         $item = Get-Item -LiteralPath $path -Force
@@ -569,6 +632,7 @@ function Protect-File([string]$path) {
     Set-Acl -LiteralPath $path -AclObject $acl
 }
 
+Assert-TrustedSourcePath $source $app
 Assert-NotReparseFile $source
 Assert-NotReparseFile $staged
 Assert-NotReparseFile $pidFile
