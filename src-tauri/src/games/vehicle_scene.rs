@@ -100,7 +100,11 @@ impl VehicleSceneRegistry {
         if !Self::source_role_is_valid(observation.source, observation.role)
             || observation.source_key.is_empty()
             || observation.source_key.len() > MAX_SOURCE_KEY_BYTES
+            || observation.source_key.trim() != observation.source_key
             || observation.source_key.chars().any(char::is_control)
+            || observation.model_key.as_ref().is_some_and(|key|
+                key.is_empty() || key.len() > MAX_SOURCE_KEY_BYTES
+                    || key.trim() != key || key.chars().any(char::is_control))
             || !observation.confidence.is_finite()
             || !(0.0..=1.0).contains(&observation.confidence)
             || now_ms.saturating_sub(observation.observed_at_ms) > TRACK_TTL_MS
@@ -258,6 +262,24 @@ mod tests {
         invalid.confidence = f32::NAN;
         assert!(!scene.observe(invalid, 200));
         assert_eq!(scene.snapshot(200).dropped_observations, 2);
+    }
+
+    #[test]
+    fn rejects_noncanonical_or_oversized_source_and_model_keys() {
+        let mut scene = VehicleSceneRegistry::default();
+        assert!(!scene.observe(
+            observation(" padded-source ", VehicleTrackRole::AmbientVehicle, 100),
+            100,
+        ));
+
+        let mut oversized_model = observation("source-a", VehicleTrackRole::AmbientVehicle, 100);
+        oversized_model.model_key = Some("x".repeat(MAX_SOURCE_KEY_BYTES + 1));
+        assert!(!scene.observe(oversized_model, 100));
+
+        let mut padded_model = observation("source-b", VehicleTrackRole::AmbientVehicle, 100);
+        padded_model.model_key = Some(" model ".into());
+        assert!(!scene.observe(padded_model, 100));
+        assert!(scene.snapshot(100).tracks.is_empty());
     }
 
     #[test]
