@@ -84,6 +84,31 @@ mod peer_auth {
         ) -> i32;
     }
 
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn NtQueryInformationProcess(
+            process: *mut c_void,
+            information_class: u32,
+            information: *mut c_void,
+            information_length: u32,
+            return_length: *mut u32,
+        ) -> i32;
+    }
+
+    #[repr(C)]
+    struct ProcessBasicInformation {
+        exit_status: i32,
+        #[cfg(target_pointer_width = "64")]
+        _padding: u32,
+        peb_base_address: *mut c_void,
+        affinity_mask: usize,
+        base_priority: i32,
+        #[cfg(target_pointer_width = "64")]
+        _padding2: u32,
+        unique_process_id: usize,
+        inherited_from_unique_process_id: usize,
+    }
+
     #[repr(C)]
     #[derive(Default)]
     struct FileTime {
@@ -98,7 +123,7 @@ mod peer_auth {
         executable: String,
     }
 
-    fn process_info(process_id: u32) -> Option<(u64, String)> {
+    fn process_info(process_id: u32) -> Option<(u64, String, u32)> {
         const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
         let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process_id) };
         if handle.is_null() {
@@ -116,13 +141,38 @@ mod peer_auth {
         let image_ok = unsafe {
             QueryFullProcessImageNameW(handle, 0, image.as_mut_ptr(), &mut image_length)
         };
+        let mut basic = ProcessBasicInformation {
+            exit_status: 0,
+            #[cfg(target_pointer_width = "64")]
+            _padding: 0,
+            peb_base_address: std::ptr::null_mut(),
+            affinity_mask: 0,
+            base_priority: 0,
+            #[cfg(target_pointer_width = "64")]
+            _padding2: 0,
+            unique_process_id: 0,
+            inherited_from_unique_process_id: 0,
+        };
+        let basic_ok = unsafe {
+            NtQueryInformationProcess(
+                handle,
+                0,
+                (&mut basic as *mut ProcessBasicInformation).cast(),
+                std::mem::size_of::<ProcessBasicInformation>() as u32,
+                std::ptr::null_mut(),
+            )
+        } >= 0;
         unsafe { CloseHandle(handle); }
-        if times_ok == 0 || image_ok == 0 || image_length == 0 || image_length as usize > image.len() {
+        if times_ok == 0 || image_ok == 0 || !basic_ok
+            || image_length == 0 || image_length as usize > image.len()
+        {
             return None;
         }
+        let parent_pid = u32::try_from(basic.inherited_from_unique_process_id).ok()?;
         Some((
             ((creation.high as u64) << 32) | creation.low as u64,
             String::from_utf16_lossy(&image[..image_length as usize]),
+            parent_pid,
         ))
     }
 
@@ -205,10 +255,13 @@ mod peer_auth {
                 // Toolhelp's name/parent fields and the live process identity
                 // must refer to the same process. A PID can be reused between
                 // snapshot creation and this handle-based query.
-                if let Some((started_at_100ns, actual_path)) = process_info(entry.process_id) {
+                if let Some((started_at_100ns, actual_path, parent_pid)) = process_info(entry.process_id) {
                     if snapshot_name_matches(&snapshot_name, &actual_path) {
                         processes.insert(entry.process_id, ProcessInfo {
-                            parent_pid: entry.parent_process_id,
+                            // Query the live process handle for its actual parent
+                            // PID too; Toolhelp's parent field can be stale after
+                            // PID reuse just like its executable field.
+                            parent_pid,
                             started_at_100ns,
                             executable: snapshot_name,
                         });
@@ -291,7 +344,7 @@ mod peer_auth {
         // Re-read the socket owner through a live process handle after the
         // snapshot. If its PID was reused during enumeration, the creation
         // timestamp and executable must still match the captured process info.
-        let Some((started_at_100ns, actual_path)) = process_info(process_id) else {
+        let Some((started_at_100ns, actual_path, _parent_pid)) = process_info(process_id) else {
             return false;
         };
         let Some(snapshot_owner) = processes.get(&process_id) else {
