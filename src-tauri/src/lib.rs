@@ -474,6 +474,8 @@ fn get_fivem_xinput_status(output: State<'_, VirtualOutputState>) -> bool {
 
 #[cfg(all(target_os = "windows", feature = "fivem-telemetry"))]
 static GTA_REFERENCE_IMPORT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+#[cfg(all(target_os = "windows", feature = "fivem-telemetry"))]
+static GTA_LEARNING_STORE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[cfg(all(target_os = "windows", feature = "fivem-telemetry"))]
 #[tauri::command]
@@ -603,6 +605,9 @@ async fn start_fivem_telemetry(
     // Load the edition-separated GTA references and persisted role stores away
     // from the UI thread, then start the shared capture session.
     let _reference_reports = load_gta_vehicle_reference(app.clone()).await?;
+    // Serialize the persisted model load with vehicle-label writes so a
+    // startup read cannot overwrite a concurrently completed training update.
+    let learning_guard = GTA_LEARNING_STORE_LOCK.lock().await;
     let app_for_store = app.clone();
     let store = tauri::async_runtime::spawn_blocking(move || -> Result<Option<games::vehicle_learning::VehicleLearningStores>, String> {
         let dir = app_for_store.path().app_config_dir().map_err(|e| e.to_string())?;
@@ -616,6 +621,7 @@ async fn start_fivem_telemetry(
         Ok(Some(parsed))
     }).await.map_err(|e| e.to_string())??;
     if let Some(store) = store { runtime.set_learning_store(store)?; }
+    drop(learning_guard);
     runtime.start(pid, process_started_at_100ns, audio_capture_allowed)?;
     runtime.snapshot()
 }
@@ -743,17 +749,27 @@ async fn label_fivem_vehicle(
     runtime: State<'_, games::telemetry_runtime::FiveMTelemetryRuntime>,
     label: String,
 ) -> Result<usize, String> {
+    let _learning_guard = GTA_LEARNING_STORE_LOCK.lock().await;
+    let previous_store = runtime.learning_store()?;
     let runtime_for_learning = runtime.inner().clone();
     let store = tauri::async_runtime::spawn_blocking(move || runtime_for_learning.label_current_vehicle(&label))
         .await.map_err(|e| e.to_string())??;
+    let profile_count = store.self_store.profiles.len() + store.ambient_store.profiles.len();
     let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
-    tauri::async_runtime::spawn_blocking(move || -> Result<usize, String> {
+    let persist_result = tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let target = dir.join("fivem_vehicle_profiles.json");
         let raw = serde_json::to_vec_pretty(&store).map_err(|e| e.to_string())?;
-        write_file_atomically(&target, &raw)?;
-        Ok(store.self_store.profiles.len() + store.ambient_store.profiles.len())
-    }).await.map_err(|e| e.to_string())?
+        write_file_atomically(&target, &raw)
+    }).await.map_err(|e| e.to_string())?;
+    if let Err(persist_error) = persist_result {
+        let rollback = runtime.set_learning_store(previous_store);
+        return Err(format!(
+            "Fahrzeug-Lernprofil konnte nicht gespeichert werden: {persist_error}. Runtime-Rollback: {}",
+            rollback.err().unwrap_or_else(|| "OK".into()),
+        ));
+    }
+    Ok(profile_count)
 }
 
 async fn persist_game_profiles(
