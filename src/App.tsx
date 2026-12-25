@@ -585,7 +585,9 @@ export default function App() {
       try {
         const [profile, fiveMProcessId, controllerState, helperAlive, compatibilityTarget] = await Promise.all([
           invoke<GameProfile | null>("get_running_game_profile"),
-          FIVEM_ENABLED ? invoke<number | null>("get_fivem_process_id") : Promise.resolve(null),
+          // FiveM telemetry is optional. A transient process-list failure must
+          // not abort universal XInput routing or be mistaken for process exit.
+          FIVEM_ENABLED ? invoke<number | null>("get_fivem_process_id").catch(() => undefined) : Promise.resolve(null),
           invoke<ControllerState>("get_controller_state"),
           invoke<boolean>("get_xinput_compatibility_status").catch(() => false),
           invoke<{ executable: string; strategy: "native_dualsense" | "xinput_compatibility" | "unsupported"; reason: string } | null>("get_running_compatibility_target")
@@ -731,7 +733,7 @@ export default function App() {
         // FiveM telemetry follows the actual GTA process identity, not only a
         // boolean. A fast FiveM restart can replace the PID between two polls
         // without ever producing a false "not running" sample.
-        if (FIVEM_ENABLED && fiveMProcessId !== null && fiveMTelemetryProcessId !== fiveMProcessId) {
+        if (FIVEM_ENABLED && fiveMProcessId !== undefined && fiveMProcessId !== null && fiveMTelemetryProcessId !== fiveMProcessId) {
           try {
             if (fiveMTelemetryProcessId !== null) {
               await invoke("stop_fivem_telemetry");
