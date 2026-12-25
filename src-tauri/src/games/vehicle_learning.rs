@@ -124,7 +124,9 @@ impl VehicleLearningStore {
         let mut labels = std::collections::HashSet::with_capacity(self.profiles.len());
         for profile in &self.profiles {
             let label = profile.label.trim();
-            if label.is_empty() || label.len() > 64 || profile.samples_seen == 0 {
+            // Validate the stored bytes as well as the trimmed display value;
+            // otherwise a malicious profile can bypass the limit with padding.
+            if label.is_empty() || profile.label.len() > 64 || profile.samples_seen == 0 {
                 return Err("Vehicle-learning profile has an invalid label or sample count.".into());
             }
             if !labels.insert(label.to_ascii_lowercase()) {
@@ -224,6 +226,16 @@ mod tests {
             centroid: [0.2; FEATURE_COUNT],
         }).collect();
         assert!(oversized.validate().unwrap_err().contains("limit"));
+
+        let padded_label = VehicleLearningStore {
+            schema_version: 1,
+            profiles: vec![VehicleSoundProfile {
+                label: format!("Vehicle{}", " ".repeat(128)),
+                samples_seen: 1,
+                centroid: [0.2; FEATURE_COUNT],
+            }],
+        };
+        assert!(padded_label.validate().unwrap_err().contains("invalid label"));
 
         let invalid = VehicleLearningStore {
             schema_version: 1,
