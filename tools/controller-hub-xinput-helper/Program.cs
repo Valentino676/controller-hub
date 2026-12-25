@@ -3,6 +3,7 @@ using System.IO.Pipes;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
+using System.Globalization;
 using HIDMaestro;
 
 internal static class Program
@@ -105,6 +106,7 @@ internal static class Program
             }
 
             WritePipeLine(pipe, "HELLO:" + Environment.ProcessId);
+            var mapping = ParseMappingConfiguration(ReadPipeLine(pipe, 256));
             var outputForwardingEnabled = 0;
             var pendingRumbleLock = new object();
             byte pendingLeftMotor = 0;
@@ -173,7 +175,7 @@ internal static class Program
                     // Measure only work after the complete report reaches the
                     // elevated helper. Aggregation is in-memory; disk I/O occurs
                     // once per reporting window, never on every controller input.
-                    var state = MapDualSenseReport(report, profile);
+                    var state = MapDualSenseReport(report, profile, mapping);
                     if (state.HasValue)
                         controller.SubmitState(state.Value);
                 }
@@ -364,6 +366,35 @@ internal static class Program
         }
     }
 
+    internal sealed record MappingConfiguration(float LeftDeadzone, float RightDeadzone, bool InvertX, bool InvertY);
+
+    private static string ReadPipeLine(Stream pipe, int maximumLength)
+    {
+        var bytes = new List<byte>(64);
+        while (bytes.Count < maximumLength)
+        {
+            var value = pipe.ReadByte();
+            if (value < 0) throw new EndOfStreamException("Die Profilkonfiguration wurde nicht vollständig übertragen.");
+            if (value == '\n') return Encoding.UTF8.GetString(bytes.ToArray()).TrimEnd('\r');
+            bytes.Add((byte)value);
+        }
+        throw new InvalidDataException("Die Profilkonfiguration ist zu lang.");
+    }
+
+    private static MappingConfiguration ParseMappingConfiguration(string line)
+    {
+        var parts = line.Split(':');
+        if (parts.Length != 5 || parts[0] != "CONFIG" ||
+            !float.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out var left) ||
+            !float.TryParse(parts[2], NumberStyles.Float, CultureInfo.InvariantCulture, out var right) ||
+            (parts[3] != "0" && parts[3] != "1") ||
+            (parts[4] != "0" && parts[4] != "1") ||
+            !float.IsFinite(left) || !float.IsFinite(right) ||
+            left < 0 || left > 0.95f || right < 0 || right > 0.95f)
+            throw new InvalidDataException("Ungültige Deadzone-/Achsenkonfiguration.");
+        return new MappingConfiguration(left, right, parts[3] == "1", parts[4] == "1");
+    }
+
     private static void WritePipeLine(Stream pipe, string message)
     {
         var bytes = Encoding.UTF8.GetBytes(message + "\n");
@@ -391,8 +422,10 @@ internal static class Program
         return true;
     }
 
-    internal static HMGamepadState? MapDualSenseReport(byte[] report, HMProfile profile)
+    internal static HMGamepadState? MapDualSenseReport(
+        byte[] report, HMProfile profile, MappingConfiguration? mapping = null)
     {
+        mapping ??= new MappingConfiguration(0.08f, 0.08f, false, false);
         if (report.Length != ReportLength || report[0] != 0x01) return null;
         // USB report byte 0 is the report ID. Button payload starts at
         // wire byte 8 (payload byte 7), matching the Rust USB parser.
@@ -428,13 +461,10 @@ internal static class Program
         {
             Axes = HMGamepadStateHelpers.StandardAxes(
                 profile,
-                leftStickX: NormalizeStick(report[1]),
-                // DualSense USB Y values already follow the expected vertical direction
-                // for the HIDMaestro Xbox profile. Inverting them here made up read as down.
-                leftStickY: NormalizeStick(report[2]),
-                rightStickX: NormalizeStick(report[3]),
-                // Preserve the controller's standard vertical axis orientation.
-                rightStickY: NormalizeStick(report[4]),
+                leftStickX: NormalizeStick(report[1], mapping.LeftDeadzone, mapping.InvertX),
+                leftStickY: NormalizeStick(report[2], mapping.LeftDeadzone, mapping.InvertY),
+                rightStickX: NormalizeStick(report[3], mapping.RightDeadzone, mapping.InvertX),
+                rightStickY: NormalizeStick(report[4], mapping.RightDeadzone, mapping.InvertY),
                 leftTrigger: report[5] / 255.0f,
                 rightTrigger: report[6] / 255.0f),
             Buttons = buttons,
@@ -442,10 +472,10 @@ internal static class Program
         };
     }
 
-    private static float NormalizeStick(byte raw)
+    private static float NormalizeStick(byte raw, float deadzone = 0.08f, bool invert = false)
     {
         var value = (raw - 127.5f) / 127.5f;
-        const float deadzone = 0.08f;
+        if (invert) value = -value;
         var magnitude = Math.Abs(value);
         value = magnitude <= deadzone ? 0 : Math.Sign(value) * ((magnitude - deadzone) / (1.0f - deadzone));
         return Math.Clamp((value + 1.0f) * 0.5f, 0.0f, 1.0f);
@@ -488,6 +518,15 @@ internal static class Program
         context.LoadDefaultProfiles();
         var profile = context.GetProfile("xbox-360-wired");
         if (profile is null) return Fail("Xbox-360-Profil wurde nicht geladen.");
+
+        var mapping = new MappingConfiguration(0.20f, 0.30f, true, true);
+        if (ParseMappingConfiguration("CONFIG:0.20:0.30:1:1") != mapping ||
+            Math.Abs(NormalizeStick(128, 0.20f) - 0.5f) > 0.001f ||
+            Math.Abs(NormalizeStick(0, 0.20f, true) - 1.0f) > 0.001f ||
+            Math.Abs(NormalizeStick(255, 0.20f, true) - 0.0f) > 0.001f)
+            return Fail("Profil-Deadzone oder X/Y-Invertierung wird falsch dekodiert bzw. angewendet.");
+        try { _ = ParseMappingConfiguration("CONFIG:1.2:0.1:0:0"); return Fail("Ungültige Profil-Deadzone wurde akzeptiert."); }
+        catch (InvalidDataException) { }
 
         var report = new byte[ReportLength];
         report[0] = 0x01;
