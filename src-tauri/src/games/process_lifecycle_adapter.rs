@@ -268,6 +268,10 @@ mod windows_source {
         enumerate_processes()
     }
 
+    fn matches_tracked_executable(tracked: &HashSet<String>, executable: &str) -> bool {
+        tracked.iter().any(|pattern| super::profile::executable_matches(pattern, executable))
+    }
+
     fn enumerate_processes() -> Result<Vec<ProcessIdentity>, String> {
         let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
         if snapshot as isize == -1 {
