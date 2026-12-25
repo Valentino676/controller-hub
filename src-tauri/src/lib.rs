@@ -295,11 +295,14 @@ async fn start_fivem_xinput(
     app: tauri::AppHandle,
     controller: State<'_, controller::ControllerService>,
     output: State<'_, VirtualOutputState>,
+    profile: Option<games::profile::GameProfile>,
 ) -> Result<String, String> {
     let controller = controller.inner().clone();
     let output = output.inner().clone();
+    let profile = profile.unwrap_or_else(|| games::profile::default_profiles().remove(0));
+    profile.validate().map_err(str::to_string)?;
     tauri::async_runtime::spawn_blocking(move || {
-        controller::virtual_output::start(app, &controller, &output)
+        controller::virtual_output::start(app, &controller, &output, &profile)
     })
     .await
     .map_err(|error| format!("FiveM-XInput-Start konnte nicht ausgeführt werden: {error}"))?
@@ -311,11 +314,14 @@ async fn start_xinput_compatibility(
     app: tauri::AppHandle,
     controller: State<'_, controller::ControllerService>,
     output: State<'_, VirtualOutputState>,
+    profile: Option<games::profile::GameProfile>,
 ) -> Result<String, String> {
     let controller = controller.inner().clone();
     let output = output.inner().clone();
+    let profile = profile.unwrap_or_else(|| games::profile::default_profiles().remove(0));
+    profile.validate().map_err(str::to_string)?;
     tauri::async_runtime::spawn_blocking(move || {
-        controller::virtual_output::start(app, &controller, &output)
+        controller::virtual_output::start(app, &controller, &output, &profile)
     })
     .await
     .map_err(|error| format!("XInput-Kompatibilitätsdienst konnte nicht gestartet werden: {error}"))?
