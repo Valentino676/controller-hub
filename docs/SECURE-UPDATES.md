@@ -32,13 +32,13 @@ Keep a secure offline backup of the private key. Existing signed installations a
 
 ## Development update channel
 
-Normal pushes to `main` run frontend validation and Rust tests only. They do not build a Windows installer.
+Normal pushes to `main` run frontend validation and Rust tests, and may build an unsigned validation installer. They do not publish a release or updater package.
 
 To publish a development update intentionally:
 
 1. Open **Actions → Publish signed Controller Hub development update**.
 2. Select **Run workflow**.
-3. Enter the next stable release line, initially `0.2.0`. The workflow appends an increasing `-dev.RUN_NUMBER.RUN_ATTEMPT` version automatically.
+3. Enter the next development version prefix, currently `0.3.1-dev.1.1`. The workflow appends an increasing sequence number automatically.
 4. Run the workflow. It builds and signs the app using `tauri.dev.conf.json`, then updates the prerelease with tag `dev` and its `latest.json` feed.
 5. The installed development-channel app checks this feed from its **Updates prüfen** button and can install the update in place.
 
@@ -56,7 +56,7 @@ The stable app continues to use:
 
 `https://github.com/Valentino676/controller-hub/releases/latest/download/latest.json`
 
-Before tagging a stable release, set the same stable SemVer version in `package.json`, `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json` (for example `0.2.0`). The stable release workflow checks that the `v`-prefixed tag matches all three values, builds signed NSIS updater artifacts, and creates a draft GitHub Release with `latest.json`. Review and publish that draft release.
+Public release tags are restricted to `v1.x.x`; `0.x` versions remain development-only. Before tagging the first public release, set `1.0.0` in `package.json`, `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json`. The stable release workflow checks that the `v`-prefixed `v1.x.x` tag matches all manifests and lockfiles, builds signed NSIS updater artifacts, and creates a draft GitHub Release with `latest.json`. Review and publish that draft release manually.
 
 ## Key setup
 
