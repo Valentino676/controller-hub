@@ -454,7 +454,7 @@ mod tests {
             EnqueueResult::Accepted,
         );
         assert_eq!(
-            engine.push(event(HapticEventKind::Impact, 0.9, 480), 500),
+            engine.push(event(HapticEventKind::Impact, 0.9, 320), 500),
             EnqueueResult::Duplicate,
         );
         assert_eq!(engine.pending_len(), 2);
