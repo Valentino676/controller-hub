@@ -119,6 +119,13 @@ impl VehicleReferenceDatabase {
             return Err("Vehicle reference import exceeds the 20,000 vehicle safety limit.".into());
         }
 
+        if self.source_files.len() > 8 {
+            return Err("Vehicle reference database contains too many source files.".into());
+        }
+        if self.source_build.as_ref().is_some_and(|value| value.len() > 128) {
+            return Err("Vehicle reference source build label is too long.".into());
+        }
+
         let mut keys = HashSet::with_capacity(self.vehicles.len());
         let mut with_handling = 0;
 
@@ -134,14 +141,17 @@ impl VehicleReferenceDatabase {
         }
         for vehicle in &self.vehicles {
             let model = vehicle.model_name.trim();
-            if model.is_empty() || model.len() > 96 {
+            if model.is_empty() || vehicle.model_name.len() > 96 {
                 return Err("Vehicle modelName is empty or too long.".into());
             }
             if !keys.insert(model.to_ascii_lowercase()) {
                 return Err(format!("Duplicate vehicle modelName: {model}"));
             }
-            if vehicle.handling_id.as_ref().is_some_and(|v| v.trim().is_empty() || v.len() > 96) {
-                return Err(format!("Invalid handlingId for {model}"));
+            if vehicle.handling_id.as_ref().is_some_and(|v| v.trim().is_empty() || v.len() > 96)
+                || vehicle.display_name.as_ref().is_some_and(|v| v.trim().is_empty() || v.len() > 128)
+                || vehicle.vehicle_class.as_ref().is_some_and(|v| v.trim().is_empty() || v.len() > 64)
+                || vehicle.audio_name_hash.as_ref().is_some_and(|v| v.trim().is_empty() || v.len() > 96) {
+                return Err(format!("Invalid or oversized metadata field for {model}"));
             }
             if let Some(handling) = &vehicle.handling {
                 validate_handling(model, handling)?;
@@ -329,6 +339,24 @@ mod tests {
         let error = read_reference_database(&path, GameEdition::Legacy).unwrap_err();
         assert!(error.contains("safety limit"));
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn rejects_oversized_raw_and_optional_vehicle_metadata_fields() {
+        let mut db = sample();
+        db.vehicles[0].model_name = format!("adder{}", " ".repeat(128));
+        assert!(db.validate().unwrap_err().contains("modelName"));
+
+        let mut db = sample();
+        db.vehicles[0].display_name = Some(" ".repeat(129));
+        assert!(db.validate().unwrap_err().contains("metadata field"));
+
+        let mut db = sample();
+        db.source_files = (0..9).map(|index| SourceFile {
+            file_name: format!("source-{index}.meta"),
+            sha256: None,
+        }).collect();
+        assert!(db.validate().unwrap_err().contains("too many source files"));
     }
 
     #[test]
