@@ -678,12 +678,12 @@ internal static class HidHideMask
           {
             "devices": [
               {
-                "deviceInstancePath": "HID\\VID_054C&PID_0CE6&MI_03\\\\USB-GAMEPAD",
-                "baseContainerDeviceInstancePath": "USB\\VID_054C&PID_0CE6\\\\USB-BASE",
+                "deviceInstancePath": "HID\\VID_054C&PID_0CE6&MI_03\\USB-GAMEPAD",
+                "baseContainerDeviceInstancePath": "USB\\VID_054C&PID_0CE6\\USB-BASE",
                 "present": true
               },
               {
-                "deviceInstancePath": "HID\\VID_054C&PID_0CE6&MI_03\\\\BT-GAMEPAD",
+                "deviceInstancePath": "HID\\VID_054C&PID_0CE6&MI_03\\BT-GAMEPAD",
                 "baseContainerDeviceInstancePath": "BTHENUM\\DEV_BTDUALSENSE\\BT-BASE",
                 "present": true
               }
@@ -693,9 +693,9 @@ internal static class HidHideMask
         """;
         using var document = JsonDocument.Parse(inventory);
         var paths = FindDualSensePaths(document.RootElement);
-        return paths.Contains(@"HID\VID_054C&PID_0CE6&MI_03\\USB-GAMEPAD", StringComparer.OrdinalIgnoreCase)
-            && paths.Contains(@"USB\VID_054C&PID_0CE6\\USB-BASE", StringComparer.OrdinalIgnoreCase)
-            && !paths.Contains(@"HID\VID_054C&PID_0CE6&MI_03\\BT-GAMEPAD", StringComparer.OrdinalIgnoreCase);
+        return paths.Contains(@"HID\VID_054C&PID_0CE6&MI_03\USB-GAMEPAD", StringComparer.OrdinalIgnoreCase)
+            && paths.Contains(@"USB\VID_054C&PID_0CE6\USB-BASE", StringComparer.OrdinalIgnoreCase)
+            && !paths.Contains(@"HID\VID_054C&PID_0CE6&MI_03\BT-GAMEPAD", StringComparer.OrdinalIgnoreCase);
     }
 
     public static bool SelfTestAppListUsesExactPathMatching()
