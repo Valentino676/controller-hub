@@ -39,6 +39,13 @@ independent ambient audio sources can be identified.
 The client sends events to the hidden NUI page, which posts them to
 `http://127.0.0.1:47831/event`. Controller Hub listens on loopback only.
 
+The fixed NUI origin is a browser CORS/CSRF filter only, **not authentication**.
+A native local process can forge the HTTP `Origin` header. The desktop currently
+registers this adapter with unverified source trust and applies a reduced
+confidence ceiling; do not treat the loopback endpoint as protected against
+other software running as the same Windows user. A credentialed pairing
+handshake is still required before this boundary can be considered authenticated.
+
 The desktop watchdog resets both adaptive triggers if vehicle heartbeats stop
 for 750 ms. The adapter also sends a reset when the player loses driver status
 or the resource stops. These resets are best-effort; the watchdog is the fallback
