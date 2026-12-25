@@ -330,8 +330,8 @@ internal static class HidHideMask
             throw new InvalidOperationException(
                 "HidHide ist installiert, aber Device Hiding ist ausgeschaltet und enthält bereits andere Geräte. Controller Hub aktiviert den globalen Filter nicht automatisch, um deine bestehenden Controller-Einstellungen nicht zu verändern.");
 
-        var existingApps = Run(cli, "--app-list");
-        var appAlreadyAllowed = existingApps.Contains(appPath, StringComparison.OrdinalIgnoreCase);
+        var existingApps = ParseCommandList(Run(cli, "--app-list"), "--app-reg");
+        var appAlreadyAllowed = existingApps.Contains(appPath);
         var inventoryText = Run(cli, "--dev-gaming");
         using var inventory = JsonDocument.Parse(inventoryText);
         var paths = FindDualSensePaths(inventory.RootElement);
@@ -452,7 +452,7 @@ internal static class HidHideMask
 
         var cli = FindCli();
         var currentDevices = ParseCommandList(Run(cli, "--dev-list"), "--dev-hide");
-        var currentApps = Run(cli, "--app-list");
+        var currentApps = ParseCommandList(Run(cli, "--app-list"), "--app-reg");
         var args = new List<string>();
 
         foreach (var devicePath in state.AddedDevicePaths)
@@ -463,7 +463,7 @@ internal static class HidHideMask
                 args.Add(devicePath);
             }
         }
-        if (state.AddedApp && currentApps.Contains(state.AppPath, StringComparison.OrdinalIgnoreCase))
+        if (state.AddedApp && currentApps.Contains(state.AppPath))
         {
             args.Add("--app-unreg");
             args.Add(state.AppPath);
@@ -483,7 +483,8 @@ internal static class HidHideMask
         var remainingDevicesAfter = ParseCommandList(Run(cli, "--dev-list"), "--dev-hide");
         if (state.AddedDevicePaths.Any(path => remainingDevicesAfter.Contains(path, StringComparer.OrdinalIgnoreCase)))
             throw new InvalidOperationException("HidHide meldet nach der Wiederherstellung weiterhin mindestens einen von Controller Hub hinzugefügten Gerätepfad als maskiert.");
-        if (state.AddedApp && Run(cli, "--app-list").Contains(state.AppPath, StringComparison.OrdinalIgnoreCase))
+        if (state.AddedApp &&
+            ParseCommandList(Run(cli, "--app-list"), "--app-reg").Contains(state.AppPath))
             throw new InvalidOperationException("Die Controller-Hub-Ausnahme konnte nicht aus HidHide entfernt werden.");
         if (shouldDisableCloak && remainingDevicesAfter.Count == 0 &&
             ReadState(cli, "--cloak-state") == "--cloak-on")
@@ -656,6 +657,17 @@ internal static class HidHideMask
         element.TryGetProperty(property, out var value) && value.ValueKind == JsonValueKind.String
             ? value.GetString()
             : null;
+
+    public static bool SelfTestAppListUsesExactPathMatching()
+    {
+        const string expected = @"C:\Program Files\Controller Hub\Controller Hub.exe";
+        var similar = expected + ".backup";
+        var output = $"--app-reg \"{similar}\"\r\n--app-reg \"{expected}.old\"";
+        var parsed = ParseCommandList(output, "--app-reg");
+        if (parsed.Contains(expected)) return false;
+        output += $"\r\n--app-reg \"{expected}\"";
+        return ParseCommandList(output, "--app-reg").Contains(expected);
+    }
 
     private static HashSet<string> ParseCommandList(string output, string command)
     {
