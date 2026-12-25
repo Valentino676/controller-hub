@@ -1141,7 +1141,10 @@ pub fn run() {
                             "process_lifecycle",
                             &format!("profile_store_rejected; using defaults: {error}"),
                         );
-                        games::profile::default_profiles()
+                        // A rejected profile store must not silently activate
+                        // built-in executable mappings. Keep the controller app
+                        // available, but disable automatic process-profile matching.
+                        Vec::new()
                     }
                 },
                 Err(error) => {
@@ -1149,9 +1152,9 @@ pub fn run() {
                     // not prevent the controller app itself from starting.
                     diagnostics::record(
                         "process_lifecycle",
-                        &format!("config_dir_unavailable; using default profiles: {error}"),
+                        &format!("config_dir_unavailable; automatic profile matching disabled: {error}"),
                     );
-                    games::profile::default_profiles()
+                    Vec::new()
                 }
             };
             // Derive process-monitor targets from the same validated profile set
