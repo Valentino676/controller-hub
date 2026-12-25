@@ -55,7 +55,7 @@ impl GameSessionCoordinator {
                                 audio_sessions.remove(&process.pid);
                             }
                             if profile_for_process(&profiles, &process).is_some_and(|profile| profile.audio_capture_enabled) {
-                                start_audio_session(process.pid, &runtime, &mut audio_sessions);
+                                start_audio_session(&process, &runtime, &mut audio_sessions);
                             }
                         }
                         CoordinatorMessage::ProcessChanged(ProcessLifecycleChange::Exited(process)) => {
@@ -157,20 +157,20 @@ fn reconcile_audio_sessions(
             // a WASAPI device error). Remove the dead monitor and retry on this
             // reconciliation pass instead of treating its map entry as healthy.
             sessions.remove(&process.pid);
-            start_audio_session(process.pid, runtime, sessions);
+            start_audio_session(process, runtime, sessions);
         }
     }
 }
 
 fn start_audio_session(
-    process_id: u32,
+    process: &ProcessIdentity,
     runtime: &Arc<GameEventRuntime>,
     sessions: &mut HashMap<u32, ProcessAudioFeatureMonitor>,
 ) {
-    match ProcessAudioFeatureMonitor::start(process_id, Arc::clone(runtime)) {
+    match ProcessAudioFeatureMonitor::start(process.pid, process.started_at_100ns, Arc::clone(runtime)) {
         Ok(session) => {
             sessions.insert(process_id, session);
-            crate::diagnostics::record("game_sessions", &format!("audio_capture_started:{process_id}"));
+            crate::diagnostics::record("game_sessions", &format!("audio_capture_started:{}", process.pid));
         }
         Err(error) => {
             crate::diagnostics::record(
