@@ -349,7 +349,7 @@ mod tests {
             .collect::<String>();
         let oversized = format!("<CVehicleModelInfo__InitDataList><InitDatas>{entries}</InitDatas></CVehicleModelInfo__InitDataList>");
         let error = import_vehicle_meta(&oversized, HANDLING, "vehicles.meta", "handling.meta").unwrap_err();
-        assert!(error.contains("20,000 Item entries"));
+        assert!(error.contains("more than 20000 Item entries"));
     }
 
     #[test]
@@ -371,7 +371,7 @@ mod tests {
             .collect::<String>();
         let oversized = format!("<CHandlingDataMgr><HandlingData>{entries}</HandlingData></CHandlingDataMgr>");
         let error = import_vehicle_meta(VEHICLES, &oversized, "vehicles.meta", "handling.meta").unwrap_err();
-        assert!(error.contains("20,000 handling entries"));
+        assert!(error.contains("more than 20000 Item entries"));
     }
 
     #[test]
