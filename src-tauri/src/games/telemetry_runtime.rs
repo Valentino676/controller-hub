@@ -18,6 +18,7 @@ use std::time::Instant;
 
 struct ActiveSession {
     process_id: u32,
+    process_started_at_100ns: u64,
     started_at: Instant,
     capture: Option<ProcessAudioCapture>,
     audio_capture_allowed: bool,
@@ -93,17 +94,18 @@ fn empty_snapshot(status: super::telemetry_fusion::FusionStatus) -> FiveMTelemet
 }
 
 impl FiveMTelemetryRuntime {
-    pub fn start(&self, process_id: u32, audio_capture_allowed: bool) -> Result<(), String> {
+    pub fn start(&self, process_id: u32, process_started_at_100ns: u64, audio_capture_allowed: bool) -> Result<(), String> {
         if process_id == 0 { return Err("Ungültige FiveM-Prozess-ID.".into()); }
         let previous_session = {
             let mut slot = self.session.lock()
                 .map_err(|_| "FiveM-Telemetrie-Sperre beschädigt.".to_owned())?;
-            if slot.as_ref().is_some_and(|session| session.process_id == process_id) {
+            if slot.as_ref().is_some_and(|session| session.process_id == process_id && session.process_started_at_100ns == process_started_at_100ns) {
                 drop(slot);
                 return self.set_audio_capture_consent(audio_capture_allowed);
             }
             slot.replace(ActiveSession {
                 process_id,
+                process_started_at_100ns,
                 started_at: Instant::now(),
                 capture: None,
                 audio_capture_allowed: false,
