@@ -191,7 +191,7 @@ internal static class HidHideMask
 
         static void RejectUntrustedWriteRules(
             AuthorizationRuleCollection rules,
-            HashSet<SecurityIdentifier> untrustedSids,
+            HashSet<SecurityIdentifier> trustedWriters,
             FileSystemRights forbiddenRights,
             string description)
         {
@@ -199,7 +199,7 @@ internal static class HidHideMask
             {
                 if (rule.AccessControlType == AccessControlType.Allow &&
                     rule.IdentityReference is SecurityIdentifier sid &&
-                    untrustedSids.Contains(sid) &&
+                    !trustedWriters.Contains(sid) &&
                     (rule.FileSystemRights & forbiddenRights) != 0)
                     throw new InvalidOperationException(
                         $"Controller-Hub-{description} ist für normale Benutzer beschreibbar.");
@@ -212,7 +212,7 @@ internal static class HidHideMask
             .GetAccessControl(AccessControlSections.Access);
         RejectUntrustedWriteRules(
             fileSecurity.GetAccessRules(true, true, typeof(SecurityIdentifier)),
-            untrusted, writeRights, "Programmdatei");
+            trustedWriters, writeRights, "Programmdatei");
 
         var currentDirectory = new DirectoryInfo(Path.GetDirectoryName(fullPath)!);
         while (currentDirectory is not null)
@@ -224,7 +224,7 @@ internal static class HidHideMask
                 .GetAccessControl(AccessControlSections.Access);
             RejectUntrustedWriteRules(
                 directorySecurity.GetAccessRules(true, true, typeof(SecurityIdentifier)),
-                untrusted, writeRights, "Installationsverzeichnis");
+                trustedWriters, writeRights, "Installationsverzeichnis");
 
             if (string.Equals(
                 Path.GetFullPath(currentDirectory.FullName).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
