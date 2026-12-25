@@ -480,6 +480,8 @@ fn get_fivem_xinput_status(output: State<'_, VirtualOutputState>) -> bool {
 
 #[cfg(all(target_os = "windows", feature = "fivem-telemetry"))]
 static GTA_REFERENCE_IMPORT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+#[cfg(feature = "fivem-telemetry")]
+static GTA_TELEMETRY_LIFECYCLE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 #[cfg(all(target_os = "windows", feature = "fivem-telemetry"))]
 static GTA_LEARNING_STORE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -595,6 +597,11 @@ async fn start_fivem_telemetry(
     app: tauri::AppHandle,
     runtime: State<'_, games::telemetry_runtime::FiveMTelemetryRuntime>,
 ) -> Result<games::telemetry_runtime::FiveMTelemetrySnapshot, String> {
+    // Use the same lock order as consent updates: profile state first, then
+    // telemetry lifecycle. This prevents a stale consent snapshot from starting
+    // audio capture after the user has just revoked permission.
+    let _profile_guard = PROFILE_MUTATION_LOCK.lock().await;
+    let _telemetry_guard = GTA_TELEMETRY_LIFECYCLE_LOCK.lock().await;
     let process = tauri::async_runtime::spawn_blocking(games::detection::find_fivem_process_identity)
         .await.map_err(|e| e.to_string())??
         .ok_or("FiveM-GTA-Prozess wurde nicht gefunden.")?;
@@ -604,7 +611,7 @@ async fn start_fivem_telemetry(
     // The FiveM audio path is governed by the same explicit per-profile
     // consent as the generic session coordinator. No audio capture is started
     // when the GTA/FiveM profile has no affirmative opt-in.
-    let profiles = get_game_profiles(app.clone()).await?;
+    let profiles = load_game_profiles(app.clone()).await?;
     let audio_capture_allowed = profiles.iter()
         .find(|profile| profile.id == "gta-v")
         .is_some_and(|profile| profile.audio_capture_enabled);
@@ -638,6 +645,7 @@ async fn stop_fivem_telemetry(
     service: State<'_, controller::ControllerService>,
     runtime: State<'_, games::telemetry_runtime::FiveMTelemetryRuntime>,
 ) -> Result<(), String> {
+    let _telemetry_guard = GTA_TELEMETRY_LIFECYCLE_LOCK.lock().await;
     let service = service.inner().clone();
     let runtime = runtime.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -878,6 +886,7 @@ async fn set_game_audio_capture_consent(
     }
     #[cfg(feature = "fivem-telemetry")]
     if telemetry_profile_id == "gta-v" {
+        let _telemetry_guard = GTA_TELEMETRY_LIFECYCLE_LOCK.lock().await;
         if let Err(telemetry_error) = app.state::<games::telemetry_runtime::FiveMTelemetryRuntime>()
             .set_audio_capture_consent(enabled)
         {
