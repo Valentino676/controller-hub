@@ -172,6 +172,15 @@ internal static class Program
                     try { pipe.ReadExactly(report); }
                     catch (EndOfStreamException) { break; }
 
+                    // 0x7F frames are control messages, not HID reports. Their
+                    // fixed 64-byte size preserves framing on the bidirectional pipe.
+                    if (report[0] == 0x7f)
+                    {
+                        var configuration = Encoding.UTF8.GetString(report, 1, report.Length - 1).TrimEnd('\0');
+                        mapping = ParseMappingConfiguration(configuration);
+                        continue;
+                    }
+
                     // Measure only work after the complete report reaches the
                     // elevated helper. Aggregation is in-memory; disk I/O occurs
                     // once per reporting window, never on every controller input.
