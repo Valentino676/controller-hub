@@ -49,7 +49,7 @@ impl GameSessionCoordinator {
                     match message {
                         CoordinatorMessage::ProcessChanged(ProcessLifecycleChange::Started(process)) => {
                             let duplicate = active.get(&process.pid)
-                                .is_some_and(|existing| existing.executable.eq_ignore_ascii_case(&process.executable));
+                                .is_some_and(|existing| existing == &process);
                             if duplicate { continue; }
                             if active.insert(process.pid, process.clone()).is_some() {
                                 audio_sessions.remove(&process.pid);
@@ -59,9 +59,7 @@ impl GameSessionCoordinator {
                             }
                         }
                         CoordinatorMessage::ProcessChanged(ProcessLifecycleChange::Exited(process)) => {
-                            if active.get(&process.pid).is_some_and(|existing| {
-                                existing.executable.eq_ignore_ascii_case(&process.executable)
-                            }) {
+                            if active.get(&process.pid).is_some_and(|existing| existing == &process) {
                                 active.remove(&process.pid);
                                 audio_sessions.remove(&process.pid);
                             }
@@ -222,10 +220,10 @@ mod tests {
     fn matching_is_case_insensitive_and_requires_exact_executable_name() {
         let profiles = vec![profile(true)];
         assert!(profile_for_process(&profiles, &ProcessIdentity {
-            pid: 44, executable: "SAMPLE.EXE".into(),
+            pid: 44, executable: "SAMPLE.EXE".into(), started_at_100ns: 1,
         }).is_some());
         assert!(profile_for_process(&profiles, &ProcessIdentity {
-            pid: 44, executable: "sample-helper.exe".into(),
+            pid: 44, executable: "sample-helper.exe".into(), started_at_100ns: 1,
         }).is_none());
     }
 
@@ -235,14 +233,17 @@ mod tests {
         assert!(profile_for_process(&profiles, &ProcessIdentity {
             pid: 44,
             executable: "FiveM_b3095_GTAProcess.exe".into(),
+            started_at_100ns: 1,
         }).is_some());
         assert!(profile_for_process(&profiles, &ProcessIdentity {
             pid: 45,
             executable: "FiveM.exe".into(),
+            started_at_100ns: 1,
         }).is_none());
         assert!(profile_for_process(&profiles, &ProcessIdentity {
             pid: 46,
             executable: "steam.exe".into(),
+            started_at_100ns: 1,
         }).is_none());
     }
 
@@ -252,7 +253,7 @@ mod tests {
         let mut second = profile(false);
         second.id = "second-profile".into();
         second.display_name = "Second Profile".into();
-        let process = ProcessIdentity { pid: 44, executable: "sample.exe".into() };
+        let process = ProcessIdentity { pid: 44, executable: "sample.exe".into(), started_at_100ns: 1 };
 
         assert!(profile_for_process(&[first, second], &process).is_none());
     }
