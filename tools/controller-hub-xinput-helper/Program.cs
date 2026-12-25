@@ -278,10 +278,25 @@ internal static class Program
                 throw new UnauthorizedAccessException("Die HIDMaestro-Deinstallation benötigt Administratorrechte.");
             HidHideMask.EnsureHelperRuntimeIsProtected();
             HidHideMask.EnsureControllerHubAppPathIsProtected(appPath);
-            var installerDirectory = Path.GetDirectoryName(uninstallerPath)
+
+            // Never let this elevated broker execute an arbitrary path supplied
+            // by its caller. The bundled uninstaller must live below the same
+            // protected installation directory as the verified Controller Hub
+            // executable, and its own file/parent ACLs must be protected too.
+            var appDirectory = Path.GetDirectoryName(Path.GetFullPath(appPath))
+                ?? throw new InvalidOperationException("Controller-Hub-Installationsverzeichnis ist ungültig.");
+            var resourceRoot = Path.Combine(appDirectory, "resources")
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                + Path.DirectorySeparatorChar;
+            var fullUninstallerPath = Path.GetFullPath(uninstallerPath);
+            if (!fullUninstallerPath.StartsWith(resourceRoot, StringComparison.OrdinalIgnoreCase))
+                throw new UnauthorizedAccessException("HIDMaestro-Uninstaller muss aus dem geschützten Controller-Hub-Ressourcenordner stammen.");
+            HidHideMask.EnsureControllerHubAppPathIsProtected(fullUninstallerPath);
+
+            var installerDirectory = Path.GetDirectoryName(fullUninstallerPath)
                 ?? throw new InvalidOperationException("Uninstaller-Verzeichnis ist ungültig.");
             var expected = Path.GetFullPath(Path.Combine(installerDirectory, "HIDMaestroUninstall.exe"));
-            if (!string.Equals(Path.GetFullPath(uninstallerPath), expected, StringComparison.OrdinalIgnoreCase) ||
+            if (!string.Equals(Path.GetFullPath(fullUninstallerPath), expected, StringComparison.OrdinalIgnoreCase) ||
                 !File.Exists(expected) ||
                 (File.GetAttributes(expected) & FileAttributes.ReparsePoint) != 0)
                 throw new InvalidOperationException("HIDMaestro-Uninstaller ist ungültig oder nicht vertrauenswürdig.");
