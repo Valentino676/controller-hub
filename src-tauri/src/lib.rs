@@ -1034,7 +1034,6 @@ impl Default for HapticSettings {
     fn default() -> Self { Self { enabled: false, intensity: 70 } }
 }
 
-#[tauri::command]
 static HAPTIC_SETTINGS_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[tauri::command]
