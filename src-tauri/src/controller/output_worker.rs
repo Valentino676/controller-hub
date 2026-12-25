@@ -497,6 +497,10 @@ impl OutputRuntime {
                     crate::diagnostics::record_async("hid_output", &format!("output_init_failed: {error}"));
                     self.close_handle();
                     self.schedule_open_retry();
+                } else if let Err(error) = self.write_combined_rumble() {
+                    // Replay the latest game rumble state after a transient HID
+                    // output-handle recovery; the game may not send another update.
+                    crate::diagnostics::record_async("hid_output", &format!("rumble_restore_after_reconnect_failed: {error}"));
                 }
             }
             Err(error) => {
@@ -560,15 +564,16 @@ impl OutputRuntime {
         self.product_id = None;
         self.rumble_stop_at = None;
         self.vehicle_triggers = None;
-        self.game_rumble = (0, 0);
+        // Keep the latest game rumble request across transient write failures.
+        // Explicit disconnect/shutdown clears it before calling close_handle().
         self.haptic_rumble = (0, 0);
     }
 
     #[cfg(target_os = "windows")]
     fn disconnect(&mut self) {
+        self.game_rumble = (0, 0);
+        self.haptic_rumble = (0, 0);
         if self.device.is_some() {
-            self.game_rumble = (0, 0);
-            self.haptic_rumble = (0, 0);
             // Clear adaptive triggers as well as rumble before releasing a still
             // reachable controller (e.g. service shutdown or device handoff).
             // A closed HID handle alone does not guarantee that the DualSense
