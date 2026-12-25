@@ -39,7 +39,8 @@ pub fn executable_matches(pattern: &str, process: &str) -> bool {
 
 impl GameProfile {
     pub fn validate(&self) -> Result<(), &'static str> {
-        if self.id.trim().is_empty() || self.display_name.trim().is_empty()
+        if self.id.trim().is_empty() || self.id.trim() != self.id
+            || self.display_name.trim().is_empty()
             || self.id.len() > MAX_PROFILE_FIELD_BYTES
             || self.display_name.len() > MAX_PROFILE_FIELD_BYTES
         {
@@ -49,6 +50,7 @@ impl GameProfile {
             || self.executable_names.len() > MAX_EXECUTABLE_NAMES_PER_PROFILE
             || self.executable_names.iter().any(|name| {
                 name.trim().is_empty()
+                    || name.trim() != name
                     || name.len() > MAX_PROFILE_FIELD_BYTES
                     || name.contains('/')
                     || name.contains('\\')
@@ -150,6 +152,19 @@ mod tests {
     fn rejects_empty_identity() {
         let mut profile = sample();
         profile.display_name.clear();
+        assert!(profile.validate().is_err());
+    }
+
+    #[test]
+    fn rejects_padded_profile_ids_and_executable_patterns() {
+        let mut profile = sample();
+        profile.id = " gta-v".into();
+        assert!(profile.validate().is_err());
+
+        profile = sample();
+        profile.executable_names = vec![" GTA5.exe".into()];
+        assert!(profile.validate().is_err());
+        profile.executable_names = vec!["GTA5.exe ".into()];
         assert!(profile.validate().is_err());
     }
 
