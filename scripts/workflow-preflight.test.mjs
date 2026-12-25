@@ -93,6 +93,32 @@ function createReleaseFixture() {
   return directory;
 }
 
+test('rejects pre-1.0 versions from the public release channel', () => {
+  const directory = createReleaseFixture();
+  try {
+    const packagePath = join(directory, 'package.json');
+    const packageLockPath = join(directory, 'package-lock.json');
+    const tauriPath = join(directory, 'src-tauri/tauri.conf.json');
+    const cargoTomlPath = join(directory, 'src-tauri/Cargo.toml');
+    const cargoLockPath = join(directory, 'src-tauri/Cargo.lock');
+    const packageJson = JSON.parse(readFileSync(packagePath, 'utf8'));
+    const packageLock = JSON.parse(readFileSync(packageLockPath, 'utf8'));
+    packageJson.version = '0.9.9';
+    packageLock.version = '0.9.9';
+    packageLock.packages[''].version = '0.9.9';
+    writeJson(packagePath, packageJson);
+    writeJson(packageLockPath, packageLock);
+    writeJson(tauriPath, { version: '0.9.9' });
+    writeFileSync(cargoTomlPath, '[package]\\nname = "controller-hub"\\nversion = "0.9.9"\\nedition = "2021"\\n');
+    writeFileSync(cargoLockPath, '[[package]]\\nname = "controller-hub"\\nversion = "0.9.9"\\n');
+    const result = spawn(releaseScript, [], directory, { RELEASE_TAG: 'v0.9.9' });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /0\.x versions are reserved for development builds/);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test('accepts stable tag only when every manifest and lockfile agrees', () => {
   const directory = createReleaseFixture();
   try {
