@@ -184,8 +184,11 @@ mod platform {
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     stop.store(true, Ordering::Release);
-                    let _ = worker.join();
-                    Err("WASAPI-Audioaufnahme wurde innerhalb von fünf Sekunden nicht bereit.".into())
+                    // COM/WASAPI initialization may be blocked in a system call.
+                    // Do not join here: the five-second startup bound must remain
+                    // a real bound even when the platform worker cannot exit yet.
+                    drop(worker);
+                    Err("WASAPI-Audioaufnahme wurde innerhalb von fünf Sekunden nicht bereit; der Abbruch wurde angefordert.".into())
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     stop.store(true, Ordering::Release);
@@ -240,8 +243,13 @@ mod platform {
     ) {
         let mut subscribers = subscribers.lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let terminal = value.is_err();
         subscribers.retain(|subscriber| match subscriber.try_send(value.clone()) {
-            Ok(()) | Err(TrySendError::Full(_)) => true,
+            Ok(()) => true,
+            // A terminal error must never disappear behind a full feature queue.
+            // Dropping this sender lets the consumer drain queued samples and then
+            // observe Disconnected, which is handled as a terminal capture failure.
+            Err(TrySendError::Full(_)) => !terminal,
             Err(TrySendError::Disconnected(_)) => false,
         });
     }
@@ -342,6 +350,25 @@ mod platform {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn terminal_error_closes_a_full_subscriber_queue_instead_of_being_dropped() {
+            let (sender, receiver) = mpsc::sync_channel(1);
+            sender.try_send(Ok(CapturedAudioFeatures {
+                features: crate::games::audio_features::AudioFeatures {
+                    rms: 0.1, peak: 0.2, zero_crossing_rate: 0.0,
+                    spectral_centroid_hz: 100.0, dominant_frequency_hz: 100.0,
+                    low_band_energy: 0.2, mid_band_energy: 0.3,
+                    high_band_energy: 0.5, engine_like_confidence: 0.0,
+                },
+                observed_at_ms: 1,
+            })).unwrap();
+            let subscribers = Mutex::new(vec![sender]);
+            broadcast(&subscribers, Err("capture failed".into()));
+            assert!(subscribers.lock().unwrap().is_empty());
+            assert!(receiver.try_recv().is_ok());
+            assert!(matches!(receiver.try_recv(), Err(mpsc::TryRecvError::Disconnected)));
+        }
 
         #[test]
         fn subscriber_timestamps_are_relative_to_each_session_start() {
