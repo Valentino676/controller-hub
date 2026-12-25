@@ -500,6 +500,55 @@ fn respond(stream: &mut TcpStream, status: &str, origin: Option<&str>) {
 
 
 #[cfg(test)]
+mod event_core_tests {
+    use super::*;
+    use crate::games::event_core::{
+        EntityScope, EventQuality, NormalizedGameEvent, SourceTrust,
+    };
+
+    #[test]
+    fn fivem_adapter_registers_with_the_shared_game_event_contract() {
+        let (adapter, _) = adapter_registration();
+        let descriptor = adapter.descriptor();
+        assert_eq!(descriptor.adapter_id, FIVEM_ADAPTER_ID);
+        assert_eq!(descriptor.game_id, "gta-v");
+        assert!(descriptor.protocol_versions.contains(&EVENT_SCHEMA_VERSION));
+    }
+
+    #[test]
+    fn fivem_mapper_only_maps_damage_events_and_caps_unverified_intensity() {
+        let accepted = AcceptedGameEvent {
+            event: NormalizedGameEvent {
+                schema_version: EVENT_SCHEMA_VERSION,
+                event_id: Some("fivem-1".into()),
+                game_id: "gta-v".into(),
+                adapter_id: FIVEM_ADAPTER_ID.into(),
+                source_id: "fivem-client".into(),
+                sequence: Some(1),
+                occurred_at_unix_ms: Some(10_000),
+                event_type: "player.damage".into(),
+                quality: EventQuality {
+                    confidence: 1.0,
+                    trust: SourceTrust::Unverified,
+                },
+                context: EventContext::default(),
+                payload: json!({ "intensity": 0.65 }),
+            },
+            received_at_unix_ms: 10_000,
+            effective_confidence: SourceTrust::Unverified.baseline_confidence(),
+        };
+
+        let mapped = FiveMEventMapper.map_haptic(&accepted).expect("damage should map");
+        assert_eq!(mapped.kind, HapticEventKind::Damage);
+        assert!((mapped.intensity - 0.13).abs() < 0.0001);
+
+        let mut vehicle_event = accepted;
+        vehicle_event.event.event_type = "vehicle.state".into();
+        assert!(FiveMEventMapper.map_haptic(&vehicle_event).is_none());
+    }
+}
+
+#[cfg(test)]
 mod origin_tests {
     use super::{is_allowed_nui_origin, should_reset_vehicle_watchdog, VEHICLE_WATCHDOG};
     use std::time::{Duration, Instant};
