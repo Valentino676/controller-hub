@@ -202,6 +202,14 @@ internal static class Program
                     System.Threading.Volatile.Write(ref outputForwardingEnabled, 0);
                     hasPendingRumble = false;
                 }
+
+                // A disconnected or failed pipe can leave HIDMaestro holding the
+                // last submitted gamepad state. Neutralize the virtual controller
+                // locally before restoring HidHide; this must not depend on a
+                // final write from the Rust client, which may no longer be reachable.
+                if (!TryNeutralizeOutput(() => controller.SubmitState(NeutralState(profile))))
+                    Console.Error.WriteLine("XInput output could not be neutralized during helper shutdown.");
+
                 // Restore only the HidHide entries created by this session.
                 // Existing user entries and a pre-existing global cloak remain untouched.
                 try
@@ -221,6 +229,20 @@ internal static class Program
         {
             Console.Error.WriteLine(ex);
             return 1;
+        }
+    }
+
+    private static bool TryNeutralizeOutput(Action submitNeutral)
+    {
+        try
+        {
+            submitNeutral();
+            return true;
+        }
+        catch (Exception error)
+        {
+            Console.Error.WriteLine("Neutral XInput state submission failed: " + error.GetType().Name);
+            return false;
         }
     }
 
@@ -671,6 +693,10 @@ internal static class Program
             return Fail("Report-ID 0 wurde fälschlich akzeptiert.");
         if (MapDualSenseReport(report[..20], profile).HasValue)
             return Fail("Ein zu kurzer Report wurde fälschlich akzeptiert.");
+        var neutralSubmissionAttempted = false;
+        if (!TryNeutralizeOutput(() => neutralSubmissionAttempted = true) || !neutralSubmissionAttempted)
+            return Fail("Helper shutdown did not attempt local neutral output submission.");
+
         Console.WriteLine("Controller Hub XInput helper self-tests passed.");
         return 0;
     }
