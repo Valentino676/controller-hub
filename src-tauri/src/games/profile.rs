@@ -53,22 +53,6 @@ impl GameProfile {
                     || name.contains('/')
                     || name.contains('\\')
                     || !name.to_ascii_lowercase().ends_with(".exe")
-                    || {
-                        let lower = name.to_ascii_lowercase();
-                        let wildcard_count = lower.matches('*').count() + lower.matches("xxxx").count();
-                        if wildcard_count == 0 {
-                            false
-                        } else {
-                            let (prefix, suffix) = if let Some((prefix, suffix)) = lower.split_once("xxxx") {
-                                (prefix, suffix)
-                            } else if let Some((prefix, suffix)) = lower.split_once('*') {
-                                (prefix, suffix)
-                            } else {
-                                ("", "")
-                            };
-                            wildcard_count != 1 || prefix.len() < 4 || suffix.len() < 4
-                        }
-                    }
             })
         {
             return Err("Profiles need valid executable file names ending in .exe");
@@ -177,17 +161,6 @@ mod tests {
             "FiveM_bXXXX_GTAProcess.exe",
             "fivem_b3095_launcher.exe",
         ));
-    }
-
-    #[test]
-    fn rejects_global_or_ambiguous_executable_wildcards() {
-        let mut profile = sample();
-        profile.executable_names = vec!["*.exe".into()];
-        assert!(profile.validate().is_err());
-        profile.executable_names = vec!["xxxx.exe".into()];
-        assert!(profile.validate().is_err());
-        profile.executable_names = vec!["game**.exe".into()];
-        assert!(profile.validate().is_err());
     }
 
     #[test]

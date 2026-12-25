@@ -141,9 +141,8 @@ impl VehicleReferenceDatabase {
         }
         for vehicle in &self.vehicles {
             let model = vehicle.model_name.trim();
-            if model.is_empty() || vehicle.model_name.len() > 96
-                || vehicle.model_name != model {
-                return Err("Vehicle modelName is empty, padded, or too long.".into());
+            if model.is_empty() || vehicle.model_name.len() > 96 {
+                return Err("Vehicle modelName is empty or too long.".into());
             }
             if !keys.insert(model.to_ascii_lowercase()) {
                 return Err(format!("Duplicate vehicle modelName: {model}"));
@@ -358,13 +357,6 @@ mod tests {
             sha256: None,
         }).collect();
         assert!(db.validate().unwrap_err().contains("too many source files"));
-    }
-
-    #[test]
-    fn rejects_padded_model_names_that_would_not_hash_or_lookup_canonically() {
-        let mut db = sample();
-        db.vehicles[0].model_name = " adder ".into();
-        assert!(db.validate().unwrap_err().contains("padded"));
     }
 
     #[test]

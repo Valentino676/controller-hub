@@ -1166,7 +1166,7 @@ fn stream_dualsense(
     let mut neutral_sent = false;
     let first_report_deadline = std::time::Instant::now() + Duration::from_secs(4);
 
-    while !stop.load(Ordering::SeqCst) {
+    'stream: while !stop.load(Ordering::SeqCst) {
         loop {
             match mapping_updates.try_recv() {
                 Ok(mapping) => {
@@ -1175,7 +1175,7 @@ fn stream_dualsense(
                         if let Some(sender) = ready_sender.take() {
                             let _ = sender.send(Err(format!("Profilaktualisierung konnte nicht an den XInput-Helper übertragen werden: {error}")));
                         }
-                        return;
+                        break 'stream;
                     }
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => break,
