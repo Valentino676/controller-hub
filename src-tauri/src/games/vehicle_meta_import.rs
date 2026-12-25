@@ -29,7 +29,7 @@ fn preflight_xml_limits(xml: &str, label: &str, max_items: usize) -> Result<(), 
         let event = reader
             .read_event()
             .map_err(|error| format!("Could not parse {label}: {error}"))?;
-        if matches!(event, Event::Eof) {
+        if matches!(&event, Event::Eof) {
             break;
         }
         events = events.saturating_add(1);
