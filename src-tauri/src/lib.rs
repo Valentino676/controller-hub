@@ -754,6 +754,23 @@ async fn label_fivem_vehicle(
     }).await.map_err(|e| e.to_string())?
 }
 
+async fn persist_game_profiles(
+    app: &tauri::AppHandle,
+    profiles: Vec<games::profile::GameProfile>,
+) -> Result<(), String> {
+    let dir = app.path().app_config_dir().map_err(|error| error.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+        games::profile::validate_profiles(&profiles)?;
+        std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+        let file = dir.join("profiles.json");
+        let raw = serde_json::to_vec_pretty(&profiles).map_err(|error| error.to_string())?;
+        write_file_atomically(&file, &raw)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+
 #[tauri::command]
 async fn get_game_profiles(
     app: tauri::AppHandle,
@@ -789,6 +806,7 @@ async fn set_game_audio_capture_consent(
     }
     #[cfg(feature = "fivem-telemetry")]
     let telemetry_profile_id = profile_id.clone();
+    let previous_profiles = get_game_profiles(app.clone()).await?;
     let dir = app.path().app_config_dir().map_err(|error| error.to_string())?;
     let profiles = tauri::async_runtime::spawn_blocking(move || -> Result<Vec<games::profile::GameProfile>, String> {
         std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
@@ -811,22 +829,32 @@ async fn set_game_audio_capture_consent(
         Ok(profiles)
     }).await.map_err(|error| format!("Audio-Freigabe konnte nicht gespeichert werden: {error}"))??;
 
-    // Reconcile the generic session coordinator first. Its acknowledgement
-    // guarantees that profile consent has been applied to all tracked processes
-    // before the FiveM-specific owner is updated. In particular, revoking consent
-    // must not leave a window in which a queued process-start notification can
-    // start a fresh generic capture using stale profile state.
-    let coordinator_result = sessions.update_profiles(profiles);
+    // Persistence and runtime policy must not diverge. If the coordinator cannot
+    // acknowledge the new policy, restore the previous on-disk profile snapshot.
+    if let Err(apply_error) = sessions.update_profiles(profiles.clone()) {
+        let rollback = persist_game_profiles(&app, previous_profiles.clone()).await;
+        let runtime_rollback = sessions.update_profiles(previous_profiles);
+        return Err(format!(
+            "Audio-Freigabe konnte nicht vollständig angewendet werden: {apply_error}. Persistenz-Rollback: {}; Runtime-Rollback: {}",
+            rollback.err().unwrap_or_else(|| "OK".into()),
+            runtime_rollback.err().unwrap_or_else(|| "OK".into()),
+        ));
+    }
     #[cfg(feature = "fivem-telemetry")]
-    let telemetry_result = if telemetry_profile_id == "gta-v" {
-        app.state::<games::telemetry_runtime::FiveMTelemetryRuntime>()
+    if telemetry_profile_id == "gta-v" {
+        if let Err(telemetry_error) = app.state::<games::telemetry_runtime::FiveMTelemetryRuntime>()
             .set_audio_capture_consent(enabled)
-    } else {
-        Ok(())
-    };
-    #[cfg(not(feature = "fivem-telemetry"))]
-    let telemetry_result: Result<(), String> = Ok(());
-    coordinator_result.and(telemetry_result)
+        {
+            let rollback = persist_game_profiles(&app, previous_profiles.clone()).await;
+            let runtime_rollback = sessions.update_profiles(previous_profiles);
+            return Err(format!(
+                "FiveM-Audio-Freigabe konnte nicht angewendet werden: {telemetry_error}. Persistenz-Rollback: {}; Runtime-Rollback: {}",
+                rollback.err().unwrap_or_else(|| "OK".into()),
+                runtime_rollback.err().unwrap_or_else(|| "OK".into()),
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(feature = "fivem-telemetry")]
@@ -876,6 +904,7 @@ async fn save_game_profile(
     profile: games::profile::GameProfile,
 ) -> Result<(), String> {
     profile.validate().map_err(str::to_string)?;
+    let previous_profiles = get_game_profiles(app.clone()).await?;
     let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
 
     let profiles = tauri::async_runtime::spawn_blocking(move || -> Result<Vec<games::profile::GameProfile>, String> {
@@ -917,7 +946,15 @@ async fn save_game_profile(
     // The coordinator acknowledgement closes the window in which a newly
     // discovered process could otherwise be evaluated against stale consent.
     if let Some(coordinator) = app.try_state::<games::session_coordinator::GameSessionCoordinator>() {
-        coordinator.update_profiles(profiles.clone())?;
+        if let Err(apply_error) = coordinator.update_profiles(profiles.clone()) {
+            let rollback = persist_game_profiles(&app, previous_profiles.clone()).await;
+            let runtime_rollback = coordinator.update_profiles(previous_profiles);
+            return Err(format!(
+                "Spielprofil wurde gespeichert, aber die Laufzeitübernahme ist fehlgeschlagen: {apply_error}. Persistenz-Rollback: {}; Runtime-Rollback: {}",
+                rollback.err().unwrap_or_else(|| "OK".into()),
+                runtime_rollback.err().unwrap_or_else(|| "OK".into()),
+            ));
+        }
     }
     #[cfg(target_os = "windows")]
     if let Some(monitor) = app.try_state::<games::process_lifecycle_adapter::ProcessLifecycleMonitor>() {
