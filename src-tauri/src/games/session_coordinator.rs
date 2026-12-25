@@ -169,13 +169,13 @@ fn start_audio_session(
 ) {
     match ProcessAudioFeatureMonitor::start(process.pid, process.started_at_100ns, Arc::clone(runtime)) {
         Ok(session) => {
-            sessions.insert(process_id, session);
+            sessions.insert(process.pid, session);
             crate::diagnostics::record("game_sessions", &format!("audio_capture_started:{}", process.pid));
         }
         Err(error) => {
             crate::diagnostics::record(
                 "game_sessions",
-                &format!("audio_capture_start_failed:{process_id}:{error}"),
+                &format!("audio_capture_start_failed:{}:{error}", process.pid),
             );
         }
     }
