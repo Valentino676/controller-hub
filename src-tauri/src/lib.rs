@@ -425,9 +425,9 @@ async fn install_hidhide_driver(app: tauri::AppHandle) -> Result<String, String>
         .map_err(|error| format!("HidHide-Installation konnte nicht ausgeführt werden: {error}"))?
 }
 
-#[cfg(feature = "fivem-telemetry")]
+#[cfg(feature = "xinput-compatibility")]
 #[tauri::command]
-async fn install_fivem_driver(app: tauri::AppHandle) -> Result<String, String> {
+async fn install_xinput_driver(app: tauri::AppHandle) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || controller::virtual_output::install_driver(app))
         .await
         .map_err(|error| format!("Treiberinstallation konnte nicht ausgeführt werden: {error}"))?
@@ -1169,8 +1169,7 @@ pub fn run() {
         recover_hidhide_now,
         #[cfg(feature = "fivem-telemetry")]
         start_fivem_xinput,
-        #[cfg(feature = "fivem-telemetry")]
-        install_fivem_driver,
+        install_xinput_driver,
         install_hidhide_driver,
         #[cfg(feature = "fivem-telemetry")]
         stop_fivem_xinput,
