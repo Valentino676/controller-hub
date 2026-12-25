@@ -1109,6 +1109,10 @@ impl HidRuntime {
             }
             Err(error) => {
                 self.last_error = Some(format!("DualSense-Eingabe fehlgeschlagen: {error}"));
+                // A failed read invalidates the previously enumerated device
+                // snapshot as well as the active handle. Do not report a stale
+                // controller as connected while the immediate rescan is pending.
+                self.devices.clear();
                 self.clear_active_device();
                 self.next_scan = Instant::now();
             }
