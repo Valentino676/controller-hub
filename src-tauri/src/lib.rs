@@ -1037,28 +1037,49 @@ pub fn run() {
         }
         #[cfg(windows)]
         {
-            let (profiles, executable_names) = match app.path().app_config_dir() {
+            let profiles = match app.path().app_config_dir() {
                 Ok(config_dir) => {
                     let profiles_path = config_dir.join("profiles.json");
-                    let profiles = std::fs::read_to_string(&profiles_path)
-                        .ok()
-                        .and_then(|raw| serde_json::from_str::<Vec<games::profile::GameProfile>>(&raw).ok())
-                        .unwrap_or_else(games::profile::default_profiles);
-                    let executable_names = profiles.iter()
-                        .flat_map(|profile| profile.executable_names.iter().cloned())
-                        .collect::<Vec<_>>();
-                    (profiles, executable_names)
+                    if !profiles_path.exists() {
+                        games::profile::default_profiles()
+                    } else {
+                        match read_bounded_text(&profiles_path, MAX_PROFILE_STORE_BYTES)
+                            .and_then(|raw| {
+                                serde_json::from_str::<Vec<games::profile::GameProfile>>(&raw)
+                                    .map_err(|error| format!("Profile JSON ist ungültig: {error}"))
+                            })
+                            .and_then(|profiles| {
+                                games::profile::validate_profiles(&profiles)?;
+                                Ok(profiles)
+                            })
+                        {
+                            Ok(profiles) => profiles,
+                            Err(error) => {
+                                diagnostics::record(
+                                    "process_lifecycle",
+                                    &format!("profile_store_rejected; using defaults: {error}"),
+                                );
+                                games::profile::default_profiles()
+                            }
+                        }
+                    }
                 }
                 Err(error) => {
                     // Process tracking is optional; a config-path failure must
                     // not prevent the controller app itself from starting.
                     diagnostics::record(
                         "process_lifecycle",
-                        &format!("config_dir_unavailable:{error}"),
+                        &format!("config_dir_unavailable; using default profiles: {error}"),
                     );
-                    (games::profile::default_profiles(), Vec::new())
+                    games::profile::default_profiles()
                 }
             };
+            // Derive process-monitor targets from the same validated profile set
+            // given to the session coordinator. Even if the config directory is
+            // unavailable, default profiles must remain discoverable.
+            let executable_names = profiles.iter()
+                .flat_map(|profile| profile.executable_names.iter().cloned())
+                .collect::<Vec<_>>();
             let runtime = app.state::<std::sync::Arc<controller::game_event_runtime::GameEventRuntime>>()
                 .inner().clone();
 
