@@ -307,6 +307,10 @@ mod windows_source {
         high: u32,
     }
 
+    pub(super) fn process_identity_is_current(process_id: u32, started_at_100ns: u64) -> bool {
+        process_creation_time(process_id) == Some(started_at_100ns)
+    }
+
     fn process_creation_time(process_id: u32) -> Option<u64> {
         const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
         let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process_id) };
@@ -532,4 +536,9 @@ pub use windows_source::ProcessLifecycleMonitor;
 #[cfg(windows)]
 pub fn enumerate_running_processes() -> Result<Vec<ProcessIdentity>, String> {
     windows_source::snapshot_processes()
+}
+
+#[cfg(windows)]
+pub fn process_identity_is_current(process_id: u32, started_at_100ns: u64) -> bool {
+    windows_source::process_identity_is_current(process_id, started_at_100ns)
 }
