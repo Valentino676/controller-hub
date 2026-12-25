@@ -54,6 +54,7 @@ jobs:
         run: npm run build
         env:
           VITE_FIVEM_ENABLED: ${{ (github.ref_name == 'dev' || github.base_ref == 'dev' || github.base_ref == 'feature/fivem-enhanced-telemetry-haptics' || github.ref_name == 'feature/fivem-audio-telemetry-prototype' || github.ref_name == 'feature/gta-legacy-vehicle-reference') && 'true' || 'false' }}
+          VITE_XINPUT_ENABLED: ${{ (github.ref_name == 'dev' || github.base_ref == 'dev' || github.ref_name == 'feature/universal-controller-compatibility' || github.head_ref == 'feature/universal-controller-compatibility' || github.base_ref == 'feature/fivem-enhanced-telemetry-haptics' || github.ref_name == 'feature/fivem-audio-telemetry-prototype' || github.ref_name == 'feature/gta-legacy-vehicle-reference') && 'true' || 'false' }}
 
       - name: Run Rust tests for all supported feature sets
         run: |
@@ -64,6 +65,9 @@ jobs:
       - name: Build universal controller compatibility Windows installer
         if: github.head_ref == 'feature/universal-controller-compatibility' || github.ref_name == 'feature/universal-controller-compatibility'
         run: npm run tauri build -- --config src-tauri/tauri.compatibility-test.conf.json --features xinput-compatibility --bundles nsis
+        env:
+          VITE_XINPUT_ENABLED: "true"
+          VITE_FIVEM_ENABLED: "false"
 
       - name: Upload universal controller compatibility installer
         if: github.head_ref == 'feature/universal-controller-compatibility' || github.ref_name == 'feature/universal-controller-compatibility'
@@ -88,6 +92,9 @@ jobs:
       - name: Build development FiveM test installer
         if: github.ref_name == 'dev' || github.base_ref == 'dev' || github.base_ref == 'feature/fivem-enhanced-telemetry-haptics' || github.ref_name == 'feature/fivem-audio-telemetry-prototype' || github.ref_name == 'feature/gta-legacy-vehicle-reference'
         run: npm run tauri build -- --config src-tauri/tauri.fivem-test.conf.json --features fivem-xinput --bundles nsis
+        env:
+          VITE_XINPUT_ENABLED: "true"
+          VITE_FIVEM_ENABLED: "true"
 
       - name: Upload generic development Windows installer
         if: github.ref_name == 'feature/universal-learning-engine' || github.ref_name == 'feature/learning-host-lifecycle' || github.ref_name == 'feature/hid-output-completion' || github.base_ref == 'feature/universal-learning-engine' || github.base_ref == 'feature/learning-host-lifecycle' || github.base_ref == 'feature/hid-output-completion'
