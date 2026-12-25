@@ -43,12 +43,12 @@ fn preflight_xml_limits(xml: &str, label: &str, max_items: usize) -> Result<(), 
                 if depth > MAX_XML_DEPTH {
                     return Err(format!("{label} exceeds the maximum XML nesting depth of {MAX_XML_DEPTH}."));
                 }
-                if element.local_name().as_ref() == b"Item" {
+                if element.local_name().as_ref() == "Item" {
                     items = items.saturating_add(1);
                 }
             }
             Event::Empty(element) => {
-                if element.local_name().as_ref() == b"Item" {
+                if element.local_name().as_ref() == "Item" {
                     items = items.saturating_add(1);
                 }
             }
