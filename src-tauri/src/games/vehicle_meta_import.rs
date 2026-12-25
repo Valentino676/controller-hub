@@ -14,6 +14,61 @@ use std::collections::HashMap;
 const MAX_XML_BYTES: usize = 32 * 1024 * 1024;
 const MAX_VEHICLES: usize = 20_000;
 const MAX_HANDLING_ENTRIES: usize = 20_000;
+const MAX_XML_DEPTH: usize = 64;
+const MAX_XML_EVENTS: usize = 1_000_000;
+
+fn preflight_xml_limits(xml: &str, label: &str, max_items: usize) -> Result<(), String> {
+    use quick_xml::events::Event;
+
+    let mut reader = quick_xml::Reader::from_str(xml);
+    let mut depth = 0usize;
+    let mut events = 0usize;
+    let mut items = 0usize;
+
+    loop {
+        let event = reader
+            .read_event()
+            .map_err(|error| format!("Could not parse {label}: {error}"))?;
+        if matches!(event, Event::Eof) {
+            break;
+        }
+        events = events.saturating_add(1);
+        if events > MAX_XML_EVENTS {
+            return Err(format!("{label} exceeds the {MAX_XML_EVENTS} XML event safety limit."));
+        }
+
+        match event {
+            Event::Start(element) => {
+                depth = depth.saturating_add(1);
+                if depth > MAX_XML_DEPTH {
+                    return Err(format!("{label} exceeds the maximum XML nesting depth of {MAX_XML_DEPTH}."));
+                }
+                if element.local_name().as_ref() == b"Item" {
+                    items = items.saturating_add(1);
+                }
+            }
+            Event::Empty(element) => {
+                if element.local_name().as_ref() == b"Item" {
+                    items = items.saturating_add(1);
+                }
+            }
+            Event::End(_) => {
+                depth = depth.checked_sub(1)
+                    .ok_or_else(|| format!("{label} contains an unmatched closing element."))?;
+            }
+            _ => {}
+        }
+
+        if items > max_items {
+            return Err(format!("{label} contains more than {max_items} Item entries."));
+        }
+    }
+
+    if depth != 0 {
+        return Err(format!("{label} contains unclosed XML elements."));
+    }
+    Ok(())
+}
 
 fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
@@ -155,17 +210,16 @@ pub fn import_vehicle_meta(
         return Err("Both vehicles.meta and handling.meta must contain XML.".into());
     }
 
+    // Preflight the XML stream before Serde materializes its Vec-backed
+    // collections. Post-deserialization length checks alone are too late to
+    // prevent an input with millions of tiny Item nodes from allocating heavily.
+    preflight_xml_limits(vehicles_xml, "vehicles.meta", MAX_VEHICLES)?;
+    preflight_xml_limits(handling_xml, "handling.meta", MAX_HANDLING_ENTRIES)?;
+
     let vehicles: VehiclesRoot = quick_xml::de::from_str(vehicles_xml)
         .map_err(|error| format!("Could not parse vehicles.meta: {error}"))?;
     let handling: HandlingRoot = quick_xml::de::from_str(handling_xml)
         .map_err(|error| format!("Could not parse handling.meta: {error}"))?;
-
-    if handling.handling_data.items.len() > MAX_HANDLING_ENTRIES {
-        return Err("handling.meta contains more than 20,000 handling entries.".into());
-    }
-    if vehicles.init_datas.items.len() > MAX_VEHICLES {
-        return Err("vehicles.meta contains more than 20,000 vehicle entries.".into());
-    }
 
     let mut handling_by_name = HashMap::with_capacity(handling.handling_data.items.len());
     for entry in handling.handling_data.items {
@@ -286,6 +340,28 @@ mod tests {
         let huge = "x".repeat(MAX_XML_BYTES + 1);
         let error = import_vehicle_meta(&huge, HANDLING, "vehicles.meta", "handling.meta").unwrap_err();
         assert!(error.contains("32 MiB"));
+    }
+
+    #[test]
+    fn rejects_oversized_vehicle_item_collections_before_deserialization() {
+        let entries = (0..=MAX_VEHICLES)
+            .map(|index| format!("<Item><modelName>VEHICLE_{index}</modelName></Item>"))
+            .collect::<String>();
+        let oversized = format!("<CVehicleModelInfo__InitDataList><InitDatas>{entries}</InitDatas></CVehicleModelInfo__InitDataList>");
+        let error = import_vehicle_meta(&oversized, HANDLING, "vehicles.meta", "handling.meta").unwrap_err();
+        assert!(error.contains("20,000 Item entries"));
+    }
+
+    #[test]
+    fn rejects_excessive_xml_nesting_before_deserialization() {
+        let nested = format!(
+            "{}<Item>{}</Item>{}",
+            "<Root>".repeat(MAX_XML_DEPTH + 1),
+            "x",
+            "</Root>".repeat(MAX_XML_DEPTH + 1)
+        );
+        let error = import_vehicle_meta(&nested, HANDLING, "vehicles.meta", "handling.meta").unwrap_err();
+        assert!(error.contains("nesting depth"));
     }
 
     #[test]
