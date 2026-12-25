@@ -384,7 +384,7 @@ mod windows_source {
                     let baseline_allowlist = worker_tracked.read()
                         .unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
                     let baseline = baseline.into_iter()
-                        .filter(|process| baseline_allowlist.contains(&process.executable.to_ascii_lowercase()))
+                        .filter(|process| matches_tracked_executable(&baseline_allowlist, &process.executable))
                         .collect::<Vec<_>>();
                     // Existing processes establish the initial session state but
                     // do not create synthetic process.started Event Core events.
