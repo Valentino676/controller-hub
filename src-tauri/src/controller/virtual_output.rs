@@ -520,7 +520,7 @@ function Protect-Directory([string]$path) {
         if ($existingOwner -ne 'S-1-5-32-544' -or -not $existingAcl.AreAccessRulesProtected) {
             throw "Existing protected directory has an untrusted owner or ACL: $path"
         }
-        $untrustedSids = @('S-1-1-0', 'S-1-5-32-545', 'S-1-5-11')
+        $trustedWriters = @('S-1-5-32-544', 'S-1-5-18', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
         $forbidden = [System.Security.AccessControl.FileSystemRights]::Write -bor
             [System.Security.AccessControl.FileSystemRights]::Modify -bor
             [System.Security.AccessControl.FileSystemRights]::FullControl -bor
@@ -532,7 +532,7 @@ function Protect-Directory([string]$path) {
             [System.Security.AccessControl.FileSystemRights]::CreateDirectories
         foreach ($rule in $existingAcl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) {
             if ($rule.AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Allow -and
-                $untrustedSids -contains $rule.IdentityReference.Value -and
+                -not ($trustedWriters -contains $rule.IdentityReference.Value) -and
                 (($rule.FileSystemRights -band $forbidden) -ne 0)) {
                 throw "Existing protected directory is writable by an untrusted user: $path"
             }
@@ -588,7 +588,7 @@ function Assert-TrustedSourcePath([string]$path, [string]$appPath) {
         throw 'Bundled helper source is not under the same protected Program Files root as Controller Hub.'
     }
 
-    $untrustedSids = @('S-1-1-0', 'S-1-5-32-545', 'S-1-5-11')
+    $trustedWriters = @('S-1-5-32-544', 'S-1-5-18', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
     $forbidden = [System.Security.AccessControl.FileSystemRights]::Write -bor
         [System.Security.AccessControl.FileSystemRights]::Modify -bor
         [System.Security.AccessControl.FileSystemRights]::FullControl -bor
@@ -608,7 +608,7 @@ function Assert-TrustedSourcePath([string]$path, [string]$appPath) {
         $acl = Get-Acl -LiteralPath $currentPath
         foreach ($rule in $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) {
             if ($rule.AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Allow -and
-                $untrustedSids -contains $rule.IdentityReference.Value -and
+                -not ($trustedWriters -contains $rule.IdentityReference.Value) -and
                 (($rule.FileSystemRights -band $forbidden) -ne 0)) {
                 throw "Bundled helper source path is writable by an untrusted user: $currentPath"
             }
@@ -1003,7 +1003,7 @@ function Protect-Directory([string]$path) {
         if ($existingOwner -ne 'S-1-5-32-544' -or -not $existingAcl.AreAccessRulesProtected) {
             throw "Existing protected directory has an untrusted owner or ACL: $path"
         }
-        $untrustedSids = @('S-1-1-0', 'S-1-5-32-545', 'S-1-5-11')
+        $trustedWriters = @('S-1-5-32-544', 'S-1-5-18', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
         $forbidden = [System.Security.AccessControl.FileSystemRights]::Write -bor
             [System.Security.AccessControl.FileSystemRights]::Modify -bor
             [System.Security.AccessControl.FileSystemRights]::FullControl -bor
@@ -1015,7 +1015,7 @@ function Protect-Directory([string]$path) {
             [System.Security.AccessControl.FileSystemRights]::CreateDirectories
         foreach ($rule in $existingAcl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) {
             if ($rule.AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Allow -and
-                $untrustedSids -contains $rule.IdentityReference.Value -and
+                -not ($trustedWriters -contains $rule.IdentityReference.Value) -and
                 (($rule.FileSystemRights -band $forbidden) -ne 0)) {
                 throw "Existing protected directory is writable by an untrusted user: $path"
             }
