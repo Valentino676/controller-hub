@@ -108,6 +108,28 @@ internal static class HidHideMask
         }
     }
 
+    public static bool SelfTestRejectsUnprotectedInstallerPath()
+    {
+        var path = Path.Combine(Path.GetTempPath(), "controller-hub-untrusted-installer-" + Guid.NewGuid().ToString("N") + ".exe");
+        try
+        {
+            File.WriteAllBytes(path, new byte[] { 0x4d, 0x5a });
+            try
+            {
+                EnsureControllerHubAppPathIsProtected(path);
+                return false;
+            }
+            catch (InvalidOperationException)
+            {
+                return true;
+            }
+        }
+        finally
+        {
+            try { File.Delete(path); } catch { }
+        }
+    }
+
     public static bool SelfTestRejectsUnprotectedRecoveryDirectory()
     {
         var directory = Path.Combine(
