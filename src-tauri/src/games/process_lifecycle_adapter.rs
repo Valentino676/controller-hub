@@ -156,6 +156,36 @@ mod tests {
     }
 
     #[test]
+    fn detects_pid_reuse_when_executable_name_is_unchanged() {
+        let mut tracker = ProcessLifecycleTracker::default();
+        tracker.update([ProcessIdentity {
+            pid: 10,
+            executable: "game.exe".into(),
+            started_at_100ns: 100,
+        }]);
+
+        assert_eq!(
+            tracker.update([ProcessIdentity {
+                pid: 10,
+                executable: "game.exe".into(),
+                started_at_100ns: 200,
+            }]),
+            vec![
+                ProcessLifecycleChange::Exited(ProcessIdentity {
+                    pid: 10,
+                    executable: "game.exe".into(),
+                    started_at_100ns: 100,
+                }),
+                ProcessLifecycleChange::Started(ProcessIdentity {
+                    pid: 10,
+                    executable: "game.exe".into(),
+                    started_at_100ns: 200,
+                }),
+            ],
+        );
+    }
+
+    #[test]
     fn ignores_zero_pid_and_empty_executable() {
         let mut tracker = ProcessLifecycleTracker::default();
         assert!(tracker.update([process(0, "system.exe"), process(11, "")]).is_empty());
