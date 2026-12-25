@@ -586,7 +586,7 @@ Protect-File $pidFile
         }
     };
 
-    let hello = match read_pipe_line(&mut pipe) {
+    let hello = match read_pipe_line(&mut pipe, Duration::from_secs(10)) {
         Ok(hello) => hello,
         Err(error) => {
             drop(pipe);
@@ -623,7 +623,7 @@ Protect-File $pidFile
         return Err("Die Prozess-ID des Helper-Pipes stimmt nicht mit dem gestarteten Prozess überein. Verbindung wurde verworfen.".into());
     }
 
-    let response = match read_pipe_line(&mut pipe) {
+    let response = match read_pipe_line(&mut pipe, Duration::from_secs(180)) {
         Ok(response) => response,
         Err(error) => {
             drop(pipe);
@@ -999,19 +999,56 @@ fn helper_pid_running(pid: u32) -> Result<bool, String> {
 fn helper_process_exists() -> Result<bool, String> { Ok(false) }
 
 #[cfg(target_os = "windows")]
-fn read_pipe_line(reader: &mut impl std::io::Read) -> Result<String, String> {
-    use std::io::Read;
-    let mut response = Vec::new();
+fn read_pipe_line(
+    reader: &mut std::fs::File,
+    timeout: std::time::Duration,
+) -> Result<String, String> {
+    use std::{io::Read, os::windows::io::AsRawHandle, time::Instant};
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn PeekNamedPipe(
+            pipe: *mut std::ffi::c_void,
+            buffer: *mut std::ffi::c_void,
+            buffer_size: u32,
+            bytes_read: *mut u32,
+            total_available: *mut u32,
+            bytes_left_this_message: *mut u32,
+        ) -> i32;
+    }
+
+    let deadline = Instant::now() + timeout;
+    let mut response = Vec::with_capacity(64);
     loop {
-        let mut byte = [0u8; 1];
-        reader.read_exact(&mut byte).map_err(|error| error.to_string())?;
-        if byte[0] == b'\n' {
-            return Ok(String::from_utf8_lossy(&response).trim().to_string());
+        let mut available = 0u32;
+        let success = unsafe {
+            PeekNamedPipe(
+                reader.as_raw_handle() as *mut std::ffi::c_void,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                &mut available,
+                std::ptr::null_mut(),
+            )
+        };
+        if success == 0 {
+            return Err(format!("Named-Pipe-Status konnte nicht gelesen werden: {}", std::io::Error::last_os_error()));
         }
-        if response.len() >= 2048 {
-            return Err("Ungültige Rückmeldung vom XInput-Helfer.".into());
+        if available > 0 {
+            let mut byte = [0u8; 1];
+            reader.read_exact(&mut byte).map_err(|error| error.to_string())?;
+            if byte[0] == b'\n' {
+                return Ok(String::from_utf8_lossy(&response).trim().to_string());
+            }
+            if response.len() >= 2048 {
+                return Err("Ungültige Rückmeldung vom XInput-Helfer.".into());
+            }
+            response.push(byte[0]);
+        } else if Instant::now() >= deadline {
+            return Err("Zeitüberschreitung beim Warten auf die Rückmeldung des XInput-Helfers.".into());
+        } else {
+            std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        response.push(byte[0]);
     }
 }
 
