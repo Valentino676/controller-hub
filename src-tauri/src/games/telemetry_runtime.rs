@@ -556,6 +556,21 @@ mod tests {
     }
 
     #[test]
+    fn same_pid_with_new_process_creation_time_replaces_the_telemetry_session() {
+        let runtime = FiveMTelemetryRuntime::default();
+        runtime.start(42, 1234, false).expect("first process session should start");
+        let first_started_at = runtime.session.lock().unwrap()
+            .as_ref().unwrap().started_at;
+
+        runtime.start(42, 5678, false).expect("reused PID should start a new process session");
+        let slot = runtime.session.lock().unwrap();
+        let session = slot.as_ref().unwrap();
+        assert_eq!(session.process_started_at_100ns, 5678);
+        assert!(session.started_at >= first_started_at);
+        runtime.stop().expect("telemetry should stop cleanly");
+    }
+
+    #[test]
     fn revoking_audio_consent_keeps_the_telemetry_session_alive() {
         let runtime = FiveMTelemetryRuntime::default();
         runtime.start(42, 1234, false).expect("telemetry should start without audio consent");
