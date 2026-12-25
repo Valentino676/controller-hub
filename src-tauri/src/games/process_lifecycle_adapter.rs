@@ -269,7 +269,7 @@ mod windows_source {
     }
 
     fn matches_tracked_executable(tracked: &HashSet<String>, executable: &str) -> bool {
-        tracked.iter().any(|pattern| super::profile::executable_matches(pattern, executable))
+        tracked.iter().any(|pattern| crate::games::profile::executable_matches(pattern, executable))
     }
 
     fn enumerate_processes() -> Result<Vec<ProcessIdentity>, String> {
