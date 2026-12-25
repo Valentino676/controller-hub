@@ -477,6 +477,8 @@ internal static class Program
             return Fail("HidHide-App-Ausnahmen werden nicht anhand exakter Programmdateipfade geprüft.");
         if (!HidHideMask.SelfTestFindDualSensePathsIncludesUsbAndExcludesBluetooth())
             return Fail("HidHide-Gerätefilter hat USB- und Bluetooth-DualSense nicht sicher getrennt.");
+        if (!HidHideMask.SelfTestRejectsOversizedRecoveryPathSet())
+            return Fail("HidHide-Recovery akzeptiert mehr Gerätepfade als sicher wiederhergestellt werden können.");
         if (!TryParseXInputRumble(new byte[] { 0x00, 0x04, 0x64, 0xC8, 0x00 }, out var rumbleLeft, out var rumbleRight) ||
             rumbleLeft != 100 || rumbleRight != 200 ||
             TryParseXInputRumble(new byte[] { 0x00, 0x04, 0x64 }, out _, out _))
