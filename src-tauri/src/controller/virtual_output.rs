@@ -520,6 +520,23 @@ function Protect-Directory([string]$path) {
         if ($existingOwner -ne 'S-1-5-32-544' -or -not $existingAcl.AreAccessRulesProtected) {
             throw "Existing protected directory has an untrusted owner or ACL: $path"
         }
+        $untrustedSids = @('S-1-1-0', 'S-1-5-32-545', 'S-1-5-11')
+        $forbidden = [System.Security.AccessControl.FileSystemRights]::Write -bor
+            [System.Security.AccessControl.FileSystemRights]::Modify -bor
+            [System.Security.AccessControl.FileSystemRights]::FullControl -bor
+            [System.Security.AccessControl.FileSystemRights]::ChangePermissions -bor
+            [System.Security.AccessControl.FileSystemRights]::TakeOwnership -bor
+            [System.Security.AccessControl.FileSystemRights]::Delete -bor
+            [System.Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor
+            [System.Security.AccessControl.FileSystemRights]::CreateFiles -bor
+            [System.Security.AccessControl.FileSystemRights]::CreateDirectories
+        foreach ($rule in $existingAcl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) {
+            if ($rule.AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Allow -and
+                $untrustedSids -contains $rule.IdentityReference.Value -and
+                (($rule.FileSystemRights -band $forbidden) -ne 0)) {
+                throw "Existing protected directory is writable by an untrusted user: $path"
+            }
+        }
     } else {
         [System.IO.Directory]::CreateDirectory($path) | Out-Null
     }
@@ -985,6 +1002,23 @@ function Protect-Directory([string]$path) {
         $existingOwner = $existingAcl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
         if ($existingOwner -ne 'S-1-5-32-544' -or -not $existingAcl.AreAccessRulesProtected) {
             throw "Existing protected directory has an untrusted owner or ACL: $path"
+        }
+        $untrustedSids = @('S-1-1-0', 'S-1-5-32-545', 'S-1-5-11')
+        $forbidden = [System.Security.AccessControl.FileSystemRights]::Write -bor
+            [System.Security.AccessControl.FileSystemRights]::Modify -bor
+            [System.Security.AccessControl.FileSystemRights]::FullControl -bor
+            [System.Security.AccessControl.FileSystemRights]::ChangePermissions -bor
+            [System.Security.AccessControl.FileSystemRights]::TakeOwnership -bor
+            [System.Security.AccessControl.FileSystemRights]::Delete -bor
+            [System.Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor
+            [System.Security.AccessControl.FileSystemRights]::CreateFiles -bor
+            [System.Security.AccessControl.FileSystemRights]::CreateDirectories
+        foreach ($rule in $existingAcl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) {
+            if ($rule.AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Allow -and
+                $untrustedSids -contains $rule.IdentityReference.Value -and
+                (($rule.FileSystemRights -band $forbidden) -ne 0)) {
+                throw "Existing protected directory is writable by an untrusted user: $path"
+            }
         }
     } else {
         [System.IO.Directory]::CreateDirectory($path) | Out-Null
