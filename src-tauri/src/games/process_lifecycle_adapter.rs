@@ -298,6 +298,12 @@ mod windows_source {
             kernel: *mut FileTime,
             user: *mut FileTime,
         ) -> i32;
+        fn QueryFullProcessImageNameW(
+            process: *mut c_void,
+            flags: u32,
+            image_name: *mut u16,
+            size: *mut u32,
+        ) -> i32;
     }
 
     #[repr(C)]
@@ -308,27 +314,66 @@ mod windows_source {
     }
 
     pub(super) fn process_identity_is_current(process_id: u32, started_at_100ns: u64) -> bool {
-        process_creation_time(process_id) == Some(started_at_100ns)
+        process_identity_details(process_id).is_some_and(|(created_at, _)| created_at == started_at_100ns)
     }
 
-    fn process_creation_time(process_id: u32) -> Option<u64> {
+    /// Read the creation time and image path through the same process handle.
+    /// A Toolhelp snapshot can outlive its process: if Windows reuses that PID
+    /// before OpenProcess, combining the snapshot's old executable name with
+    /// the new process's creation time would manufacture a false identity.
+    fn process_identity_details(process_id: u32) -> Option<(u64, String)> {
         const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
         let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process_id) };
         if handle.is_null() {
             return None;
         }
+
         let mut creation = FileTime::default();
         let mut exit = FileTime::default();
         let mut kernel = FileTime::default();
         let mut user = FileTime::default();
-        let success = unsafe {
+        let times_ok = unsafe {
             GetProcessTimes(handle, &mut creation, &mut exit, &mut kernel, &mut user)
         };
+
+        let mut image = vec![0u16; 32_768];
+        let mut image_length = image.len() as u32;
+        let image_ok = unsafe {
+            QueryFullProcessImageNameW(handle, 0, image.as_mut_ptr(), &mut image_length)
+        };
         unsafe { CloseHandle(handle); }
-        if success == 0 {
+
+        if times_ok == 0 || image_ok == 0 || image_length == 0 || image_length as usize > image.len() {
             return None;
         }
-        Some(((creation.high as u64) << 32) | creation.low as u64)
+        let executable_path = String::from_utf16_lossy(&image[..image_length as usize]);
+        Some((
+            ((creation.high as u64) << 32) | creation.low as u64,
+            executable_path,
+        ))
+    }
+
+    fn snapshot_name_matches(snapshot_name: &str, actual_path: &str) -> bool {
+        std::path::Path::new(actual_path)
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case(snapshot_name))
+    }
+
+    #[cfg(test)]
+    mod identity_tests {
+        use super::snapshot_name_matches;
+
+        #[test]
+        fn snapshot_executable_must_match_the_opened_process_image() {
+            assert!(snapshot_name_matches(
+                "FiveM_b3095_GTAProcess.exe",
+                r"C:\Games\FiveM_b3095_GTAProcess.exe",
+            ));
+            assert!(!snapshot_name_matches(
+                "FiveM_b3095_GTAProcess.exe",
+                r"C:\Games\unrelated.exe",
+            ));
+        }
     }
 
     pub(super) fn snapshot_processes() -> Result<Vec<ProcessIdentity>, String> {
@@ -368,12 +413,18 @@ mod windows_source {
                 // Windows can reuse both after a process exits between polls.
                 // Skip processes whose creation time cannot be verified rather
                 // than silently treating an ambiguous identity as trustworthy.
-                if let Some(started_at_100ns) = process_creation_time(entry.process_id) {
-                    processes.push(ProcessIdentity {
-                        pid: entry.process_id,
-                        executable,
-                        started_at_100ns,
-                    });
+                if let Some((started_at_100ns, actual_path)) = process_identity_details(entry.process_id) {
+                    // The PID may have been reused after Toolhelp captured its
+                    // executable name. Require the opened process image to match
+                    // that snapshot entry before tracking it or granting profile
+                    // consent to the process.
+                    if snapshot_name_matches(&executable, &actual_path) {
+                        processes.push(ProcessIdentity {
+                            pid: entry.process_id,
+                            executable,
+                            started_at_100ns,
+                        });
+                    }
                 }
             }
             ok = unsafe { Process32NextW(snapshot, &mut entry) } != 0;
