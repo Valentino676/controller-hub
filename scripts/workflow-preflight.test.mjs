@@ -228,6 +228,16 @@ test('development updates require an explicit publish marker or manual dispatch'
   );
 });
 
+test('manual development dispatch validates without publishing by default', () => {
+  const workflow = readFileSync(resolve('.github/workflows/dev-update.yml'), 'utf8');
+  assert.match(
+    workflow,
+    /validate-development-dispatch:\s*\r?\n[\s\S]*?if: github\.event_name == 'workflow_dispatch' && inputs\.publish != true/,
+  );
+  assert.match(workflow, /validate-development-dispatch:[\s\S]*?cargo test --locked --manifest-path src-tauri\/Cargo\.toml --features fivem-xinput/);
+  assert.match(workflow, /publish-development-update:[\s\S]*?inputs\.publish == true/);
+});
+
 test('development publish workflow ends cleanly after recording its version tag', () => {
   const workflow = readFileSync(resolve('.github/workflows/dev-update.yml'), 'utf8').trimEnd();
   assert.ok(workflow.endsWith('git push origin $tag'), 'workflow must end after pushing the version tag');
