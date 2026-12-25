@@ -174,9 +174,47 @@ pub struct VirtualOutputState {
     lifecycle: Arc<Mutex<()>>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ProfileMapping {
+    left_deadzone: f32,
+    right_deadzone: f32,
+    invert_x: bool,
+    invert_y: bool,
+}
+
+impl From<&crate::games::profile::GameProfile> for ProfileMapping {
+    fn from(profile: &crate::games::profile::GameProfile) -> Self {
+        Self {
+            left_deadzone: profile.deadzone_left,
+            right_deadzone: profile.deadzone_right,
+            invert_x: profile.invert_x,
+            invert_y: profile.invert_y,
+        }
+    }
+}
+
+impl ProfileMapping {
+    fn control_frame(self) -> [u8; 64] {
+        let line = format!(
+            "CONFIG:{:.6}:{:.6}:{}:{}",
+            self.left_deadzone,
+            self.right_deadzone,
+            u8::from(self.invert_x),
+            u8::from(self.invert_y),
+        );
+        let mut frame = [0u8; 64];
+        frame[0] = 0x7f;
+        let bytes = line.as_bytes();
+        let length = bytes.len().min(frame.len() - 1);
+        frame[1..1 + length].copy_from_slice(&bytes[..length]);
+        frame
+    }
+}
+
 struct Session {
     stop: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
+    mapping_updates: Option<std::sync::mpsc::Sender<ProfileMapping>>,
     helper_pid: u32,
     mask_state_path: std::path::PathBuf,
 }
@@ -191,6 +229,20 @@ impl VirtualOutputState {
         // UI status reads must remain in-memory and non-blocking. Process safety
         // checks are performed only by explicit start/stop/update operations.
         owned_session_running
+    }
+
+    pub fn update_profile(&self, profile: &crate::games::profile::GameProfile) -> Result<(), String> {
+        profile.validate().map_err(str::to_string)?;
+        let guard = self.session.lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let session = guard.as_ref().ok_or_else(|| "XInput-Kompatibilität läuft nicht.".to_string())?;
+        if session.worker.as_ref().is_none_or(|worker| worker.is_finished()) {
+            return Err("Die XInput-Sitzung ist nicht mehr aktiv; Profiländerung wurde nicht übertragen.".into());
+        }
+        let sender = session.mapping_updates.as_ref()
+            .ok_or_else(|| "Die laufende XInput-Sitzung unterstützt keine Profilaktualisierung.".to_string())?;
+        sender.send(ProfileMapping::from(profile))
+            .map_err(|_| "Der XInput-Datenstream hat Profilaktualisierungen nicht mehr angenommen.".to_string())
     }
 
     pub fn stop(&self) -> Result<(), String> {
@@ -239,6 +291,7 @@ fn retain_helper_session(state: &VirtualOutputState, helper_pid: u32, mask_state
         *current = Some(Session {
             stop: Arc::new(AtomicBool::new(true)),
             worker: None,
+            mapping_updates: None,
             helper_pid,
             mask_state_path: mask_state_path.to_path_buf(),
         });
@@ -677,8 +730,9 @@ Protect-File $pidFile
     let worker_stop = Arc::clone(&stop);
     let controller = controller.clone();
     let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(), String>>(1);
+    let (mapping_tx, mapping_rx) = std::sync::mpsc::channel();
     let worker = std::thread::spawn(move || {
-        stream_dualsense(pipe, controller, worker_stop, ready_tx);
+        stream_dualsense(pipe, controller, worker_stop, mapping_rx, ready_tx);
     });
 
     match ready_rx.recv_timeout(Duration::from_secs(5)) {
@@ -687,7 +741,13 @@ Protect-File $pidFile
                 .session
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            *current = Some(Session { stop, worker: Some(worker), helper_pid, mask_state_path: mask_state.clone() });
+            *current = Some(Session {
+                stop,
+                worker: Some(worker),
+                mapping_updates: Some(mapping_tx),
+                helper_pid,
+                mask_state_path: mask_state.clone(),
+            });
             Ok(format!("XInput-Bridge gestartet. HIDMaestro-Treiberstatus: {driver_outcome}. Bitte den virtuellen Controller in Windows und anschließend im Spiel prüfen."))
         }
         Ok(Err(error)) => {
@@ -1094,6 +1154,7 @@ fn stream_dualsense(
     mut pipe: std::fs::File,
     controller: ControllerService,
     stop: Arc<AtomicBool>,
+    mapping_updates: std::sync::mpsc::Receiver<ProfileMapping>,
     ready: std::sync::mpsc::SyncSender<Result<(), String>>,
 ) {
     use std::{io::Write, time::Duration};
@@ -1106,6 +1167,21 @@ fn stream_dualsense(
     let first_report_deadline = std::time::Instant::now() + Duration::from_secs(4);
 
     while !stop.load(Ordering::SeqCst) {
+        loop {
+            match mapping_updates.try_recv() {
+                Ok(mapping) => {
+                    if let Err(error) = pipe.write_all(&mapping.control_frame()) {
+                        crate::diagnostics::record_async("xinput_bridge", &format!("profile_update_pipe_failed: {error}"));
+                        if let Some(sender) = ready_sender.take() {
+                            let _ = sender.send(Err(format!("Profilaktualisierung konnte nicht an den XInput-Helper übertragen werden: {error}")));
+                        }
+                        return;
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
+            }
+        }
         if let Err(error) = poll_helper_rumble(&mut pipe, &controller) {
             crate::diagnostics::record_async("xinput_bridge", &format!("helper_rumble_pipe_failed: {error}"));
             if let Some(sender) = ready_sender.take() {
@@ -1424,6 +1500,20 @@ mod per_machine_install_tests {
 #[cfg(test)]
 mod tests {
     use super::{parse_helper_rumble_line, retain_helper_session, VirtualOutputState};
+
+    #[test]
+    fn profile_mapping_uses_a_fixed_size_control_frame() {
+        let mapping = super::ProfileMapping {
+            left_deadzone: 0.20,
+            right_deadzone: 0.30,
+            invert_x: true,
+            invert_y: false,
+        };
+        let frame = mapping.control_frame();
+        assert_eq!(frame.len(), 64);
+        assert_eq!(frame[0], 0x7f);
+        assert!(std::str::from_utf8(&frame[1..]).unwrap().starts_with("CONFIG:0.200000:0.300000:1:0"));
+    }
 
     #[test]
     fn helper_rumble_protocol_accepts_only_two_motor_values() {
