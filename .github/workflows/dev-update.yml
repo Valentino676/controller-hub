@@ -139,6 +139,7 @@ jobs:
         run: npm run build
         env:
           VITE_FIVEM_ENABLED: "true"
+          VITE_XINPUT_ENABLED: "true"
       - name: Run locked Rust tests for all supported feature sets
         run: |
           cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features
@@ -233,6 +234,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           VITE_UPDATER_ENABLED: "true"
           VITE_FIVEM_ENABLED: "true"
+          VITE_XINPUT_ENABLED: "true"
         with:
           tagName: dev
           releaseName: "Controller Hub Development Channel"
