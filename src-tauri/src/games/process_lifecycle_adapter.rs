@@ -20,6 +20,9 @@ const PROCESS_SOURCE_ID: &str = "windows.process.snapshot";
 pub struct ProcessIdentity {
     pub pid: u32,
     pub executable: String,
+    /// Windows FILETIME creation timestamp (100 ns ticks since 1601-01-01).
+    /// Together with PID this distinguishes a process from a later PID reuse.
+    pub started_at_100ns: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,7 +35,7 @@ pub enum ProcessLifecycleChange {
 /// followed by a start, protecting against PID reuse.
 #[derive(Default)]
 pub struct ProcessLifecycleTracker {
-    active: BTreeMap<u32, String>,
+    active: BTreeMap<u32, ProcessIdentity>,
     sequence: u64,
 }
 
@@ -44,25 +47,19 @@ impl ProcessLifecycleTracker {
         let mut next = BTreeMap::new();
         for process in snapshot {
             if process.pid != 0 && !process.executable.is_empty() {
-                next.entry(process.pid).or_insert(process.executable);
+                next.entry(process.pid).or_insert(process);
             }
         }
 
         let mut changes = Vec::new();
-        for (pid, executable) in &self.active {
-            if next.get(pid) != Some(executable) {
-                changes.push(ProcessLifecycleChange::Exited(ProcessIdentity {
-                    pid: *pid,
-                    executable: executable.clone(),
-                }));
+        for (pid, process) in &self.active {
+            if next.get(pid) != Some(process) {
+                changes.push(ProcessLifecycleChange::Exited(process.clone()));
             }
         }
-        for (pid, executable) in &next {
-            if self.active.get(pid) != Some(executable) {
-                changes.push(ProcessLifecycleChange::Started(ProcessIdentity {
-                    pid: *pid,
-                    executable: executable.clone(),
-                }));
+        for (pid, process) in &next {
+            if self.active.get(pid) != Some(process) {
+                changes.push(ProcessLifecycleChange::Started(process.clone()));
             }
         }
         self.active = next;
@@ -91,6 +88,7 @@ impl ProcessLifecycleTracker {
                 payload: json!({
                     "pid": process.pid,
                     "executable": process.executable,
+                    "process_start_time_100ns": process.started_at_100ns,
                 }),
             }
         }).collect()
@@ -127,7 +125,7 @@ mod tests {
     use super::*;
 
     fn process(pid: u32, executable: &str) -> ProcessIdentity {
-        ProcessIdentity { pid, executable: executable.into() }
+        ProcessIdentity { pid, executable: executable.into(), started_at_100ns: 1 }
     }
 
     #[test]
@@ -262,6 +260,41 @@ mod windows_source {
         fn Process32FirstW(snapshot: *mut c_void, entry: *mut ProcessEntry32W) -> i32;
         fn Process32NextW(snapshot: *mut c_void, entry: *mut ProcessEntry32W) -> i32;
         fn CloseHandle(handle: *mut c_void) -> i32;
+        fn OpenProcess(desired_access: u32, inherit_handle: i32, process_id: u32) -> *mut c_void;
+        fn GetProcessTimes(
+            process: *mut c_void,
+            creation: *mut FileTime,
+            exit: *mut FileTime,
+            kernel: *mut FileTime,
+            user: *mut FileTime,
+        ) -> i32;
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct FileTime {
+        low: u32,
+        high: u32,
+    }
+
+    fn process_creation_time(process_id: u32) -> Option<u64> {
+        const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process_id) };
+        if handle.is_null() {
+            return None;
+        }
+        let mut creation = FileTime::default();
+        let mut exit = FileTime::default();
+        let mut kernel = FileTime::default();
+        let mut user = FileTime::default();
+        let success = unsafe {
+            GetProcessTimes(handle, &mut creation, &mut exit, &mut kernel, &mut user)
+        };
+        unsafe { CloseHandle(handle); }
+        if success == 0 {
+            return None;
+        }
+        Some(((creation.high as u64) << 32) | creation.low as u64)
     }
 
     pub(super) fn snapshot_processes() -> Result<Vec<ProcessIdentity>, String> {
@@ -297,7 +330,17 @@ mod windows_source {
             let end = entry.executable.iter().position(|unit| *unit == 0).unwrap_or(MAX_PATH);
             let executable = String::from_utf16_lossy(&entry.executable[..end]);
             if !executable.is_empty() {
-                processes.push(ProcessIdentity { pid: entry.process_id, executable });
+                // A PID plus executable name is not a stable process identity:
+                // Windows can reuse both after a process exits between polls.
+                // Skip processes whose creation time cannot be verified rather
+                // than silently treating an ambiguous identity as trustworthy.
+                if let Some(started_at_100ns) = process_creation_time(entry.process_id) {
+                    processes.push(ProcessIdentity {
+                        pid: entry.process_id,
+                        executable,
+                        started_at_100ns,
+                    });
+                }
             }
             ok = unsafe { Process32NextW(snapshot, &mut entry) } != 0;
         }
