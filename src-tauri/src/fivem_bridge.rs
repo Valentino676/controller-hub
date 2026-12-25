@@ -96,6 +96,7 @@ mod peer_auth {
     }
 
     #[repr(C)]
+    #[allow(dead_code)] // Fields not consumed by authorization still preserve the native Windows ABI layout.
     struct ProcessBasicInformation {
         exit_status: i32,
         #[cfg(target_pointer_width = "64")]
