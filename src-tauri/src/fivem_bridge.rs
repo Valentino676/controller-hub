@@ -503,7 +503,7 @@ fn respond(stream: &mut TcpStream, status: &str, origin: Option<&str>) {
 mod event_core_tests {
     use super::*;
     use crate::games::event_core::{
-        EntityScope, EventQuality, NormalizedGameEvent, SourceTrust,
+        EventQuality, NormalizedGameEvent, SourceTrust,
     };
 
     #[test]
