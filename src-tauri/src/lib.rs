@@ -763,6 +763,10 @@ async fn label_fivem_vehicle(
     runtime: State<'_, games::telemetry_runtime::FiveMTelemetryRuntime>,
     label: String,
 ) -> Result<usize, String> {
+    // Serialize labeling with telemetry stop/start and audio-consent changes.
+    // Keep the global lock order identical to start_fivem_telemetry:
+    // telemetry lifecycle first, then the learning-store mutation lock.
+    let _telemetry_guard = GTA_TELEMETRY_LIFECYCLE_LOCK.lock().await;
     let _learning_guard = GTA_LEARNING_STORE_LOCK.lock().await;
     let previous_store = runtime.learning_store()?;
     let runtime_for_learning = runtime.inner().clone();
