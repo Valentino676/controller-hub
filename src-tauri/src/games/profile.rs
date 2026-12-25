@@ -152,6 +152,18 @@ mod tests {
     }
 
     #[test]
+    fn matches_fivem_build_wildcards_case_insensitively() {
+        assert!(super::executable_matches(
+            "FiveM_bXXXX_GTAProcess.exe",
+            "fivem_b3095_gtaprocess.exe",
+        ));
+        assert!(!super::executable_matches(
+            "FiveM_bXXXX_GTAProcess.exe",
+            "fivem_b3095_launcher.exe",
+        ));
+    }
+
+    #[test]
     fn rejects_unknown_input_strategy() {
         let mut profile = sample();
         profile.preferred_strategy = "unknown".into();
