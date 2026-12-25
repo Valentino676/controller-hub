@@ -39,6 +39,18 @@ fn read_bounded_text(path: &std::path::Path, limit: u64) -> Result<String, Strin
         .map_err(|error| format!("Datei enthält ungültiges UTF-8: {error}"))
 }
 
+fn load_startup_profiles(config_dir: &std::path::Path) -> Result<Vec<games::profile::GameProfile>, String> {
+    let profiles_path = config_dir.join("profiles.json");
+    if !profiles_path.exists() {
+        return Ok(games::profile::default_profiles());
+    }
+    let raw = read_bounded_text(&profiles_path, MAX_PROFILE_STORE_BYTES)?;
+    let profiles = serde_json::from_str::<Vec<games::profile::GameProfile>>(&raw)
+        .map_err(|error| format!("Profile JSON ist ungültig: {error}"))?;
+    games::profile::validate_profiles(&profiles)?;
+    Ok(profiles)
+}
+
 fn write_file_atomically(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
     use std::io::Write;
     let parent = path.parent().ok_or_else(|| "Zieldatei besitzt keinen übergeordneten Ordner.".to_string())?;
@@ -1038,32 +1050,16 @@ pub fn run() {
         #[cfg(windows)]
         {
             let profiles = match app.path().app_config_dir() {
-                Ok(config_dir) => {
-                    let profiles_path = config_dir.join("profiles.json");
-                    if !profiles_path.exists() {
+                Ok(config_dir) => match load_startup_profiles(&config_dir) {
+                    Ok(profiles) => profiles,
+                    Err(error) => {
+                        diagnostics::record(
+                            "process_lifecycle",
+                            &format!("profile_store_rejected; using defaults: {error}"),
+                        );
                         games::profile::default_profiles()
-                    } else {
-                        match read_bounded_text(&profiles_path, MAX_PROFILE_STORE_BYTES)
-                            .and_then(|raw| {
-                                serde_json::from_str::<Vec<games::profile::GameProfile>>(&raw)
-                                    .map_err(|error| format!("Profile JSON ist ungültig: {error}"))
-                            })
-                            .and_then(|profiles| {
-                                games::profile::validate_profiles(&profiles)?;
-                                Ok(profiles)
-                            })
-                        {
-                            Ok(profiles) => profiles,
-                            Err(error) => {
-                                diagnostics::record(
-                                    "process_lifecycle",
-                                    &format!("profile_store_rejected; using defaults: {error}"),
-                                );
-                                games::profile::default_profiles()
-                            }
-                        }
                     }
-                }
+                },
                 Err(error) => {
                     // Process tracking is optional; a config-path failure must
                     // not prevent the controller app itself from starting.
@@ -1397,3 +1393,49 @@ mod atomic_file_write_tests {
         result.unwrap();
     }
 }
+
+
+#[cfg(test)]
+mod startup_profile_loading_tests {
+    use super::load_startup_profiles;
+
+    fn directory(label: &str) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "controller-hub-startup-profiles-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    #[test]
+    fn missing_profile_file_uses_discoverable_defaults() {
+        let path = directory("missing");
+        let profiles = load_startup_profiles(&path).unwrap();
+        assert!(!profiles.is_empty());
+        assert!(profiles.iter().any(|profile| !profile.executable_names.is_empty()));
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn startup_profile_loading_rejects_oversized_store() {
+        let path = directory("oversized");
+        let file = path.join("profiles.json");
+        let handle = std::fs::File::create(&file).unwrap();
+        handle.set_len(super::MAX_PROFILE_STORE_BYTES + 1).unwrap();
+        drop(handle);
+        assert!(load_startup_profiles(&path).unwrap_err().contains("Größenlimit"));
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn startup_profile_loading_rejects_invalid_profile_collections() {
+        let path = directory("invalid");
+        let file = path.join("profiles.json");
+        std::fs::write(&file, r#"[{"id":"bad","displayName":"Bad","executableNames":[],"preferredStrategy":"native_first","deadzoneLeft":0.1,"deadzoneRight":0.1,"invertX":false,"invertY":false}]"#).unwrap();
+        assert!(load_startup_profiles(&path).unwrap_err().contains("valid executable"));
+        std::fs::remove_dir_all(path).unwrap();
+    }
+}
+
