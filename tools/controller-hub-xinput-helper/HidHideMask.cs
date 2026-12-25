@@ -60,11 +60,11 @@ internal static class HidHideMask
         if (owner is null || !owner.Equals(administrators))
             throw new InvalidOperationException("HidHide-Recovery-Verzeichnis gehört nicht der lokalen Administratorgruppe.");
 
-        var untrusted = new HashSet<SecurityIdentifier>
+        var trustedWriters = new HashSet<SecurityIdentifier>
         {
-            new(WellKnownSidType.WorldSid, null),
-            new(WellKnownSidType.BuiltinUsersSid, null),
-            new(WellKnownSidType.AuthenticatedUserSid, null)
+            new(WellKnownSidType.BuiltinAdministratorsSid, null),
+            new(WellKnownSidType.LocalSystemSid, null),
+            new SecurityIdentifier("S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464")
         };
         const FileSystemRights writeRights =
             FileSystemRights.Write | FileSystemRights.Modify | FileSystemRights.FullControl |
@@ -73,7 +73,7 @@ internal static class HidHideMask
         {
             if (rule.AccessControlType == AccessControlType.Allow &&
                 rule.IdentityReference is SecurityIdentifier sid &&
-                untrusted.Contains(sid) &&
+                !trustedWriters.Contains(sid) &&
                 (rule.FileSystemRights & writeRights) != 0)
                 throw new InvalidOperationException(
                     "HidHide-Recovery-Verzeichnis erlaubt einem normalen Benutzer Schreibzugriff.");
@@ -177,11 +177,11 @@ internal static class HidHideMask
             throw new InvalidOperationException(
                 "Erhöhte Controller-Hub-Funktionen benötigen eine Per-Machine-Installation unter Program Files.");
 
-        var untrusted = new HashSet<SecurityIdentifier>
+        var trustedWriters = new HashSet<SecurityIdentifier>
         {
-            new(WellKnownSidType.WorldSid, null),
-            new(WellKnownSidType.BuiltinUsersSid, null),
-            new(WellKnownSidType.AuthenticatedUserSid, null)
+            new(WellKnownSidType.BuiltinAdministratorsSid, null),
+            new(WellKnownSidType.LocalSystemSid, null),
+            new SecurityIdentifier("S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464")
         };
         const FileSystemRights writeRights =
             FileSystemRights.Write | FileSystemRights.Modify | FileSystemRights.FullControl |
@@ -284,11 +284,11 @@ internal static class HidHideMask
         if (owner is null || !owner.Equals(administrators))
             throw new InvalidOperationException("HidHide-Recovery-Datei gehört nicht der lokalen Administratorgruppe.");
 
-        var untrusted = new HashSet<SecurityIdentifier>
+        var trustedWriters = new HashSet<SecurityIdentifier>
         {
-            new(WellKnownSidType.WorldSid, null),
-            new(WellKnownSidType.BuiltinUsersSid, null),
-            new(WellKnownSidType.AuthenticatedUserSid, null)
+            new(WellKnownSidType.BuiltinAdministratorsSid, null),
+            new(WellKnownSidType.LocalSystemSid, null),
+            new SecurityIdentifier("S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464")
         };
         const FileSystemRights writeRights =
             FileSystemRights.Write | FileSystemRights.Modify | FileSystemRights.FullControl |
@@ -297,7 +297,7 @@ internal static class HidHideMask
         {
             if (rule.AccessControlType == AccessControlType.Allow &&
                 rule.IdentityReference is SecurityIdentifier sid &&
-                untrusted.Contains(sid) &&
+                !trustedWriters.Contains(sid) &&
                 (rule.FileSystemRights & writeRights) != 0)
                 throw new InvalidOperationException(
                     "HidHide-Recovery-Datei erlaubt einem normalen Benutzer Schreibzugriff.");
