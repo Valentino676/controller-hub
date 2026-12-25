@@ -306,9 +306,11 @@ pub fn start(
     app: tauri::AppHandle,
     controller: &ControllerService,
     state: &VirtualOutputState,
+    profile: &crate::games::profile::GameProfile,
 ) -> Result<String, String> {
     use std::{
         fs::{File, OpenOptions},
+        io::Write,
         process::Command,
         sync::mpsc,
         time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -622,6 +624,17 @@ Protect-File $pidFile
         if mask_state.exists() { retain_helper_session(state, launched_pid, &mask_state); }
         return Err("Die Prozess-ID des Helper-Pipes stimmt nicht mit dem gestarteten Prozess überein. Verbindung wurde verworfen.".into());
     }
+
+    let configuration = format!(
+        "CONFIG:{:.6}:{:.6}:{}:{}\n",
+        profile.deadzone_left,
+        profile.deadzone_right,
+        u8::from(profile.invert_x),
+        u8::from(profile.invert_y),
+    );
+    pipe.write_all(configuration.as_bytes())
+        .and_then(|_| pipe.flush())
+        .map_err(|error| format!("Profilkonfiguration konnte nicht an den XInput-Helper übertragen werden: {error}"))?;
 
     let response = match read_pipe_line(&mut pipe, Duration::from_secs(180)) {
         Ok(response) => response,
@@ -1364,6 +1377,7 @@ pub fn start(
     _app: tauri::AppHandle,
     _controller: &ControllerService,
     _state: &VirtualOutputState,
+    _profile: &crate::games::profile::GameProfile,
 ) -> Result<String, String> {
     Err("Der XInput-Kompatibilitätsmodus ist nur unter Windows verfügbar.".into())
 }
