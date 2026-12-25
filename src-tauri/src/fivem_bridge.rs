@@ -303,9 +303,9 @@ fn handle_connection(stream: TcpStream, service: &ControllerService, state: &Bri
         if name.eq_ignore_ascii_case("origin") { origin = Some(value.trim().to_string()); }
     }
 
-    // This listener is for the FiveM NUI adapter only. A loopback POST from
-    // an arbitrary website must not be able to trigger local haptics (simple
-    // text/plain requests do not require a browser CORS preflight).
+    // Browser-origin filtering is only a CSRF/CORS mitigation. Native loopback
+    // clients can forge this header; it is deliberately not treated as adapter
+    // authentication or as evidence for elevating SourceTrust.
     if !origin.as_deref().is_some_and(is_allowed_nui_origin) {
         respond(reader.get_mut(), "403 Forbidden", None);
         return;
@@ -484,9 +484,9 @@ fn read_exact_bounded<R: Read>(
 }
 
 fn is_allowed_nui_origin(origin: &str) -> bool {
-    // The adapter folder/resource name is intentionally fixed. Accepting any
-    // cfx-nui-* origin would let an unrelated server resource submit localhost
-    // events and potentially trigger local haptics.
+    // Narrow browser CORS policy only. This is not authentication: any native
+    // loopback client can forge Origin, so the registered adapter remains
+    // SourceTrust::Unverified until a real credential handshake is implemented.
     origin == "https://cfx-nui-fivem-resource"
 }
 
@@ -586,7 +586,7 @@ mod origin_tests {
     }
 
     #[test]
-    fn accepts_only_plain_fivem_nui_resource_origins() {
+    fn browser_origin_filter_accepts_only_the_expected_fivem_nui_origin() {
         assert!(is_allowed_nui_origin("https://cfx-nui-fivem-resource"));
         assert!(!is_allowed_nui_origin("https://cfx-nui-controller-hub"));
         assert!(!is_allowed_nui_origin("https://cfx-nui-unrelated_resource"));
