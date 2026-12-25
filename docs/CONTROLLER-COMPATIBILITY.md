@@ -43,7 +43,7 @@ FiveM telemetry remains an optional game-specific adapter. It is not responsible
 - Validate HidHide masking on physical USB DualSense devices, including HID child enumeration, reconnect/re-enumeration, and cleanup after normal and abnormal helper exit.
 - Physical DualSense USB input/output tests in both modes, including games that use DirectInput, XInput, and Raw Input.
 - Verify that native game input is not duplicated when Universal XInput mode is disabled.
-- The helper does not yet relay XInput output packets from HIDMaestro's `OutputReceived` event back to the physical DualSense. Game-originated rumble therefore remains unimplemented; implement and validate this independent feedback channel before claiming game rumble support.
+- Game-originated XInput rumble is now relayed from HIDMaestro's `OutputReceived` callback through the helper pipe to the physical DualSense output worker. The protocol and software path have automated tests, but actual game rumble, timing, disconnect behavior and coexistence with native game output still require physical USB validation.
 - Verify HID output coexistence and define arbitration for native game haptics.
 - Bluetooth input/output support.
 - Game start, loading transition, crash and clean-exit lifecycle tests.
