@@ -410,7 +410,7 @@ mod windows_source {
                         let current_allowlist = worker_tracked.read()
                             .unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
                         let current_processes = snapshot.into_iter()
-                            .filter(|process| current_allowlist.contains(&process.executable.to_ascii_lowercase()))
+                            .filter(|process| matches_tracked_executable(&current_allowlist, &process.executable))
                             .collect::<Vec<_>>();
                         if current_allowlist != active_allowlist {
                             // A profile edit changes what we track; it does not
