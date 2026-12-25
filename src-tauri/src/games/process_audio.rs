@@ -122,6 +122,7 @@ mod platform {
                     set_current_thread_below_normal_priority();
                     capture_worker(
                         process_id,
+                        process_started_at_100ns,
                         session_started_at,
                         worker_stop,
                         worker_running,
