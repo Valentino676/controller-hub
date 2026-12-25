@@ -151,7 +151,7 @@ fn make_adapter_input(
 ) -> AdapterInput {
     let features = captured.features;
     AdapterInput {
-        event_id: Some(format!("{session_id}-{sequence}")),
+        event_id: Some(format!("audio-{process_id}-{session_id}-{sequence}")),
         source_id: source_id.into(),
         sequence: Some(sequence),
         occurred_at_unix_ms: Some(session_started_unix_ms.saturating_add(captured.observed_at_ms)),
