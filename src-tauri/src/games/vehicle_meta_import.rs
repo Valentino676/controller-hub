@@ -13,6 +13,7 @@ use std::collections::HashMap;
 
 const MAX_XML_BYTES: usize = 32 * 1024 * 1024;
 const MAX_VEHICLES: usize = 20_000;
+const MAX_HANDLING_ENTRIES: usize = 20_000;
 
 fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
@@ -159,6 +160,9 @@ pub fn import_vehicle_meta(
     let handling: HandlingRoot = quick_xml::de::from_str(handling_xml)
         .map_err(|error| format!("Could not parse handling.meta: {error}"))?;
 
+    if handling.handling_data.items.len() > MAX_HANDLING_ENTRIES {
+        return Err("handling.meta contains more than 20,000 handling entries.".into());
+    }
     if vehicles.init_datas.items.len() > MAX_VEHICLES {
         return Err("vehicles.meta contains more than 20,000 vehicle entries.".into());
     }
@@ -282,6 +286,16 @@ mod tests {
         let huge = "x".repeat(MAX_XML_BYTES + 1);
         let error = import_vehicle_meta(&huge, HANDLING, "vehicles.meta", "handling.meta").unwrap_err();
         assert!(error.contains("32 MiB"));
+    }
+
+    #[test]
+    fn rejects_oversized_handling_entry_collections() {
+        let entries = (0..=MAX_HANDLING_ENTRIES)
+            .map(|index| format!("<Item><handlingName>HANDLING_{index}</handlingName></Item>"))
+            .collect::<String>();
+        let oversized = format!("<CHandlingDataMgr><HandlingData>{entries}</HandlingData></CHandlingDataMgr>");
+        let error = import_vehicle_meta(VEHICLES, &oversized, "vehicles.meta", "handling.meta").unwrap_err();
+        assert!(error.contains("20,000 handling entries"));
     }
 
     #[test]
