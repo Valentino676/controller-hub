@@ -4,6 +4,13 @@ local wasDriving = false
 local wasSeated = false
 local lastDamageAt = 0
 local damageCooldownMs = 100
+local TIMER_WRAP_MS = 4294967296
+
+-- GetGameTimer is a wrapping 32-bit millisecond clock. Modular subtraction
+-- keeps heartbeat and damage throttling correct across its wrap boundary.
+local function elapsedSince(now, previous)
+    return (now - previous) % TIMER_WRAP_MS
+end
 
 local function sendVehicleState(throttle, brake, speedKmh, gear, vehicleModelHash, engineRevRatio, isDriver, drivingVehicle, seatedVehicle)
     SendNUIMessage({
@@ -37,7 +44,7 @@ CreateThread(function()
 
         if driving then
             -- Heartbeat continues even when pedal values are unchanged.
-            if now - lastSentAt >= heartbeatIntervalMs then
+            if elapsedSince(now, lastSentAt) >= heartbeatIntervalMs then
                 local throttle = math.max(0.0, math.min(1.0, GetControlNormal(0, 71)))
                 local brake = math.max(0.0, math.min(1.0, GetControlNormal(0, 72)))
                 local speedKmh = GetEntitySpeed(vehicle) * 3.6
@@ -76,7 +83,7 @@ AddEventHandler('gameEventTriggered', function(name, args)
     local playerPed = PlayerPedId()
     if not playerPed or playerPed == 0 or args[1] ~= playerPed then return end
     local now = GetGameTimer()
-    if now - lastDamageAt < damageCooldownMs then return end
+    if elapsedSince(now, lastDamageAt) < damageCooldownMs then return end
     lastDamageAt = now
     SendNUIMessage({ type = 'controller-hub:damage', intensity = 0.65 })
 end)
