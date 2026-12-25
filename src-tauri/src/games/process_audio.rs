@@ -448,7 +448,7 @@ mod platform {
             let (sender, _receiver) = mpsc::sync_channel(4);
 
             assert!(subscribe_existing(&mut captures, (process_id, 1234), sender).is_none());
-            assert!(!captures.contains_key(&process_id));
+            assert!(!captures.contains_key(&(process_id, 1234)));
         }
     }
 
