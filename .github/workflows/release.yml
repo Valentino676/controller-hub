@@ -100,6 +100,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           VITE_UPDATER_ENABLED: "true"
+          VITE_XINPUT_ENABLED: "true"
         with:
           tagName: ${{ github.ref_name }}
           releaseName: "Controller Hub ${{ github.ref_name }}"
