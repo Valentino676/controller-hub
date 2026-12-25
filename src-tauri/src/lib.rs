@@ -1072,6 +1072,13 @@ impl Default for HapticSettings {
     fn default() -> Self { Self { enabled: false, intensity: 70 } }
 }
 
+fn validate_haptic_settings(settings: HapticSettings) -> Result<HapticSettings, String> {
+    if settings.intensity > 100 {
+        return Err("Haptik-Intensität muss zwischen 0 und 100 liegen.".into());
+    }
+    Ok(settings)
+}
+
 static HAPTIC_SETTINGS_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[tauri::command]
@@ -1085,7 +1092,9 @@ async fn get_haptic_settings(
         let file = dir.join("haptics.json");
         if !file.exists() { return Ok(HapticSettings::default()); }
         let raw = read_bounded_text(&file, MAX_HAPTIC_SETTINGS_BYTES)?;
-        serde_json::from_str(&raw).map_err(|e| format!("Haptik-Einstellungen sind beschädigt: {e}"))
+        let settings: HapticSettings = serde_json::from_str(&raw)
+            .map_err(|e| format!("Haptik-Einstellungen sind beschädigt: {e}"))?;
+        validate_haptic_settings(settings)
     }).await.map_err(|e| e.to_string())??;
     service.set_haptic_profile(settings.enabled, settings.intensity)?;
     Ok(settings)
@@ -1097,7 +1106,7 @@ async fn save_haptic_settings(
     service: State<'_, controller::ControllerService>,
     settings: HapticSettings,
 ) -> Result<(), String> {
-    if settings.intensity > 100 { return Err("Haptik-Intensität muss zwischen 0 und 100 liegen.".into()); }
+    let settings = validate_haptic_settings(settings)?;
     let _settings_guard = HAPTIC_SETTINGS_LOCK.lock().await;
     let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
     let previous = {
@@ -1593,3 +1602,29 @@ mod startup_profile_loading_tests {
     }
 }
 
+
+
+#[cfg(test)]
+mod haptic_settings_validation_tests {
+    use super::{validate_haptic_settings, HapticSettings};
+
+    #[test]
+    fn rejects_persisted_haptic_intensity_above_one_hundred() {
+        let error = validate_haptic_settings(HapticSettings {
+            enabled: true,
+            intensity: 101,
+        }).unwrap_err();
+        assert!(error.contains("zwischen 0 und 100"));
+    }
+
+    #[test]
+    fn accepts_valid_haptic_intensity_boundaries() {
+        for intensity in [0, 100] {
+            let settings = validate_haptic_settings(HapticSettings {
+                enabled: true,
+                intensity,
+            }).unwrap();
+            assert_eq!(settings.intensity, intensity);
+        }
+    }
+}
