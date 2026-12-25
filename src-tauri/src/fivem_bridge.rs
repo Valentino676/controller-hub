@@ -2,10 +2,14 @@
 //! The bridge is isolated from the controller input worker and never writes HID input.
 use crate::controller::ControllerService;
 use crate::haptics::HapticEventKind;
+use crate::controller::game_event_runtime::{GameEventHapticMapper, GameEventRuntime, HapticEventMapping};
+use crate::games::event_core::{AcceptedGameEvent, AdapterDescriptor, AdapterInput, EventContext, GameAdapter, SourceTrust, EVENT_SCHEMA_VERSION};
+use serde_json::json;
 use crate::games::telemetry_runtime::FiveMTelemetryRuntime;
 use std::io::{BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex};
+use std::sync::{atomic::{AtomicBool, AtomicU64, Ordering}, Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -66,10 +70,11 @@ struct RateWindow { started_at: Option<Instant>, requests: u32 }
 struct BridgeState {
     last_vehicle_heartbeat: Mutex<Option<Instant>>,
     rate_window: Mutex<RateWindow>,
+    event_sequence: AtomicU64,
 }
 impl BridgeState {
     fn new() -> Self {
-        Self { last_vehicle_heartbeat: Mutex::new(None), rate_window: Mutex::new(RateWindow::default()) }
+        Self { last_vehicle_heartbeat: Mutex::new(None), rate_window: Mutex::new(RateWindow::default()), event_sequence: AtomicU64::new(1) }
     }
     fn allow_request(&self) -> bool {
         let now = Instant::now();
@@ -94,7 +99,72 @@ impl BridgeState {
     }
 }
 
-pub fn start(service: ControllerService, telemetry: Arc<FiveMTelemetryRuntime>) -> Result<(), String> {
+const FIVEM_ADAPTER_ID: &str = "fivem.telemetry";
+
+struct FiveMEventAdapter;
+
+impl GameAdapter for FiveMEventAdapter {
+    fn descriptor(&self) -> AdapterDescriptor {
+        AdapterDescriptor {
+            adapter_id: FIVEM_ADAPTER_ID.into(),
+            game_id: "gta-v".into(),
+            protocol_versions: vec![EVENT_SCHEMA_VERSION],
+        }
+    }
+}
+
+struct FiveMEventMapper;
+
+impl GameEventHapticMapper for FiveMEventMapper {
+    fn map_haptic(&self, accepted: &AcceptedGameEvent) -> Option<HapticEventMapping> {
+        if accepted.event.event_type != "player.damage" {
+            return None;
+        }
+        let intensity = accepted.event.payload.get("intensity")?.as_f64()? as f32;
+        Some(HapticEventMapping {
+            kind: HapticEventKind::Damage,
+            intensity: (intensity * accepted.effective_confidence).clamp(0.0, 1.0),
+        })
+    }
+}
+
+pub fn adapter_registration() -> (Arc<dyn GameAdapter>, Arc<dyn GameEventHapticMapper>) {
+    (Arc::new(FiveMEventAdapter), Arc::new(FiveMEventMapper))
+}
+
+fn ingest_normalized_event(
+    runtime: &GameEventRuntime,
+    state: &BridgeState,
+    event_type: &str,
+    payload: serde_json::Value,
+) -> Result<bool, String> {
+    let sequence = state.event_sequence.fetch_add(1, Ordering::Relaxed);
+    if sequence == u64::MAX {
+        return Err("FiveM event sequence exhausted".into());
+    }
+    let timestamp = SystemTime::now().duration_since(UNIX_EPOCH)
+        .map_err(|error| format!("system clock unavailable: {error}"))?
+        .as_millis().min(u64::MAX as u128) as u64;
+    let input = AdapterInput {
+        event_id: Some(format!("fivem-{sequence}")),
+        source_id: "fivem-client".into(),
+        sequence: Some(sequence),
+        occurred_at_unix_ms: Some(timestamp),
+        event_type: event_type.into(),
+        confidence: 1.0,
+        context: EventContext::default(),
+        payload,
+    };
+    let dispatched = runtime.ingest(FIVEM_ADAPTER_ID, input, timestamp)
+        .map_err(|reason| format!("Event Core rejected FiveM event: {reason:?}"))?;
+    Ok(dispatched.haptic_submitted)
+}
+
+pub fn start(
+    service: ControllerService,
+    telemetry: Arc<FiveMTelemetryRuntime>,
+    event_runtime: Arc<GameEventRuntime>,
+) -> Result<(), String> {
     // Bind before starting either background worker. If the port is occupied,
     // startup fails cleanly without leaving a watchdog thread behind.
     let listener = TcpListener::bind(ADDRESS)
@@ -148,7 +218,7 @@ pub fn start(service: ControllerService, telemetry: Arc<FiveMTelemetryRuntime>) 
                 break;
             }
             match incoming {
-                Ok(stream) => handle_connection(stream, &service, &bridge_state, &telemetry),
+                Ok(stream) => handle_connection(stream, &service, &bridge_state, &telemetry, &event_runtime),
                 Err(error) => crate::diagnostics::record("game_bridge", &format!("accept_failed error={error}")),
             }
         }
@@ -169,7 +239,7 @@ fn should_reset_vehicle_watchdog(
         heartbeat.is_some_and(|at| now.duration_since(at) > VEHICLE_WATCHDOG)
 }
 
-fn handle_connection(stream: TcpStream, service: &ControllerService, state: &BridgeState, telemetry: &FiveMTelemetryRuntime) {
+fn handle_connection(stream: TcpStream, service: &ControllerService, state: &BridgeState, telemetry: &FiveMTelemetryRuntime, event_runtime: &GameEventRuntime) {
     let peer = match stream.peer_addr() {
         Ok(peer) if peer.ip().is_loopback() => peer,
         _ => return,
@@ -287,6 +357,22 @@ fn handle_connection(stream: TcpStream, service: &ControllerService, state: &Bri
                 respond(reader.get_mut(), "400 Bad Request", origin.as_deref());
                 return;
             }
+            if let Err(error) = ingest_normalized_event(event_runtime, state, "vehicle.state", json!({
+                "throttle": event.throttle,
+                "brake": event.brake,
+                "speed_kmh": event.speed_kmh,
+                "rpm": event.rpm,
+                "gear": event.gear,
+                "vehicle_model_hash": event.vehicle_model_hash,
+                "engine_rev_ratio": event.engine_rev_ratio,
+                "is_driver": event.is_driver,
+                "driving_vehicle": event.driving_vehicle,
+                "seated_vehicle": event.seated_vehicle
+            })) {
+                crate::diagnostics::record("game_bridge", &format!("event_core_rejected error={error}"));
+                respond(reader.get_mut(), "422 Unprocessable Entity", origin.as_deref());
+                return;
+            }
             state.heartbeat();
             telemetry.ingest_bridge_vehicle_state(
                 event.source.clone(), event.throttle, event.brake,
@@ -329,14 +415,22 @@ fn handle_connection(stream: TcpStream, service: &ControllerService, state: &Bri
                 respond(reader.get_mut(), "400 Bad Request", origin.as_deref());
                 return;
             }
-            match service.submit_haptic_event(HapticEventKind::Damage, event.intensity) {
-                Ok(()) => {
-                    crate::diagnostics::record("game_bridge", &format!("event_accepted source={} type=player.damage peer={}", event.source, peer.ip()));
+            match ingest_normalized_event(
+                event_runtime,
+                state,
+                "player.damage",
+                json!({ "intensity": event.intensity }),
+            ) {
+                Ok(submitted) => {
+                    crate::diagnostics::record("game_bridge", &format!(
+                        "event_accepted source={} type=player.damage haptic_submitted={} peer={}",
+                        event.source, submitted, peer.ip()
+                    ));
                     respond(reader.get_mut(), "204 No Content", origin.as_deref());
                 }
                 Err(error) => {
                     crate::diagnostics::record("game_bridge", &format!("event_rejected error={error}"));
-                    respond(reader.get_mut(), "503 Service Unavailable", origin.as_deref());
+                    respond(reader.get_mut(), "422 Unprocessable Entity", origin.as_deref());
                 }
             }
         }
