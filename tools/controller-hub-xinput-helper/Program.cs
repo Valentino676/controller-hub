@@ -294,6 +294,11 @@ internal static class Program
                 throw new UnauthorizedAccessException("Die HidHide-Installation benötigt Administratorrechte.");
             HidHideMask.EnsureHelperRuntimeIsProtected();
             HidHideMask.EnsureControllerHubAppPathIsProtected(appPath);
+            // The installer is executed elevated. Validate its exact on-disk
+            // location and every parent ACL/reparse boundary before hashing
+            // and launching it; a caller-supplied path must not cross the UAC
+            // boundary from a user-writable directory.
+            HidHideMask.EnsureControllerHubAppPathIsProtected(installerPath);
             var result = HidHideSetup.Install(installerPath);
             Console.WriteLine(result);
             return result.Contains("Neustart", StringComparison.OrdinalIgnoreCase) ? 3010 : 0;
