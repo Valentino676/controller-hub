@@ -22,6 +22,21 @@ pub struct GameProfile {
     pub audio_capture_enabled: bool,
 }
 
+/// Match an executable against a profile pattern. The legacy XXXX token and
+/// a single '*' wildcard both match the variable build segment used by games
+/// such as FiveM.
+pub fn executable_matches(pattern: &str, process: &str) -> bool {
+    let pattern = pattern.to_ascii_lowercase();
+    let process = process.to_ascii_lowercase();
+    if let Some((prefix, suffix)) = pattern.split_once("xxxx") {
+        return process.starts_with(prefix) && process.ends_with(suffix);
+    }
+    if let Some((prefix, suffix)) = pattern.split_once('*') {
+        return process.starts_with(prefix) && process.ends_with(suffix);
+    }
+    pattern == process
+}
+
 impl GameProfile {
     pub fn validate(&self) -> Result<(), &'static str> {
         if self.id.trim().is_empty() || self.display_name.trim().is_empty()
