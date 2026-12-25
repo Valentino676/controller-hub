@@ -307,7 +307,10 @@ mod peer_auth {
 
     #[cfg(test)]
     mod tests {
-        use super::{is_fivem_game_executable, is_fivem_process_or_descendant};
+        use super::{
+            is_fivem_game_executable, is_fivem_process_or_descendant,
+            snapshot_name_matches, ProcessInfo,
+        };
         use std::collections::HashMap;
 
         #[test]
@@ -320,28 +323,42 @@ mod peer_auth {
 
         #[test]
         fn authorizes_only_a_process_inside_the_fivem_game_process_tree() {
-            let parents = HashMap::from([(100, 1), (101, 100), (200, 1)]);
-            let executables = HashMap::from([
-                (100, "FiveM_b3095_GTAProcess.exe".to_string()),
-                (101, "FiveM_CEF.exe".to_string()),
-                (200, "other.exe".to_string()),
-                (1, "explorer.exe".to_string()),
+            let processes = HashMap::from([
+                (1, ProcessInfo { parent_pid: 0, started_at_100ns: 10, executable: "explorer.exe".into() }),
+                (100, ProcessInfo { parent_pid: 1, started_at_100ns: 20, executable: "FiveM_b3095_GTAProcess.exe".into() }),
+                (101, ProcessInfo { parent_pid: 100, started_at_100ns: 30, executable: "FiveM_CEF.exe".into() }),
+                (200, ProcessInfo { parent_pid: 1, started_at_100ns: 30, executable: "other.exe".into() }),
             ]);
-            assert!(is_fivem_process_or_descendant(100, &parents, &executables));
-            assert!(is_fivem_process_or_descendant(101, &parents, &executables));
-            assert!(!is_fivem_process_or_descendant(200, &parents, &executables));
-            assert!(!is_fivem_process_or_descendant(999, &parents, &executables));
+            assert!(is_fivem_process_or_descendant(100, &processes));
+            assert!(is_fivem_process_or_descendant(101, &processes));
+            assert!(!is_fivem_process_or_descendant(200, &processes));
+            assert!(!is_fivem_process_or_descendant(999, &processes));
+        }
+
+        #[test]
+        fn rejects_reused_parent_pid_that_started_after_the_child() {
+            let processes = HashMap::from([
+                (10, ProcessInfo { parent_pid: 11, started_at_100ns: 100, executable: "child.exe".into() }),
+                (11, ProcessInfo { parent_pid: 1, started_at_100ns: 200, executable: "FiveM_b3095_GTAProcess.exe".into() }),
+                (1, ProcessInfo { parent_pid: 0, started_at_100ns: 1, executable: "explorer.exe".into() }),
+            ]);
+            assert!(!is_fivem_process_or_descendant(10, &processes));
         }
 
         #[test]
         fn rejects_broken_or_excessively_deep_process_ancestry() {
-            let parents = HashMap::from([(10, 11), (11, 12)]);
-            let executables = HashMap::from([
-                (10, "child.exe".to_string()),
-                (11, "middle.exe".to_string()),
-                (12, "parent.exe".to_string()),
+            let processes = HashMap::from([
+                (10, ProcessInfo { parent_pid: 11, started_at_100ns: 30, executable: "child.exe".into() }),
+                (11, ProcessInfo { parent_pid: 12, started_at_100ns: 20, executable: "middle.exe".into() }),
+                (12, ProcessInfo { parent_pid: 0, started_at_100ns: 10, executable: "parent.exe".into() }),
             ]);
-            assert!(!is_fivem_process_or_descendant(10, &parents, &executables));
+            assert!(!is_fivem_process_or_descendant(10, &processes));
+        }
+
+        #[test]
+        fn snapshot_executable_must_match_the_opened_process_image() {
+            assert!(snapshot_name_matches("FiveM.exe", r"C:\Games\FiveM.exe"));
+            assert!(!snapshot_name_matches("FiveM.exe", r"C:\Games\other.exe"));
         }
     }
 }
