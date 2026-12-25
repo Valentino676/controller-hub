@@ -163,7 +163,10 @@ fn find_profile_for_processes(profiles: &[GameProfile], processes: &[String]) ->
         })
         // Launcher processes are intentionally ignored: Steam remains open
         // while unrelated games run and must not steal their active profile.
-        .filter(|(_, pattern)| !pattern.eq_ignore_ascii_case("steam.exe"))
+        .filter(|(_, pattern)| {
+            !pattern.eq_ignore_ascii_case("steam.exe")
+                && !pattern.eq_ignore_ascii_case("fivem.exe")
+        })
         .collect();
 
     candidates.sort_by_key(|(_, pattern)| std::cmp::Reverse(pattern.len()));
@@ -206,6 +209,17 @@ mod tests {
         assert!(super::is_fivem_game_process("FiveM_b3095_GTAProcess.exe"));
         assert!(!super::is_fivem_game_process("FiveM.exe"));
         assert!(!super::is_fivem_game_process("GTA5.exe"));
+    }
+
+    #[test]
+    fn ignores_fivem_launcher_when_selecting_active_game_profile() {
+        let profiles = default_profiles();
+        assert!(find_profile_for_processes(&profiles, &["FiveM.exe".into()]).is_none());
+        let detected = find_profile_for_processes(
+            &profiles,
+            &["FiveM.exe".into(), "FiveM_b3095_GTAProcess.exe".into()],
+        );
+        assert_eq!(detected.map(|profile| profile.id), Some("gta-v".into()));
     }
 
     #[test]
