@@ -17,6 +17,7 @@ use tauri::Emitter;
 
 const MAX_PROFILE_STORE_BYTES: u64 = games::profile::MAX_PROFILE_STORE_BYTES;
 const MAX_CONTROLLER_COMPATIBILITY_SETTINGS_BYTES: u64 = 4 * 1024;
+const MAX_HAPTIC_SETTINGS_BYTES: u64 = 4 * 1024;
 
 fn read_bounded_bytes(path: &std::path::Path, limit: u64) -> Result<Vec<u8>, String> {
     use std::io::Read;
@@ -958,7 +959,7 @@ async fn get_haptic_settings(
     let settings = tauri::async_runtime::spawn_blocking(move || {
         let file = dir.join("haptics.json");
         if !file.exists() { return Ok(HapticSettings::default()); }
-        let raw = std::fs::read_to_string(file).map_err(|e| e.to_string())?;
+        let raw = read_bounded_text(&file, MAX_HAPTIC_SETTINGS_BYTES)?;
         serde_json::from_str(&raw).map_err(|e| format!("Haptik-Einstellungen sind beschädigt: {e}"))
     }).await.map_err(|e| e.to_string())??;
     service.set_haptic_profile(settings.enabled, settings.intensity)?;
@@ -975,8 +976,8 @@ async fn save_haptic_settings(
     let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
     tauri::async_runtime::spawn_blocking(move || {
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let raw = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
-        std::fs::write(dir.join("haptics.json"), raw).map_err(|e| e.to_string())
+        let raw = serde_json::to_vec_pretty(&settings).map_err(|e| e.to_string())?;
+        write_file_atomically(&dir.join("haptics.json"), &raw)
     }).await.map_err(|e| e.to_string())??;
     service.set_haptic_profile(settings.enabled, settings.intensity)?;
     Ok(())
