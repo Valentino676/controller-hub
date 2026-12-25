@@ -189,7 +189,26 @@ impl VehicleLearningStore {
 }
 
 fn feature_vector(f: AudioFeatures) -> Result<[f32; FEATURE_COUNT], &'static str> {
-    let vector = [
+    // Reject non-finite source values before clamp: f32::clamp maps infinities
+    // to the nearest bound, which would otherwise turn corrupt samples into
+    // apparently valid training data.
+    let raw = [
+        f.rms,
+        f.zero_crossing_rate,
+        f.spectral_centroid_hz,
+        f.dominant_frequency_hz,
+        f.low_band_energy,
+        f.mid_band_energy,
+        f.high_band_energy,
+    ];
+    if raw.iter().any(|value| !value.is_finite())
+        || !f.engine_like_confidence.is_finite()
+        || f.engine_like_confidence < 0.25
+    {
+        return Err("Audio-Sample ist nicht zuverlässig genug für Fahrzeuglernen.");
+    }
+
+    Ok([
         f.rms.clamp(0.0, 1.0),
         f.zero_crossing_rate.clamp(0.0, 1.0),
         (f.spectral_centroid_hz / 8_000.0).clamp(0.0, 1.0),
@@ -197,13 +216,7 @@ fn feature_vector(f: AudioFeatures) -> Result<[f32; FEATURE_COUNT], &'static str
         f.low_band_energy.clamp(0.0, 1.0),
         f.mid_band_energy.clamp(0.0, 1.0),
         f.high_band_energy.clamp(0.0, 1.0),
-    ];
-    if vector.iter().any(|v| !v.is_finite()) || !f.engine_like_confidence.is_finite()
-        || f.engine_like_confidence < 0.25
-    {
-        return Err("Audio-Sample ist nicht zuverlässig genug für Fahrzeuglernen.");
-    }
-    Ok(vector)
+    ])
 }
 
 #[cfg(test)]
@@ -281,6 +294,21 @@ mod tests {
         stores.label(LearningRole::AmbientVehicle, "Passing SUV", sample).unwrap();
         assert_eq!(stores.self_store.profiles.len(), 1);
         assert_eq!(stores.ambient_store.profiles.len(), 1);
+    }
+
+    #[test]
+    fn rejects_infinite_audio_features_before_clamping() {
+        let mut sample = f(0.4, 0.7, 0.2, 0.1);
+        sample.rms = f32::INFINITY;
+        assert!(feature_vector(sample).is_err());
+
+        sample.rms = 0.4;
+        sample.spectral_centroid_hz = f32::NEG_INFINITY;
+        assert!(feature_vector(sample).is_err());
+
+        sample.spectral_centroid_hz = 500.0;
+        sample.high_band_energy = f32::INFINITY;
+        assert!(feature_vector(sample).is_err());
     }
 
     #[test]
