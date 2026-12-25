@@ -1191,7 +1191,7 @@ pub fn run() {
                     Err(error) => {
                         diagnostics::record(
                             "process_lifecycle",
-                            &format!("profile_store_rejected; using defaults: {error}"),
+                            &format!("profile_store_rejected; automatic profile matching disabled: {error}"),
                         );
                         // A rejected profile store must not silently activate
                         // built-in executable mappings. Keep the controller app
@@ -1210,8 +1210,8 @@ pub fn run() {
                 }
             };
             // Derive process-monitor targets from the same validated profile set
-            // given to the session coordinator. Even if the config directory is
-            // unavailable, default profiles must remain discoverable.
+            // given to the session coordinator. An empty set deliberately keeps
+            // automatic matching disabled when persistent configuration is rejected.
             let executable_names = profiles.iter()
                 .flat_map(|profile| profile.executable_names.iter().cloned())
                 .collect::<Vec<_>>();
