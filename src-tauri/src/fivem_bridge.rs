@@ -23,6 +23,234 @@ const VEHICLE_WATCHDOG: Duration = Duration::from_millis(750);
 const WATCHDOG_TICK: Duration = Duration::from_millis(100);
 const REQUEST_DEADLINE: Duration = Duration::from_secs(2);
 
+#[cfg(windows)]
+mod peer_auth {
+    use std::collections::HashMap;
+    use std::ffi::c_void;
+    use std::net::Ipv4Addr;
+
+    const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
+    const MAX_PATH: usize = 260;
+    const AF_INET: u32 = 2;
+    const TCP_TABLE_OWNER_PID_ALL: u32 = 5;
+    const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
+    const MIB_TCP_STATE_ESTAB: u32 = 5;
+
+    #[repr(C)]
+    struct ProcessEntry32W {
+        size: u32,
+        usage: u32,
+        process_id: u32,
+        default_heap_id: usize,
+        module_id: u32,
+        threads: u32,
+        parent_process_id: u32,
+        base_priority: i32,
+        flags: u32,
+        executable: [u16; MAX_PATH],
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct MibTcpRowOwnerPid {
+        state: u32,
+        local_addr: u32,
+        local_port: u32,
+        remote_addr: u32,
+        remote_port: u32,
+        owning_pid: u32,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateToolhelp32Snapshot(flags: u32, process_id: u32) -> *mut c_void;
+        fn Process32FirstW(snapshot: *mut c_void, entry: *mut ProcessEntry32W) -> i32;
+        fn Process32NextW(snapshot: *mut c_void, entry: *mut ProcessEntry32W) -> i32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+    }
+
+    #[link(name = "iphlpapi")]
+    extern "system" {
+        fn GetExtendedTcpTable(
+            table: *mut c_void,
+            size: *mut u32,
+            order: i32,
+            address_family: u32,
+            table_class: u32,
+            reserved: u32,
+        ) -> u32;
+    }
+
+    fn is_fivem_game_executable(name: &str) -> bool {
+        let name = name.to_ascii_lowercase();
+        name.starts_with("fivem_b") && name.ends_with("_gtaprocess.exe")
+    }
+
+    fn is_fivem_process_or_descendant(
+        process_id: u32,
+        parents: &HashMap<u32, u32>,
+        executables: &HashMap<u32, String>,
+    ) -> bool {
+        let mut current = process_id;
+        for _ in 0..32 {
+            let Some(name) = executables.get(&current) else {
+                return false;
+            };
+            if is_fivem_game_executable(name) {
+                return true;
+            }
+            let Some(parent) = parents.get(&current).copied() else {
+                return false;
+            };
+            if parent == 0 || parent == current {
+                return false;
+            }
+            current = parent;
+        }
+        false
+    }
+
+    fn process_snapshot() -> Option<(HashMap<u32, u32>, HashMap<u32, String>)> {
+        let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+        if snapshot as isize == -1 {
+            return None;
+        }
+        let mut entry = ProcessEntry32W {
+            size: std::mem::size_of::<ProcessEntry32W>() as u32,
+            usage: 0,
+            process_id: 0,
+            default_heap_id: 0,
+            module_id: 0,
+            threads: 0,
+            parent_process_id: 0,
+            base_priority: 0,
+            flags: 0,
+            executable: [0; MAX_PATH],
+        };
+        let mut parents = HashMap::new();
+        let mut executables = HashMap::new();
+        let mut ok = unsafe { Process32FirstW(snapshot, &mut entry) } != 0;
+        while ok {
+            let end = entry.executable.iter().position(|unit| *unit == 0).unwrap_or(MAX_PATH);
+            let name = String::from_utf16_lossy(&entry.executable[..end]);
+            if entry.process_id != 0 && !name.is_empty() {
+                parents.insert(entry.process_id, entry.parent_process_id);
+                executables.insert(entry.process_id, name);
+            }
+            ok = unsafe { Process32NextW(snapshot, &mut entry) } != 0;
+        }
+        let last_error = std::io::Error::last_os_error();
+        unsafe { CloseHandle(snapshot); }
+        if last_error.raw_os_error().unwrap_or(0) != 18 {
+            return None;
+        }
+        Some((parents, executables))
+    }
+
+    fn tcp_owner_pid(remote_port: u16) -> Option<u32> {
+        let mut size = 0u32;
+        let first = unsafe {
+            GetExtendedTcpTable(
+                std::ptr::null_mut(),
+                &mut size,
+                0,
+                AF_INET,
+                TCP_TABLE_OWNER_PID_ALL,
+                0,
+            )
+        };
+        if first != ERROR_INSUFFICIENT_BUFFER || size < 4 {
+            return None;
+        }
+        // u32 storage guarantees the alignment required by the native table.
+        let mut storage = vec![0u32; (size as usize + 3) / 4];
+        let result = unsafe {
+            GetExtendedTcpTable(
+                storage.as_mut_ptr().cast(),
+                &mut size,
+                0,
+                AF_INET,
+                TCP_TABLE_OWNER_PID_ALL,
+                0,
+            )
+        };
+        if result != 0 {
+            return None;
+        }
+        let base = storage.as_ptr().cast::<u8>();
+        let count = unsafe { std::ptr::read_unaligned(base.cast::<u32>()) } as usize;
+        let row_size = std::mem::size_of::<MibTcpRowOwnerPid>();
+        let max_rows = (size as usize).saturating_sub(4) / row_size;
+        if count > max_rows {
+            return None;
+        }
+        let loopback = u32::from_ne_bytes(Ipv4Addr::LOCALHOST.octets());
+        for index in 0..count {
+            let row = unsafe {
+                std::ptr::read_unaligned(base.add(4 + index * row_size).cast::<MibTcpRowOwnerPid>())
+            };
+            let row_remote_port = u16::from_be(row.remote_port as u16);
+            if row.state == MIB_TCP_STATE_ESTAB
+                && row.remote_addr == loopback
+                && row_remote_port == remote_port
+            {
+                return Some(row.owning_pid);
+            }
+        }
+        None
+    }
+
+    pub fn authorize_peer(remote_port: u16) -> bool {
+        let Some(process_id) = tcp_owner_pid(remote_port) else {
+            return false;
+        };
+        let Some((parents, executables)) = process_snapshot() else {
+            return false;
+        };
+        is_fivem_process_or_descendant(process_id, &parents, &executables)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::{is_fivem_game_executable, is_fivem_process_or_descendant};
+        use std::collections::HashMap;
+
+        #[test]
+        fn recognizes_only_fivem_gta_game_process_names() {
+            assert!(is_fivem_game_executable("FiveM_b3095_GTAProcess.exe"));
+            assert!(!is_fivem_game_executable("FiveM.exe"));
+            assert!(!is_fivem_game_executable("FiveM_CEF.exe"));
+            assert!(!is_fivem_game_executable("GTA5.exe"));
+        }
+
+        #[test]
+        fn authorizes_only_a_process_inside_the_fivem_game_process_tree() {
+            let parents = HashMap::from([(100, 1), (101, 100), (200, 1)]);
+            let executables = HashMap::from([
+                (100, "FiveM_b3095_GTAProcess.exe".to_string()),
+                (101, "FiveM_CEF.exe".to_string()),
+                (200, "other.exe".to_string()),
+                (1, "explorer.exe".to_string()),
+            ]);
+            assert!(is_fivem_process_or_descendant(100, &parents, &executables));
+            assert!(is_fivem_process_or_descendant(101, &parents, &executables));
+            assert!(!is_fivem_process_or_descendant(200, &parents, &executables));
+            assert!(!is_fivem_process_or_descendant(999, &parents, &executables));
+        }
+
+        #[test]
+        fn rejects_broken_or_excessively_deep_process_ancestry() {
+            let parents = HashMap::from([(10, 11), (11, 12)]);
+            let executables = HashMap::from([
+                (10, "child.exe".to_string()),
+                (11, "middle.exe".to_string()),
+                (12, "parent.exe".to_string()),
+            ]);
+            assert!(!is_fivem_process_or_descendant(10, &parents, &executables));
+        }
+    }
+}
+
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct IncomingEvent {
@@ -244,6 +472,12 @@ fn handle_connection(stream: TcpStream, service: &ControllerService, state: &Bri
         Ok(peer) if peer.ip().is_loopback() => peer,
         _ => return,
     };
+    #[cfg(windows)]
+    if !peer_auth::authorize_peer(peer.port()) {
+        let mut stream = stream;
+        respond(&mut stream, "403 Forbidden", None);
+        return;
+    }
     let _ = stream.set_read_timeout(Some(Duration::from_millis(300)));
     let _ = stream.set_write_timeout(Some(Duration::from_millis(300)));
     let mut reader = BufReader::new(stream);
