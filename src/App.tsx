@@ -638,7 +638,7 @@ export default function App() {
             autoStartedSessionRef.current = true;
             setCompatibilityMessage("DualSense erkannt. Universelle XInput-Ausgabe wird gestartet …");
             try {
-              const result = await invoke<string>("start_xinput_compatibility");
+              const result = await invoke<string>("start_xinput_compatibility", { profile });
               autoManagedSessionRef.current = true;
               if (mounted) {
                 setCompatibilityRunning(true);
@@ -843,7 +843,8 @@ export default function App() {
     if (!accepted) return;
     setFivemMessage("FiveM-XInput wird gestartet. Bitte eine mögliche Windows-UAC-Abfrage prüfen …");
     try {
-      const result = await invoke<string>("start_fivem_xinput");
+      const profile = await invoke<GameProfile | null>("get_running_game_profile").catch(() => activeGameProfile);
+      const result = await invoke<string>("start_fivem_xinput", { profile: profile ?? activeGameProfile });
       setFivemRunning(true);
       setFivemMessage(result);
       try {
