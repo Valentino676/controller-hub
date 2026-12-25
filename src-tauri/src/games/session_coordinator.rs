@@ -37,7 +37,15 @@ impl GameSessionCoordinator {
                 let mut active: HashMap<u32, ProcessIdentity> = HashMap::new();
                 let mut audio_sessions: HashMap<u32, ProcessAudioFeatureMonitor> = HashMap::new();
 
-                while let Ok(message) = receiver.recv() {
+                loop {
+                    let message = match receiver.recv_timeout(Duration::from_secs(5)) {
+                        Ok(message) => message,
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            reconcile_audio_sessions(&profiles, &active, &runtime, &mut audio_sessions);
+                            continue;
+                        }
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    };
                     match message {
                         CoordinatorMessage::ProcessChanged(ProcessLifecycleChange::Started(process)) => {
                             let duplicate = active.get(&process.pid)
@@ -60,22 +68,7 @@ impl GameSessionCoordinator {
                         }
                         CoordinatorMessage::ProfilesUpdated(updated, completed) => {
                             profiles = updated;
-                            // Reconcile active sessions immediately when consent changes.
-                            let active_processes = active.values().cloned().collect::<Vec<_>>();
-                            for process in active_processes {
-                                let allowed = profile_for_process(&profiles, &process)
-                                    .is_some_and(|profile| profile.audio_capture_enabled);
-                                if allowed {
-                                    if !audio_sessions.contains_key(&process.pid) {
-                                        start_audio_session(process.pid, &runtime, &mut audio_sessions);
-                                    }
-                                } else {
-                                    // Removing the final monitor drops its capture
-                                    // subscription and joins its publisher before
-                                    // the consent update is acknowledged.
-                                    audio_sessions.remove(&process.pid);
-                                }
-                            }
+                            reconcile_audio_sessions(&profiles, &active, &runtime, &mut audio_sessions);
                             let _ = completed.send(());
                         }
                         CoordinatorMessage::Shutdown => break,
@@ -141,6 +134,34 @@ fn profile_for_process<'a>(profiles: &'a [GameProfile], process: &ProcessIdentit
         return None;
     }
     Some(profile)
+}
+
+fn reconcile_audio_sessions(
+    profiles: &[GameProfile],
+    active: &HashMap<u32, ProcessIdentity>,
+    runtime: &Arc<GameEventRuntime>,
+    sessions: &mut HashMap<u32, ProcessAudioFeatureMonitor>,
+) {
+    for process in active.values() {
+        let allowed = profile_for_process(profiles, process)
+            .is_some_and(|profile| profile.audio_capture_enabled);
+        if !allowed {
+            // Dropping the monitor stops capture and joins its publisher before
+            // consent revocation is acknowledged.
+            sessions.remove(&process.pid);
+            continue;
+        }
+
+        let needs_restart = sessions.get(&process.pid)
+            .is_none_or(|session| !session.is_running());
+        if needs_restart {
+            // A capture/publisher can terminate after startup (for example after
+            // a WASAPI device error). Remove the dead monitor and retry on this
+            // reconciliation pass instead of treating its map entry as healthy.
+            sessions.remove(&process.pid);
+            start_audio_session(process.pid, runtime, sessions);
+        }
+    }
 }
 
 fn start_audio_session(
