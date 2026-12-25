@@ -113,6 +113,40 @@ jobs:
           Remove-Item "$probe" -ErrorAction SilentlyContinue
           Remove-Item "$probe.sig" -ErrorAction SilentlyContinue
 
+  validate-development-dispatch:
+    # A manual dispatch with publish=false is a real validation run, not a no-op.
+    if: github.event_name == 'workflow_dispatch' && inputs.publish != true
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+          targets: x86_64-pc-windows-msvc
+      - name: Build and verify the pinned HIDMaestro XInput helper
+        uses: ./.github/actions/build-xinput-helper
+      - name: Test development version and workflow preflight scripts
+        run: node --test scripts/prepare-dev-version.test.mjs scripts/workflow-preflight.test.mjs
+      - name: Install locked frontend dependencies
+        run: npm ci
+      - name: Build development frontend with FiveM controls
+        run: npm run build
+        env:
+          VITE_FIVEM_ENABLED: "true"
+      - name: Run locked Rust tests for all supported feature sets
+        run: |
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --features xinput-compatibility
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --features fivem-xinput
+      - name: Validate development updater configuration
+        run: node scripts/validate-updater-config.mjs dev
+
   publish-development-update:
     # Do not publish on every dev push. Publishing requires an explicit
     # A manual dispatch is validation-only by default. Publishing requires
