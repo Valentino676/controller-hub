@@ -205,6 +205,9 @@ test('elevated operations require a protected per-machine installation', () => {
   assert.match(program, /args\.Length == 3 && args\[0\] == "--uninstall-driver"/);
   assert.match(program, /args\.Length == 2 && args\[0\] == "--install-driver"/);
   assert.match(program, /args\.Length == 3 && args\[0\] == "--restore-hidhide"/);
+  assert.match(program, /var resourceRoot = Path\.Combine\(appDirectory, "resources"\)/);
+  assert.match(program, /fullUninstallerPath\.StartsWith\(resourceRoot, StringComparison\.OrdinalIgnoreCase\)/);
+  assert.match(program, /EnsureControllerHubAppPathIsProtected\(fullUninstallerPath\)/);
 });
 
 test('development updates require an explicit publish marker or manual dispatch', () => {
