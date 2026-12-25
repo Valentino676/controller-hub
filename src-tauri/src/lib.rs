@@ -16,6 +16,7 @@ use tauri::{Manager, State};
 use tauri::Emitter;
 
 const MAX_PROFILE_STORE_BYTES: u64 = games::profile::MAX_PROFILE_STORE_BYTES;
+const MAX_CONTROLLER_COMPATIBILITY_SETTINGS_BYTES: u64 = 4 * 1024;
 
 fn read_bounded_bytes(path: &std::path::Path, limit: u64) -> Result<Vec<u8>, String> {
     use std::io::Read;
@@ -917,7 +918,7 @@ async fn get_controller_compatibility_settings(
     tauri::async_runtime::spawn_blocking(move || {
         let file = dir.join("controller_compatibility.json");
         if !file.exists() { return Ok(ControllerCompatibilitySettings::default()); }
-        let raw = std::fs::read_to_string(file).map_err(|error| error.to_string())?;
+        let raw = read_bounded_text(&file, MAX_CONTROLLER_COMPATIBILITY_SETTINGS_BYTES)?;
         serde_json::from_str(&raw).map_err(|error| format!("Controller-Kompatibilitätseinstellungen sind beschädigt: {error}"))
     }).await.map_err(|error| error.to_string())?
 }
@@ -931,11 +932,9 @@ async fn save_controller_compatibility_settings(
     tauri::async_runtime::spawn_blocking(move || {
         std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
         let target = dir.join("controller_compatibility.json");
-        let temporary = dir.join("controller_compatibility.json.tmp");
         let raw = serde_json::to_vec_pretty(&settings).map_err(|error| error.to_string())?;
-        std::fs::write(&temporary, raw).map_err(|error| error.to_string())?;
-        if target.exists() { std::fs::remove_file(&target).map_err(|error| error.to_string())?; }
-        std::fs::rename(&temporary, &target).map_err(|error| format!("Controller-Kompatibilitätseinstellungen konnten nicht gespeichert werden: {error}"))
+        write_file_atomically(&target, &raw)
+            .map_err(|error| format!("Controller-Kompatibilitätseinstellungen konnten nicht atomar gespeichert werden: {error}"))
     }).await.map_err(|error| error.to_string())?
 }
 
@@ -1337,5 +1336,42 @@ mod user_data_persistence_tests {
         drop(handle);
         assert!(read_bounded_text(&file, MAX_PROFILE_STORE_BYTES).unwrap_err().contains("Größenlimit"));
         std::fs::remove_dir_all(directory).unwrap();
+    }
+}
+
+
+#[cfg(test)]
+mod atomic_file_write_tests {
+    use super::write_file_atomically;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn atomically_replaces_existing_file_and_cleans_staging_files() {
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let directory = std::env::temp_dir().join(format!(
+            "controller-hub-atomic-write-{}-{nonce}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let target = directory.join("settings.json");
+
+        let result = (|| {
+            write_file_atomically(&target, b"{\"enabled\":false}")?;
+            write_file_atomically(&target, b"{\"enabled\":true}")?;
+            let saved = std::fs::read(&target).map_err(|error| error.to_string())?;
+            if saved != b"{\"enabled\":true}" {
+                return Err("atomic replacement did not publish the new contents".to_string());
+            }
+            let entries = std::fs::read_dir(&directory)
+                .map_err(|error| error.to_string())?
+                .count();
+            if entries != 1 {
+                return Err("atomic replacement left temporary files behind".to_string());
+            }
+            Ok::<(), String>(())
+        })();
+
+        let _ = std::fs::remove_dir_all(&directory);
+        result.unwrap();
     }
 }
