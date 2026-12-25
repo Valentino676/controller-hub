@@ -178,6 +178,16 @@ test('FiveM telemetry is excluded from stable XInput builds', () => {
   assert.doesNotMatch(releaseWorkflow, /--features fivem-xinput/);
 });
 
+test('FiveM telemetry follows the active GTA process PID across fast restarts', () => {
+  const app = readFileSync(resolve('src/App.tsx'), 'utf8');
+  const lib = readFileSync(resolve('src-tauri/src/lib.rs'), 'utf8');
+  assert.match(app, /invoke<number \| null>\("get_fivem_process_id"\)/);
+  assert.match(app, /fiveMTelemetryProcessId !== fiveMProcessId/);
+  assert.match(app, /fiveMProcessId === null && fiveMTelemetryProcessId !== null/);
+  assert.doesNotMatch(app, /fiveMTelemetryStarted/);
+  assert.match(lib, /async fn get_fivem_process_id\(\) -> Result<Option<u32>, String>/);
+});
+
 test('Windows validation runs tests for universal XInput and FiveM feature sets', () => {
   const workflow = readFileSync(resolve('.github/workflows/build-windows.yml'), 'utf8');
   assert.match(workflow, /cargo test --locked --manifest-path src-tauri\/Cargo\.toml --no-default-features/);
