@@ -66,7 +66,23 @@ runs:
         Copy-Item $installer 'src-tauri/resources/HidHide_1.5.230_x64.exe' -Force
 
         $license = Join-Path $env:RUNNER_TEMP 'HIDHIDE-LICENSE.txt'
-        Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/nefarius/HidHide/master/LICENSE' -OutFile $license
+        $downloaded = $false
+        for ($attempt = 1; $attempt -le 5; $attempt++) {
+          try {
+            Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/nefarius/HidHide/master/LICENSE' -OutFile $license -ErrorAction Stop
+            $downloaded = $true
+            break
+          }
+          catch {
+            if ($attempt -eq 5) {
+              throw "Could not download the official HidHide license after $attempt attempts: $($_.Exception.Message)"
+            }
+            Start-Sleep -Seconds ([Math]::Min(2 * [Math]::Pow(2, $attempt - 1), 16))
+          }
+        }
+        if (-not $downloaded) {
+          throw 'Official HidHide license download did not complete.'
+        }
         if (-not (Select-String -Path $license -Pattern 'MIT License' -Quiet)) {
           throw 'Official HidHide MIT license text could not be verified.'
         }
