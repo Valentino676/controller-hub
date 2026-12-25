@@ -807,6 +807,10 @@ async fn set_game_audio_capture_consent(
     #[cfg(feature = "fivem-telemetry")]
     let telemetry_profile_id = profile_id.clone();
     let previous_profiles = get_game_profiles(app.clone()).await?;
+    #[cfg(feature = "fivem-telemetry")]
+    let previous_telemetry_consent = previous_profiles.iter()
+        .find(|profile| profile.id == telemetry_profile_id)
+        .map(|profile| profile.audio_capture_enabled);
     let dir = app.path().app_config_dir().map_err(|error| error.to_string())?;
     let profiles = tauri::async_runtime::spawn_blocking(move || -> Result<Vec<games::profile::GameProfile>, String> {
         std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
@@ -847,10 +851,15 @@ async fn set_game_audio_capture_consent(
         {
             let rollback = persist_game_profiles(&app, previous_profiles.clone()).await;
             let runtime_rollback = sessions.update_profiles(previous_profiles);
+            let telemetry_rollback = previous_telemetry_consent
+                .map(|previous| app.state::<games::telemetry_runtime::FiveMTelemetryRuntime>()
+                    .set_audio_capture_consent(previous))
+                .unwrap_or(Ok(()));
             return Err(format!(
-                "FiveM-Audio-Freigabe konnte nicht angewendet werden: {telemetry_error}. Persistenz-Rollback: {}; Runtime-Rollback: {}",
+                "FiveM-Audio-Freigabe konnte nicht angewendet werden: {telemetry_error}. Persistenz-Rollback: {}; Runtime-Rollback: {}; FiveM-Rollback: {}",
                 rollback.err().unwrap_or_else(|| "OK".into()),
                 runtime_rollback.err().unwrap_or_else(|| "OK".into()),
+                telemetry_rollback.err().unwrap_or_else(|| "OK".into()),
             ));
         }
     }
