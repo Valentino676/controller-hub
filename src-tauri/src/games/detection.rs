@@ -48,6 +48,14 @@ fn resolve_compatibility_target_for_processes(
             continue;
         }
 
+        // FiveM.exe is the launcher, not the game input process. It remains
+        // running alongside FiveM_b*_GTAProcess.exe and must not be resolved
+        // through the GTA profile's native-first fallback, or it would conflict
+        // with the verified XInput route of the actual game process.
+        if executable.eq_ignore_ascii_case("fivem.exe") {
+            continue;
+        }
+
         // Resolve every unknown running executable independently. Looking up
         // just the first matching profile can miss conflicting routes when
         // several games are open at once.
@@ -290,6 +298,17 @@ mod profile_route_tests {
             invert_y: false,
             audio_capture_enabled: false,
         }
+    }
+
+    #[test]
+    fn fivem_launcher_does_not_conflict_with_the_actual_fivem_game_route() {
+        let profiles = crate::games::profile::default_profiles();
+        let target = resolve_compatibility_target_for_processes(
+            &profiles,
+            &["fivem.exe".into(), "fivem_b3095_gtaprocess.exe".into()],
+            true,
+        ).unwrap();
+        assert_eq!(target.strategy, InputStrategy::XInputCompatibility);
     }
 
     #[test]
