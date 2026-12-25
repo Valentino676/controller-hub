@@ -46,7 +46,7 @@ mod platform {
         }
     }
 
-    static CAPTURES: OnceLock<Mutex<HashMap<u32, Weak<SharedCapture>>>> = OnceLock::new();
+    static CAPTURES: OnceLock<Mutex<HashMap<(u32, u64), Weak<SharedCapture>>>> = OnceLock::new();
 
     fn signed_offset_ms(session_started_at: Instant, capture_started_at: Instant) -> i64 {
         let (duration, positive) = if session_started_at <= capture_started_at {
@@ -59,11 +59,11 @@ mod platform {
     }
 
     fn subscribe_existing(
-        captures: &mut HashMap<u32, Weak<SharedCapture>>,
-        process_id: u32,
+        captures: &mut HashMap<(u32, u64), Weak<SharedCapture>>,
+        process_identity: (u32, u64),
         sender: Subscriber,
     ) -> Option<Arc<SharedCapture>> {
-        if let Some(shared) = captures.get(&process_id).and_then(Weak::upgrade) {
+        if let Some(shared) = captures.get(&process_identity).and_then(Weak::upgrade) {
             if shared.running.load(Ordering::Acquire) {
                 shared.subscribers.lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -71,7 +71,7 @@ mod platform {
                 return Some(shared);
             }
         }
-        captures.remove(&process_id);
+        captures.remove(&process_identity);
         None
     }
 
@@ -82,7 +82,7 @@ mod platform {
     }
 
     impl ProcessAudioCapture {
-        pub fn start(process_id: u32, session_started_at: Instant) -> Result<Self, String> {
+        pub fn start(process_id: u32, process_started_at_100ns: u64, session_started_at: Instant) -> Result<Self, String> {
             if process_id == 0 {
                 return Err("Ungültige Prozess-ID für Audioaufnahme.".into());
             }
@@ -96,7 +96,7 @@ mod platform {
                 let mut captures = registry.lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 captures.retain(|_, capture| capture.strong_count() > 0);
-                if let Some(shared) = subscribe_existing(&mut captures, process_id, sender.clone()) {
+                if let Some(shared) = subscribe_existing(&mut captures, (process_id, process_started_at_100ns), sender.clone()) {
                     let session_offset_ms = signed_offset_ms(session_started_at, shared.started_at);
                     return Ok(Self {
                         shared: Some(shared),
@@ -153,12 +153,12 @@ mod platform {
                         captures.retain(|_, capture| capture.strong_count() > 0);
                         if let Some(existing) = subscribe_existing(
                             &mut captures,
-                            process_id,
+                            (process_id, process_started_at_100ns),
                             sender,
                         ) {
                             (existing, false)
                         } else {
-                            captures.insert(process_id, Arc::downgrade(&new_shared));
+                            captures.insert((process_id, process_started_at_100ns), Arc::downgrade(&new_shared));
                             (Arc::clone(&new_shared), true)
                         }
                     };
@@ -391,10 +391,10 @@ mod platform {
                 started_at: Instant::now(),
             });
             let mut captures = HashMap::new();
-            captures.insert(process_id, Arc::downgrade(&shared));
+            captures.insert((process_id, 1234), Arc::downgrade(&shared));
             let (sender, _receiver) = mpsc::sync_channel(4);
 
-            let reused = subscribe_existing(&mut captures, process_id, sender)
+            let reused = subscribe_existing(&mut captures, (process_id, 1234), sender)
                 .expect("an active process capture should be reused");
 
             assert!(Arc::ptr_eq(&shared, &reused));
@@ -412,10 +412,10 @@ mod platform {
                 started_at: Instant::now(),
             });
             let mut captures = HashMap::new();
-            captures.insert(process_id, Arc::downgrade(&shared));
+            captures.insert((process_id, 1234), Arc::downgrade(&shared));
             let (sender, _receiver) = mpsc::sync_channel(4);
 
-            assert!(subscribe_existing(&mut captures, process_id, sender).is_none());
+            assert!(subscribe_existing(&mut captures, (process_id, 1234), sender).is_none());
             assert!(!captures.contains_key(&process_id));
         }
     }
@@ -428,7 +428,7 @@ mod platform {
     use std::time::Instant;
     pub struct Session;
     impl Session {
-        pub fn start(_process_id: u32, _session_started_at: Instant) -> Result<Self, String> {
+        pub fn start(_process_id: u32, _process_started_at_100ns: u64, _session_started_at: Instant) -> Result<Self, String> {
             Err("Lokale Prozess-Audioaufnahme wird nur unter Windows unterstützt.".into())
         }
         pub fn try_recv(&self) -> Result<Result<CapturedAudioFeatures, String>, std::sync::mpsc::TryRecvError> {
