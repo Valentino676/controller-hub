@@ -680,18 +680,19 @@ export default function App() {
               autoStartBusyRef.current = false;
             }
           }
-        } else if (shouldRunXInput && helperAlive && profile) {
-          const profileKey = JSON.stringify(profile);
-          if (profileKey !== lastXInputProfileKeyRef.current && !autoStartBusyRef.current) {
-            autoStartBusyRef.current = true;
-            try {
-              await invoke("update_xinput_profile", { profile });
-              lastXInputProfileKeyRef.current = profileKey;
-              if (mounted) setCompatibilityMessage("Aktives Spielprofil wurde auf die laufende XInput-Ausgabe übertragen.");
-            } catch (error) {
-              if (mounted) setCompatibilityMessage("Aktives Spielprofil konnte nicht live übernommen werden: " + String(error));
-            } finally {
-              autoStartBusyRef.current = false;
+          if (helperAlive && profile) {
+            const profileKey = JSON.stringify(profile);
+            if (profileKey !== lastXInputProfileKeyRef.current && !autoStartBusyRef.current) {
+              autoStartBusyRef.current = true;
+              try {
+                await invoke("update_xinput_profile", { profile });
+                lastXInputProfileKeyRef.current = profileKey;
+                if (mounted) setCompatibilityMessage("Aktives Spielprofil wurde auf die laufende XInput-Ausgabe übertragen.");
+              } catch (error) {
+                if (mounted) setCompatibilityMessage("Aktives Spielprofil konnte nicht live übernommen werden: " + String(error));
+              } finally {
+                autoStartBusyRef.current = false;
+              }
             }
           }
         } else if (!universalMode || targetBlocksXInput) {
