@@ -113,6 +113,7 @@ internal static class Program
             byte pendingRightMotor = 0;
             var hasPendingRumble = false;
 
+            Action? neutralizeOutput = null;
             try
             {
                 var maskStatus = HidHideMask.Enable(appPath, maskStatePath);
@@ -129,6 +130,7 @@ internal static class Program
                 var profile = context.GetProfile("xbox-360-wired")
                     ?? throw new InvalidOperationException("Das HIDMaestro-Xbox-360-Profil fehlt.");
                 using var controller = context.CreateController(profile);
+                neutralizeOutput = () => controller.SubmitState(NeutralState(profile));
                 controller.OutputReceived += (_, packet) =>
                 {
                     if (packet.Source != HMOutputSource.XInput ||
@@ -207,7 +209,7 @@ internal static class Program
                 // last submitted gamepad state. Neutralize the virtual controller
                 // locally before restoring HidHide; this must not depend on a
                 // final write from the Rust client, which may no longer be reachable.
-                if (!TryNeutralizeOutput(() => controller.SubmitState(NeutralState(profile))))
+                if (neutralizeOutput is not null && !TryNeutralizeOutput(neutralizeOutput))
                     Console.Error.WriteLine("XInput output could not be neutralized during helper shutdown.");
 
                 // Restore only the HidHide entries created by this session.
