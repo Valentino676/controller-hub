@@ -167,7 +167,7 @@ impl FiveMTelemetryRuntime {
         // Release that stale subscription before attempting a fresh capture.
         drop(stale_capture);
 
-        match ProcessAudioCapture::start(process_id, started_at) {
+        match ProcessAudioCapture::start(process_id, process_started_at_100ns, started_at) {
             Ok(capture) => {
                 let mut slot = self.session.lock()
                     .map_err(|_| "FiveM-Telemetrie-Sperre beschädigt.".to_owned())?;
