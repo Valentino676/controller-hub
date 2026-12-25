@@ -1035,10 +1035,14 @@ impl Default for HapticSettings {
 }
 
 #[tauri::command]
+static HAPTIC_SETTINGS_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+#[tauri::command]
 async fn get_haptic_settings(
     app: tauri::AppHandle,
     service: State<'_, controller::ControllerService>,
 ) -> Result<HapticSettings, String> {
+    let _settings_guard = HAPTIC_SETTINGS_LOCK.lock().await;
     let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
     let settings = tauri::async_runtime::spawn_blocking(move || {
         let file = dir.join("haptics.json");
@@ -1057,13 +1061,39 @@ async fn save_haptic_settings(
     settings: HapticSettings,
 ) -> Result<(), String> {
     if settings.intensity > 100 { return Err("Haptik-Intensität muss zwischen 0 und 100 liegen.".into()); }
+    let _settings_guard = HAPTIC_SETTINGS_LOCK.lock().await;
     let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
-    tauri::async_runtime::spawn_blocking(move || {
+    let previous = {
+        let read_dir = dir.clone();
+        tauri::async_runtime::spawn_blocking(move || -> Result<HapticSettings, String> {
+            let file = read_dir.join("haptics.json");
+            if !file.exists() { return Ok(HapticSettings::default()); }
+            let raw = read_bounded_text(&file, MAX_HAPTIC_SETTINGS_BYTES)?;
+            let previous: HapticSettings = serde_json::from_str(&raw)
+                .map_err(|error| format!("Haptik-Einstellungen sind beschädigt: {error}"))?;
+            if previous.intensity > 100 {
+                return Err("Gespeicherte Haptik-Intensität liegt außerhalb des gültigen Bereichs.".into());
+            }
+            Ok(previous)
+        }).await.map_err(|error| error.to_string())??
+    };
+
+    // Apply runtime state first. Only publish the new persistent settings after
+    // the controller service has accepted them; restore the prior runtime state
+    // if the atomic file write fails.
+    service.set_haptic_profile(settings.enabled, settings.intensity)?;
+    let write_result = tauri::async_runtime::spawn_blocking(move || {
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let raw = serde_json::to_vec_pretty(&settings).map_err(|e| e.to_string())?;
         write_file_atomically(&dir.join("haptics.json"), &raw)
-    }).await.map_err(|e| e.to_string())??;
-    service.set_haptic_profile(settings.enabled, settings.intensity)?;
+    }).await.map_err(|error| error.to_string())?;
+    if let Err(persist_error) = write_result {
+        let rollback = service.set_haptic_profile(previous.enabled, previous.intensity);
+        return Err(format!(
+            "Haptik-Einstellungen konnten nicht gespeichert werden: {persist_error}. Runtime-Rollback: {}",
+            rollback.err().unwrap_or_else(|| "OK".into()),
+        ));
+    }
     Ok(())
 }
 
