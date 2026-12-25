@@ -402,6 +402,25 @@ mod platform {
         }
 
         #[test]
+        fn reused_pid_with_different_creation_time_does_not_reuse_capture() {
+            let process_id = u32::MAX - 19;
+            let shared = Arc::new(SharedCapture {
+                stop: Arc::new(AtomicBool::new(false)),
+                running: Arc::new(AtomicBool::new(true)),
+                subscribers: Arc::new(Mutex::new(Vec::new())),
+                worker: Mutex::new(None),
+                started_at: Instant::now(),
+            });
+            let mut captures = HashMap::new();
+            captures.insert((process_id, 1234), Arc::downgrade(&shared));
+            let (sender, _receiver) = mpsc::sync_channel(4);
+
+            assert!(subscribe_existing(&mut captures, (process_id, 5678), sender).is_none());
+            assert!(captures.contains_key(&(process_id, 1234)));
+            assert!(!captures.contains_key(&(process_id, 5678)));
+        }
+
+        #[test]
         fn stopped_process_capture_is_not_reused() {
             let process_id = u32::MAX - 18;
             let shared = Arc::new(SharedCapture {
