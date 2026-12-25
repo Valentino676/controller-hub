@@ -253,10 +253,16 @@ impl VirtualOutputState {
 
         if guard.is_none() {
             #[cfg(target_os = "windows")]
-            return match helper_process_exists()? {
-                true => Err("Ein verwaister oder fremder XInput-Helfer ist aktiv. Ohne bestätigte Sitzungszuordnung wird er nicht beendet; Schließen und Update bleiben gesperrt.".into()),
-                false => Ok(()),
-            };
+            {
+                if helper_process_exists()? {
+                    return Err("Ein verwaister oder fremder XInput-Helfer ist aktiv. Ohne bestätigte Sitzungszuordnung wird er nicht beendet; Schließen und Update bleiben gesperrt.".into());
+                }
+                let recovery_path = hidhide_state_path()?;
+                if recovery_path.exists() {
+                    return Err("Ein ausstehender HidHide-Wiederherstellungsdatensatz wurde gefunden, obwohl keine aktive Sitzung zugeordnet ist. Bitte zuerst die HidHide-Wiederherstellung ausführen; Schließen und Update bleiben gesperrt.".into());
+                }
+                return Ok(());
+            }
             #[cfg(not(target_os = "windows"))]
             return Ok(());
         }
