@@ -197,8 +197,7 @@ fn runtime_status_for_device_count(device_count: usize) -> RuntimeStatus {
             "Windows 11"
         } else {
             "Unsupported platform"
-        },        controller_backend: if cfg!(target_os = "windows") {
-            "windows_hidapi_usb_worker".into()
+        },        controller_backend: if cfg!(target_os = "windows") {            "windows_hidapi_usb_worker".into()
         } else {
             "unsupported_platform".into()
         },
@@ -212,13 +211,16 @@ fn runtime_status_for_device_count(device_count: usize) -> RuntimeStatus {
 }
 
 #[tauri::command]
-fn get_runtime_status(
+async fn get_runtime_status(
     service: State<'_, controller::ControllerService>,
-) -> RuntimeStatus {
-    let device_count = service.state()
-        .map(|state| state.devices.len())
-        .unwrap_or(0);
-    runtime_status_for_device_count(device_count)
+) -> Result<RuntimeStatus, String> {
+    let service = service.inner().clone();
+    let device_count = tauri::async_runtime::spawn_blocking(move || {
+        service.state().map(|state| state.devices.len())
+    })
+    .await
+    .map_err(|error| format!("Controller-Status konnte nicht abgerufen werden: {error}"))??;
+    Ok(runtime_status_for_device_count(device_count))
 }
 
 #[tauri::command]
@@ -397,8 +399,7 @@ async fn recover_hidhide_now(app: tauri::AppHandle) -> Result<String, String> {
                     if status_path.exists() {
                         std::fs::read_to_string(status_path)
                             .map(|status| status.trim().to_string())                            .map_err(|error| format!("HidHide-Wiederherstellungsstatus konnte nicht gelesen werden: {error}"))
-                    } else {
-                        Ok("Keine ausstehende HidHide-Wiederherstellung.".into())
+                    } else {                        Ok("Keine ausstehende HidHide-Wiederherstellung.".into())
                     }
                 }
             }
@@ -597,7 +598,6 @@ async fn load_gta_vehicle_reference(
         games::vehicle_reference::set_reference_databases(databases)?;
         Ok(reports)    }).await.map_err(|e| e.to_string())?
 }
-
 #[cfg(all(target_os = "windows", feature = "fivem-telemetry"))]
 #[tauri::command]
 async fn start_fivem_telemetry(
@@ -797,8 +797,7 @@ async fn label_fivem_vehicle(
     let previous_store = runtime.learning_store()?;    let runtime_for_learning = runtime.inner().clone();
     let store = tauri::async_runtime::spawn_blocking(move || runtime_for_learning.label_current_vehicle(&label))
         .await.map_err(|e| e.to_string())??;
-    let profile_count = store.self_store.profiles.len() + store.ambient_store.profiles.len();
-    let persist_result = tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+    let profile_count = store.self_store.profiles.len() + store.ambient_store.profiles.len();    let persist_result = tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let target = dir.join("fivem_vehicle_profiles.json");
         let raw = serde_json::to_vec_pretty(&store).map_err(|e| e.to_string())?;
@@ -997,8 +996,7 @@ async fn save_game_profile(
         let mut profiles = if file.exists() {
             let raw = read_bounded_text(&file, MAX_PROFILE_STORE_BYTES)?;
             let profiles: Vec<games::profile::GameProfile> = serde_json::from_str(&raw).map_err(|error| {
-                format!(
-                    "Die gespeicherten Spielprofile sind beschädigt. Die Datei wurde nicht überschrieben: {error}"
+                format!(                    "Die gespeicherten Spielprofile sind beschädigt. Die Datei wurde nicht überschrieben: {error}"
                 )
             })?;
             games::profile::validate_profiles(&profiles)?;
@@ -1197,8 +1195,7 @@ pub fn run() {
     let telemetry_runtime = games::telemetry_runtime::FiveMTelemetryRuntime::default();
     #[cfg(feature = "fivem-telemetry")]
     {
-        let (fivem_adapter, fivem_mapper) = fivem_bridge::adapter_registration();
-        game_event_runtime
+        let (fivem_adapter, fivem_mapper) = fivem_bridge::adapter_registration();        game_event_runtime
             .register_adapter(
                 fivem_adapter,
                 games::event_core::SourceTrust::Unverified,
@@ -1397,8 +1394,7 @@ pub fn run() {
     let builder = builder.invoke_handler(tauri::generate_handler![
         write_startup_diagnostic,
         set_learning_enabled,
-        get_learning_status,
-        get_haptic_learning_diagnostics,
+        get_learning_status,        get_haptic_learning_diagnostics,
         get_pending_haptic_feedback,
         submit_haptic_feedback,
         get_haptic_settings,
@@ -1597,8 +1593,7 @@ mod atomic_file_write_tests {
             write_file_atomically(&target, b"{\"enabled\":true}")?;
             let saved = std::fs::read(&target).map_err(|error| error.to_string())?;
             if saved != b"{\"enabled\":true}" {
-                return Err("atomic replacement did not publish the new contents".to_string());
-            }
+                return Err("atomic replacement did not publish the new contents".to_string());            }
             let entries = std::fs::read_dir(&directory)
                 .map_err(|error| error.to_string())?
                 .count();
