@@ -12,6 +12,23 @@ test("helper IPC failure remains unknown and cannot trigger exit recovery", asyn
   assert.doesNotMatch(app, /get_xinput_compatibility_status"\)\.catch\(\(\) => false\)/);
 });
 
+test("XInput masking requires exactly one supported USB DualSense", async () => {
+  const app = await read("src/App.tsx");
+  const helper = await read("src-tauri/src/controller/virtual_output.rs");
+  assert.match(app, /const usbDualSenseCount = controllerState\.devices\.filter/);
+  assert.match(app, /const usbDualSenseConnected = usbDualSenseCount === 1/);
+  assert.match(app, /Mehrere DualSense-Controller erkannt/);
+  assert.match(helper, /fn validate_single_usb_dualsense/);
+  assert.match(helper, /validate_single_usb_dualsense\(&controller_state\)\?/);
+});
+
+test("profile and controller query failures cannot bypass compatibility fail-closed routing", async () => {
+  const app = await read("src/App.tsx");
+  assert.match(app, /get_running_game_profile"\)\.catch\(\(error\) =>/);
+  assert.match(app, /get_controller_state"\)\.catch\(\(error\) => \(\{\s*devices: \[\],\s*input: null,/s);
+  assert.match(app, /get_running_compatibility_target"[\s\S]*?\.catch\(\(error\) => \(\{/);
+});
+
 test("FiveM telemetry is stopped independently when its process exits", async () => {
   const app = await read("src/App.tsx");
   assert.match(app, /invoke\("stop_fivem_telemetry"\)/);
