@@ -510,7 +510,7 @@ internal static class Program
         };
     }
 
-    private static float NormalizeStick(byte raw, float deadzone = 0.08f, bool invert = false)
+    private static float NormalizeStick(byte raw, float deadzone, bool invert)
     {
         var value = (raw - 127.5f) / 127.5f;
         if (invert) value = -value;
@@ -684,19 +684,19 @@ internal static class Program
             !axes.TryGetValue(leftTrigger.Axis, out var lt) ||
             !axes.TryGetValue(rightTrigger.Axis, out var rt))
             return Fail("Mindestens eine der sechs analogen Achsen fehlt im gemappten Report.");
-        if (Math.Abs(lx - NormalizeStick(0)) > 0.001f ||
-            Math.Abs(ly - NormalizeStick(255)) > 0.001f ||
-            Math.Abs(rx - NormalizeStick(128)) > 0.01f ||
-            Math.Abs(ry - NormalizeStick(128)) > 0.01f ||
+        if (Math.Abs(lx - NormalizeStick(0, 0.08f, false)) > 0.001f ||
+            Math.Abs(ly - NormalizeStick(255, 0.08f, false)) > 0.001f ||
+            Math.Abs(rx - NormalizeStick(128, 0.08f, false)) > 0.01f ||
+            Math.Abs(ry - NormalizeStick(128, 0.08f, false)) > 0.01f ||
             Math.Abs(lt - 1.0f) > 0.001f || Math.Abs(rt) > 0.001f)
             return Fail("Stick- oder Trigger-Achsen werden nicht korrekt normalisiert.");
         if (mapped.Value.Buttons != HMButton.None || mapped.Value.Hat != HMHat.None)
             return Fail("Neutraler Report erzeugt unerwartete Eingaben.");
         // A physical stick pushed up must move toward the same end of the
         // virtual Y axis, not down. Check both vertical axes and their centers.
-        if (!(NormalizeStick(0) < NormalizeStick(255)))
+        if (!(NormalizeStick(0, 0.08f, false) < NormalizeStick(255, 0.08f, false)))
             return Fail("Y-Achsen sind invertiert: oben/unten ist vertauscht.");
-        if (Math.Abs(NormalizeStick(128) - 0.5f) > 0.01f)
+        if (Math.Abs(NormalizeStick(128, 0.08f, false) - 0.5f) > 0.01f)
             return Fail("Stick-Mittelstellung liegt nicht in der Achsenmitte.");
         if (MapDualSenseReport(new byte[ReportLength], profile).HasValue)
             return Fail("Report-ID 0 wurde fälschlich akzeptiert.");
