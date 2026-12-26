@@ -58,6 +58,7 @@ type GameProfile = {
 };
 type LearningHostStatus = { state: "disabled" | "enabled" | "paused" | "error"; error: string | null };
 type PendingHapticFeedback = { requestId: number; eventType: string; expiresInMs: number };
+type HapticLearningDiagnostics = { droppedHapticCompletions: number; droppedLearningObservations: number };
 
 type FiveMTelemetrySnapshot = {
   running: boolean;
@@ -202,6 +203,8 @@ export default function App() {
   const [pendingHapticFeedback, setPendingHapticFeedback] = useState<PendingHapticFeedback | null>(null);
   const [hapticFeedbackMessage, setHapticFeedbackMessage] = useState("");
   const [hapticFeedbackBusy, setHapticFeedbackBusy] = useState(false);
+  const [learningDiagnostics, setLearningDiagnostics] = useState<HapticLearningDiagnostics | null>(null);
+  const [learningResetBusy, setLearningResetBusy] = useState(false);
   const [profileError, setProfileError] = useState("");
   const [audioConsentBusy, setAudioConsentBusy] = useState(false);
   const [availableUpdate, setAvailableUpdate] = useState<Awaited<ReturnType<typeof check>>>(null);
@@ -232,10 +235,12 @@ export default function App() {
         const [status, pending] = await Promise.all([
           invoke<LearningHostStatus>("get_learning_status"),
           invoke<PendingHapticFeedback | null>("get_pending_haptic_feedback"),
+          invoke<HapticLearningDiagnostics>("get_haptic_learning_diagnostics"),
         ]);
         if (mounted) {
           setLearningStatus(status);
           setPendingHapticFeedback(pending);
+          setLearningDiagnostics(diagnostics);
         }
       } catch (error) {
         if (mounted) setLearningMessage("Learning-Status nicht verfügbar: " + String(error));
@@ -251,11 +256,13 @@ export default function App() {
     void Promise.all([
       invoke<LearningHostStatus>("get_learning_status"),
       invoke<PendingHapticFeedback | null>("get_pending_haptic_feedback"),
+      invoke<HapticLearningDiagnostics>("get_haptic_learning_diagnostics"),
     ])
-      .then(([status, pending]) => {
+      .then(([status, pending, diagnostics]) => {
         if (mounted) {
           setLearningStatus(status);
           setPendingHapticFeedback(pending);
+          setLearningDiagnostics(diagnostics);
         }
       })
       .catch((error) => { if (mounted) setLearningMessage("Learning-Status nicht verfügbar: " + String(error)); });
@@ -382,6 +389,26 @@ export default function App() {
       try { setLearningStatus(await invoke<LearningHostStatus>("get_learning_status")); } catch { /* retain last known state */ }
     } finally {
       setEngineLearningBusy(false);
+    }
+  };
+
+  const resetLearningModel = async () => {
+    if (learningResetBusy || engineLearningBusy) return;
+    if (!window.confirm("Das lokal gespeicherte Haptic-Learning-Modell wirklich zurücksetzen? Dieser Vorgang kann nicht rückgängig gemacht werden.")) return;
+    setLearningResetBusy(true);
+    setLearningMessage("");
+    setHapticFeedbackMessage("");
+    try {
+      await invoke("reset_learning_model");
+      setPendingHapticFeedback(null);
+      setLearningStatus(await invoke<LearningHostStatus>("get_learning_status"));
+      setLearningDiagnostics(await invoke<HapticLearningDiagnostics>("get_haptic_learning_diagnostics"));
+      setLearningMessage("Lokales Learning-Modell wurde zurückgesetzt. Learning bleibt deaktiviert.");
+    } catch (error) {
+      setLearningMessage("Learning-Modell konnte nicht zurückgesetzt werden: " + String(error));
+      try { setLearningStatus(await invoke<LearningHostStatus>("get_learning_status")); } catch { /* retain last known state */ }
+    } finally {
+      setLearningResetBusy(false);
     }
   };
 
@@ -1563,6 +1590,8 @@ export default function App() {
               {learningStatus && <div className="settings-row"><div><strong>Learning-Status</strong><span>{learningStatus.error || (learningStatus.state === "paused" ? "Wegen Ressourcenlimit pausiert. Keine automatische Reaktivierung." : learningMessage || (learningStatus.state === "enabled" ? "Worker aktiv; wartet zwischen Ereignissen ohne Polling." : "Kein Learning-Worker aktiv."))}</span></div><b>{learningStatus.state === "enabled" ? "Aktiv" : learningStatus.state === "paused" ? "Pausiert" : learningStatus.state === "error" ? "Fehler" : "Deaktiviert"}</b></div>}
               {learningStatus?.state === "enabled" && pendingHapticFeedback && <div className="settings-row"><div><strong>Letzte Haptik bewerten</strong><span>{pendingHapticFeedback.eventType} · noch {Math.max(1, Math.ceil(pendingHapticFeedback.expiresInMs / 1000))} s verfügbar</span></div><div className="haptic-feedback-actions"><button type="button" className="console-primary-button" disabled={hapticFeedbackBusy} onClick={() => void submitHapticFeedback("positive")}>Passt</button><button type="button" className="console-primary-button" disabled={hapticFeedbackBusy} onClick={() => void submitHapticFeedback("neutral")}>Neutral</button><button type="button" className="console-primary-button" disabled={hapticFeedbackBusy} onClick={() => void submitHapticFeedback("negative")}>Nicht gut</button></div></div>}
               {hapticFeedbackMessage && <p className="output-feedback">{hapticFeedbackMessage}</p>}
+              <div className="settings-row"><div><strong>Learning-Diagnostik</strong><span>Verworfene HID-Abschlüsse: {learningDiagnostics?.droppedHapticCompletions ?? "—"} · verworfene Lernbeobachtungen: {learningDiagnostics?.droppedLearningObservations ?? "—"}</span></div><b>{learningDiagnostics ? "Live" : "Nicht verfügbar"}</b></div>
+              <div className="settings-row"><div><strong>Learning-Modell zurücksetzen</strong><span>Löscht ausschließlich das lokal gespeicherte Modell. Die Learning Engine wird vorher gestoppt und bleibt anschließend deaktiviert.</span></div><button type="button" className="test-action" disabled={learningResetBusy || engineLearningBusy} onClick={() => void resetLearningModel()}>{learningResetBusy ? "Setze zurück …" : "Modell zurücksetzen"}</button></div>
               <div className="settings-row"><div><strong>Automatische Updates</strong><span>Signierte Development-Updates</span></div><b>Aktiviert</b></div>
               {FIVEM_ENABLED && <div className="settings-row"><div><strong>FiveM-Telemetrie</strong><span>FiveM wird unabhängig vom universellen Controller-Modus erkannt. Fahrzeug- und Audio-Telemetrie wird separat gestartet und beendet; FiveM steuert den universellen XInput-Modus nicht.</span></div><b>Optional</b></div>}
               <div className="settings-row"><div><strong>Version</strong><span>Installierter Entwicklungsstand</span></div><b>{status?.appVersion ?? "0.1.2"}</b></div>
