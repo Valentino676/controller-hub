@@ -142,6 +142,19 @@ mod tests {
     }
 
     #[test]
+    fn default_profile_contains_fivem_processes_only_with_the_optional_adapter() {
+        let profile = default_profiles().remove(0);
+        let has_fivem = profile.executable_names.iter().any(|name| {
+            name.eq_ignore_ascii_case("FiveM.exe")
+                || name.eq_ignore_ascii_case("FiveM_bXXXX_GTAProcess.exe")
+        });
+        #[cfg(feature = "fivem-telemetry")]
+        assert!(has_fivem);
+        #[cfg(not(feature = "fivem-telemetry"))]
+        assert!(!has_fivem);
+    }
+
+    #[test]
     fn rejects_oversized_executable_patterns() {
         let mut profile = default_profiles().remove(0);
         profile.executable_names = vec![format!("{}.exe", "x".repeat(MAX_PROFILE_FIELD_BYTES))];
