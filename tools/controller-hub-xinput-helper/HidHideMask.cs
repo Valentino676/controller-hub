@@ -410,7 +410,10 @@ internal static class HidHideMask
             // HidHide requires the HID child and its exact USB base-container
             // instance to be hidden for XInput clients. Restart only paths
             // returned for the matched DualSense, never an unrelated USB parent.
-            RestartDeviceStacks(paths);
+            // Activation must fail closed if Windows cannot confirm every
+            // inventory path. Otherwise HidHide could be enabled while a device
+            // node remains outside the restarted stack and games still see it.
+            RestartDeviceStacks(paths, requireAllPresent: true);
             return $"HidHide aktiv. {paths.Count} DualSense-Gerätepfad(e) erkannt; Controller Hub bleibt auf der Ausnahmeliste.";
         }
         catch
@@ -667,14 +670,39 @@ internal static class HidHideMask
             @"^(HID|USB)\\VID_054C&PID_(0CE6|0DF2)(?:&[^\\]+)*\\[^\\]+$",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
-    private static void RestartDeviceStacks(IEnumerable<string> paths)
+    private static string[] FindMissingDevicePaths(
+        IEnumerable<string> paths,
+        Func<string, bool> isPresent) =>
+        paths
+            .Where(IsSupportedDualSenseInstancePath)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Where(path => !isPresent(path))
+            .ToArray();
+
+    public static bool SelfTestActivationRequiresEveryDeviceNodePresent()
+    {
+        var hid = @"HID\\VID_054C&PID_0CE6&MI_03\\7&TEST";
+        var usb = @"USB\\VID_054C&PID_0CE6\\7&BASE";
+        var missing = FindMissingDevicePaths(new[] { hid, usb },
+            path => string.Equals(path, hid, StringComparison.OrdinalIgnoreCase));
+        return missing.Length == 1 &&
+            string.Equals(missing[0], usb, StringComparison.OrdinalIgnoreCase) &&
+            FindMissingDevicePaths(new[] { hid, usb }, _ => true).Length == 0;
+    }
+
+    private static void RestartDeviceStacks(IEnumerable<string> paths, bool requireAllPresent = false)
     {
         var candidates = paths
             .Where(IsSupportedDualSenseInstancePath)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .OrderBy(path => path.StartsWith("USB\\", StringComparison.OrdinalIgnoreCase) ? 0 : 1)
             .ToArray();
-        var presentBefore = candidates.Where(IsDevicePresent).ToArray();
+        var missingBefore = FindMissingDevicePaths(candidates, IsDevicePresent);
+        if (requireAllPresent && (candidates.Length == 0 || missingBefore.Length > 0))
+            throw new InvalidOperationException(
+                "Windows konnte nicht alle erkannten DualSense-Geräteknoten vor dem HidHide-Aktivieren bestätigen. Die Maskierung wird nicht als erfolgreich behandelt: " +
+                string.Join("; ", missingBefore));
+        var presentBefore = candidates.Except(missingBefore, StringComparer.OrdinalIgnoreCase).ToArray();
         if (presentBefore.Length == 0) return;
 
         var systemRoot = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
