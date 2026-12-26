@@ -48,7 +48,7 @@ pub struct RuntimeConsent(std::sync::Arc<std::sync::atomic::AtomicBool>);
 
 impl RuntimeConsent {
     pub fn new(granted: bool) -> Self {
-        Self(std::sync::atomic::AtomicBool::new(granted))
+        Self(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(granted)))
     }
     pub fn is_granted(&self) -> bool {
         self.0.load(std::sync::atomic::Ordering::Acquire)
