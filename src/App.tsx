@@ -622,10 +622,13 @@ export default function App() {
         // Universal mode is system-wide and deliberately independent of a
         // curated executable list. It stays ready for any XInput-capable game.
         const universalMode = XINPUT_ENABLED && universalXInputEnabledRef.current;
-        const usbDualSenseConnected = controllerState.devices.some((device) =>
+        const usbDualSenseCount = controllerState.devices.filter((device) =>
           device.vendorId === 0x054c && (device.productId === 0x0ce6 || device.productId === 0x0df2)
           && device.connection === "usb"
-        );
+        ).length;
+        // The current HID backend supports exactly one active DualSense.
+        // Never start system-wide XInput when multiple physical sources exist.
+        const usbDualSenseConnected = usbDualSenseCount === 1;
         const nativeDualSenseGame = compatibilityTarget?.strategy === "native_dualsense";
         const targetBlocksXInput = compatibilityTarget !== null &&
           compatibilityTarget.strategy !== "xinput_compatibility";
@@ -741,7 +744,9 @@ export default function App() {
               autoStartBusyRef.current = false;
             }
           } else if (helperAlive === false) {
-            setCompatibilityMessage("Warte auf einen verbundenen DualSense per USB …");
+            setCompatibilityMessage(usbDualSenseCount > 1
+              ? "Mehrere DualSense-Controller erkannt. Bitte bis zur Unterstützung mehrerer Geräte nur einen per USB anschließen."
+              : "Warte auf einen verbundenen DualSense per USB …");
           }
         }
 
