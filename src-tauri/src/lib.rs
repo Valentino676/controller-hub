@@ -197,8 +197,7 @@ fn runtime_status_for_device_count(device_count: usize) -> RuntimeStatus {
             "Windows 11"
         } else {
             "Unsupported platform"
-        },
-        controller_backend: if cfg!(target_os = "windows") {
+        },        controller_backend: if cfg!(target_os = "windows") {
             "windows_hidapi_usb_worker".into()
         } else {
             "unsupported_platform".into()
@@ -213,7 +212,7 @@ fn runtime_status_for_device_count(device_count: usize) -> RuntimeStatus {
 }
 
 #[tauri::command]
-async fn get_runtime_status(
+fn get_runtime_status(
     service: State<'_, controller::ControllerService>,
 ) -> RuntimeStatus {
     let device_count = service.state()
@@ -397,8 +396,7 @@ async fn recover_hidhide_now(app: tauri::AppHandle) -> Result<String, String> {
                     let status_path = controller::virtual_output::hidhide_status_path()?;
                     if status_path.exists() {
                         std::fs::read_to_string(status_path)
-                            .map(|status| status.trim().to_string())
-                            .map_err(|error| format!("HidHide-Wiederherstellungsstatus konnte nicht gelesen werden: {error}"))
+                            .map(|status| status.trim().to_string())                            .map_err(|error| format!("HidHide-Wiederherstellungsstatus konnte nicht gelesen werden: {error}"))
                     } else {
                         Ok("Keine ausstehende HidHide-Wiederherstellung.".into())
                     }
@@ -597,8 +595,7 @@ async fn load_gta_vehicle_reference(
         }
         let reports = databases.iter().map(|db| db.validate()).collect::<Result<Vec<_>, _>>()?;
         games::vehicle_reference::set_reference_databases(databases)?;
-        Ok(reports)
-    }).await.map_err(|e| e.to_string())?
+        Ok(reports)    }).await.map_err(|e| e.to_string())?
 }
 
 #[cfg(all(target_os = "windows", feature = "fivem-telemetry"))]
@@ -797,8 +794,7 @@ async fn label_fivem_vehicle(
     let _learning_guard = GTA_LEARNING_STORE_LOCK.lock().await;
     // Resolve the persistence destination before mutating the in-memory model.
     let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
-    let previous_store = runtime.learning_store()?;
-    let runtime_for_learning = runtime.inner().clone();
+    let previous_store = runtime.learning_store()?;    let runtime_for_learning = runtime.inner().clone();
     let store = tauri::async_runtime::spawn_blocking(move || runtime_for_learning.label_current_vehicle(&label))
         .await.map_err(|e| e.to_string())??;
     let profile_count = store.self_store.profiles.len() + store.ambient_store.profiles.len();
@@ -997,8 +993,7 @@ async fn save_game_profile(
     let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
 
     let profiles = tauri::async_runtime::spawn_blocking(move || -> Result<Vec<games::profile::GameProfile>, String> {
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let file = dir.join("profiles.json");
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;        let file = dir.join("profiles.json");
         let mut profiles = if file.exists() {
             let raw = read_bounded_text(&file, MAX_PROFILE_STORE_BYTES)?;
             let profiles: Vec<games::profile::GameProfile> = serde_json::from_str(&raw).map_err(|error| {
@@ -1197,8 +1192,7 @@ pub fn run() {
     games::process_audio_adapter::register_with_runtime(&game_event_runtime)
         .expect("process audio adapter registration failed");
 
-    // FiveM telemetry state and the loopback bridge exist only in the
-    // development integration build; the universal controller core is clean.
+    // FiveM telemetry state and the loopback bridge exist only in the    // development integration build; the universal controller core is clean.
     #[cfg(feature = "fivem-telemetry")]
     let telemetry_runtime = games::telemetry_runtime::FiveMTelemetryRuntime::default();
     #[cfg(feature = "fivem-telemetry")]
@@ -1397,8 +1391,7 @@ pub fn run() {
         load_gta_vehicle_reference,
         #[cfg(feature = "fivem-telemetry")]
         label_fivem_vehicle,
-        save_game_profile
-    ]);
+        save_game_profile    ]);
 
     #[cfg(not(feature = "xinput-compatibility"))]
     let builder = builder.invoke_handler(tauri::generate_handler![
@@ -1597,8 +1590,7 @@ mod atomic_file_write_tests {
             "controller-hub-atomic-write-{}-{nonce}",
             std::process::id()
         ));
-        std::fs::create_dir_all(&directory).unwrap();
-        let target = directory.join("settings.json");
+        std::fs::create_dir_all(&directory).unwrap();        let target = directory.join("settings.json");
 
         let result = (|| {
             write_file_atomically(&target, b"{\"enabled\":false}")?;
