@@ -1,7 +1,7 @@
 ; Controller Hub NSIS installer hook.
 ; The application must request a graceful helper shutdown before starting an update.
 ; NSIS is a final safety gate only: it never force-terminates the elevated helper.
-; If the helper is still running, abort so an active/unknown FiveM session is preserved.
+; If the helper is still running, abort so an active/unknown controller session is preserved.
 
 !macro NSIS_HOOK_PREINSTALL
   StrCmp $UpdateMode "1" 0 ctrlhub_update_wait_done
