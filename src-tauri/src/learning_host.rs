@@ -73,6 +73,22 @@ impl LearningHost {
         self.inner.last_error.lock().ok().and_then(|error| error.clone())
     }
 
+    /// Stop the worker, then remove the persisted local model on explicit user request.
+    /// The file is never deleted while a worker can still write it.
+    pub fn reset_model(&self, store_path: PathBuf) -> Result<(), String> {
+        self.stop()?;
+        match std::fs::remove_file(&store_path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("Learning model could not be reset: {error}")),
+        }
+        if let Ok(mut last_error) = self.inner.last_error.lock() {
+            *last_error = None;
+        }
+        self.inner.state.store(HOST_DISABLED, Ordering::Release);
+        Ok(())
+    }
+
     /// The controller service attaches this ingress when the user explicitly
     /// enables learning. Accepted universal events reach it only after their
     /// correlated haptic command receives an actual HID completion.
