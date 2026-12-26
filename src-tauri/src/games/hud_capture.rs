@@ -87,7 +87,7 @@ pub fn capture_one_frame_for_process(process_id: u32) -> Result<CapturedHudFrame
         window,
         CursorCaptureSettings::Default,
         // Keep the system's normal capture border/indicator behavior enabled.
-        DrawBorderSettings::Default,
+        DrawBorderSettings::WithBorder,
         SecondaryWindowSettings::Default,
         MinimumUpdateIntervalSettings::Default,
         DirtyRegionSettings::Default,
