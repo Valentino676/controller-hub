@@ -26,6 +26,9 @@ struct ActiveSession {
     scene: VehicleSceneRegistry,
     latest_features: Option<AudioFeatures>,
     native_samples: std::collections::VecDeque<TelemetrySample>,
+    hud_sample: Option<TelemetrySample>,
+    hud_last_capture_at_ms: Option<u64>,
+    hud_capture_in_flight: bool,
     latest_vehicle_model_hash: Option<i32>,
     latest_engine_rev_ratio: Option<f32>,
     engine_rev_samples: std::collections::VecDeque<(u64, f32)>,
@@ -113,6 +116,9 @@ impl FiveMTelemetryRuntime {
                 scene: VehicleSceneRegistry::default(),
                 latest_features: None,
                 native_samples: std::collections::VecDeque::with_capacity(16),
+                hud_sample: None,
+                hud_last_capture_at_ms: None,
+                hud_capture_in_flight: false,
                 latest_vehicle_model_hash: None,
                 latest_engine_rev_ratio: None,
                 engine_rev_samples: std::collections::VecDeque::with_capacity(16),
@@ -347,6 +353,13 @@ impl FiveMTelemetryRuntime {
                 engine_activity: Some(estimate.engine_activity),
             });
         }
+        if let Some(hud) = session.hud_sample.filter(|sample|
+            timestamp.saturating_sub(sample.observed_at_ms) <= 750
+        ) {
+            // HUD values are context-only (confidence stays below the fusion
+            // control threshold and pedal fields are always absent).
+            samples.push(hud);
+        }
         let fused_telemetry = fuse_vehicle_telemetry(&samples, timestamp);
 
         // Matching is informational only until an explicit, fresh self source
@@ -445,6 +458,7 @@ impl FiveMTelemetryRuntime {
             // Revoke the previous driver's self authority immediately on any
             // seat change or exit; no stale sample may keep trigger output alive.
             session.native_samples.clear();
+            session.hud_sample = None;
             session.latest_vehicle_model_hash = None;
             session.latest_engine_rev_ratio = None;
             session.engine_rev_samples.clear();
@@ -499,6 +513,75 @@ impl FiveMTelemetryRuntime {
             observed_at_ms,
             model_key: vehicle_model_hash.map(|hash| format!("{:08X}", hash as u32)),
         }, observed_at_ms);
+    }
+
+    /// Reserve one bounded HUD capture for the active, identity-verified FiveM session.
+    /// The 200 ms interval caps capture to 5 requests/second and prevents overlap.
+    pub fn begin_hud_ocr_frame(&self) -> Option<(u32, u64)> {
+        let mut slot = self.session.lock().ok()?;
+        let session = slot.as_mut()?;
+        let timestamp = now_ms(session.started_at);
+        if session.hud_capture_in_flight
+            || session.hud_last_capture_at_ms.is_some_and(|last| timestamp.saturating_sub(last) < 200)
+        {
+            return None;
+        }
+        session.hud_capture_in_flight = true;
+        session.hud_last_capture_at_ms = Some(timestamp);
+        Some((session.process_id, session.process_started_at_100ns))
+    }
+
+    /// Release a reserved HUD capture only if it still belongs to the same process
+    /// identity; a delayed result from an old FiveM process cannot affect a restart.
+    pub fn finish_hud_ocr_frame(&self, process_id: u32, process_started_at_100ns: u64) {
+        if let Ok(mut slot) = self.session.lock() {
+            if let Some(session) = slot.as_mut().filter(|session|
+                session.process_id == process_id
+                    && session.process_started_at_100ns == process_started_at_100ns
+            ) {
+                session.hud_capture_in_flight = false;
+            }
+        }
+    }
+
+    /// Accept read-only dashboard context from OCR. OCR never supplies pedals,
+    /// never authorizes driver identity, and is intentionally below the
+    /// confidence threshold used for self-haptics and persistent learning.
+    pub fn ingest_hud_vehicle_state(
+        &self,
+        process_id: u32,
+        process_started_at_100ns: u64,
+        speed_kmh: Option<f32>,
+        rpm: Option<f32>,
+        gear: Option<i8>,
+    ) -> Result<(), String> {
+        if speed_kmh.is_some_and(|value| !value.is_finite() || !(0.0..=600.0).contains(&value))
+            || rpm.is_some_and(|value| !value.is_finite() || !(0.0..=30_000.0).contains(&value))
+            || gear.is_some_and(|value| !(-1..=16).contains(&value))
+            || (speed_kmh.is_none() && rpm.is_none() && gear.is_none())
+        {
+            return Err("HUD-OCR lieferte ungültige oder leere Fahrzeugwerte.".into());
+        }
+        let mut slot = self.session.lock()
+            .map_err(|_| "FiveM-Telemetrie-Sperre beschädigt.".to_owned())?;
+        let session = slot.as_mut().filter(|session|
+            session.process_id == process_id
+                && session.process_started_at_100ns == process_started_at_100ns
+        ).ok_or("HUD-OCR-Ergebnis gehört nicht mehr zur aktiven FiveM-Sitzung.")?;
+        let observed_at_ms = now_ms(session.started_at);
+        session.hud_sample = Some(TelemetrySample {
+            source: TelemetrySource::HudOcr,
+            scope: EntityScope::SelfVehicle,
+            observed_at_ms,
+            confidence: 0.65,
+            speed_kmh,
+            rpm,
+            throttle: None,
+            brake: None,
+            gear,
+            engine_activity: None,
+        });
+        Ok(())
     }
 
     pub fn label_current_vehicle(&self, label: &str) -> Result<VehicleLearningStores, String> {
