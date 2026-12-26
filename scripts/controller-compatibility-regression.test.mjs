@@ -46,3 +46,15 @@ test("FiveM telemetry never starts or stops the universal XInput helper", async 
   assert.match(lib, /stop_xinput_compatibility/);
   assert.match(lib, /fn remove_xinput_driver/);
 });
+
+test("FiveM telemetry feature is independent from universal XInput", async () => {
+  const cargo = await read("src-tauri/Cargo.toml");
+  const workflow = await read(".github/workflows/build-windows.yml");
+  const fivemConfig = await read("src-tauri/tauri.fivem-test.conf.json");
+  assert.match(cargo, /^fivem-telemetry = \[\]$/m);
+  assert.doesNotMatch(cargo, /^fivem-xinput\s*=/m);
+  assert.match(workflow, /--features fivem-telemetry/);
+  assert.match(workflow, /--features "xinput-compatibility fivem-telemetry"/);
+  assert.match(workflow, /VITE_XINPUT_ENABLED: "false"[\s\S]*VITE_FIVEM_ENABLED: "true"/);
+  assert.doesNotMatch(fivemConfig, /controller-hub-xinput-helper|HidHide_1\.5|HIDMaestro/);
+});
