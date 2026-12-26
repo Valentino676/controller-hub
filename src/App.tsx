@@ -58,6 +58,8 @@ type GameProfile = {
 };
 type LearningHostStatus = { state: "disabled" | "enabled" | "paused" | "error"; error: string | null };
 type PendingHapticFeedback = { requestId: number; eventType: string; expiresInMs: number };
+type HudCaptureConsent = { schemaVersion: number; granted: boolean };
+type HudReading = { confidence: number; speedKmh: number | null; rpm: number | null; gear: number | null };
 
 type FiveMTelemetrySnapshot = {
   running: boolean;
@@ -190,6 +192,9 @@ export default function App() {
   const lastXInputProfileKeyRef = useRef<string | null>(null);
   const [telemetry, setTelemetry] = useState<FiveMTelemetrySnapshot | null>(null);
   const [telemetryMessage, setTelemetryMessage] = useState("");
+  const [hudCaptureConsent, setHudCaptureConsent] = useState(false);
+  const [hudCaptureBusy, setHudCaptureBusy] = useState(false);
+  const [hudCaptureMessage, setHudCaptureMessage] = useState("");
   const [referenceEdition, setReferenceEdition] = useState<"legacy" | "enhanced">("legacy");
   const [vehiclesMetaFile, setVehiclesMetaFile] = useState<File | null>(null);
   const [handlingMetaFile, setHandlingMetaFile] = useState<File | null>(null);
@@ -278,6 +283,15 @@ export default function App() {
   useEffect(() => {
     if (!FIVEM_ENABLED) return;
     let mounted = true;
+    void invoke<HudCaptureConsent>("get_fivem_hud_capture_consent")
+      .then((consent) => { if (mounted) setHudCaptureConsent(consent.granted); })
+      .catch((error) => { if (mounted) setHudCaptureMessage("HUD-Freigabe konnte nicht geladen werden: " + String(error)); });
+    return () => { mounted = false; };
+  }, []);
+
+  useEffect(() => {
+    if (!FIVEM_ENABLED) return;
+    let mounted = true;
     let busy = false;
     const refreshTelemetry = async () => {
       if (busy) return;
@@ -297,6 +311,41 @@ export default function App() {
     return () => { mounted = false; window.clearInterval(timer); };
   }, []);
 
+
+  const updateHudCaptureConsent = async (granted: boolean) => {
+    if (hudCaptureBusy) return;
+    setHudCaptureBusy(true);
+    setHudCaptureMessage("");
+    try {
+      const consent = await invoke<HudCaptureConsent>("set_fivem_hud_capture_consent", { granted });
+      setHudCaptureConsent(consent.granted);
+      setHudCaptureMessage(consent.granted
+        ? "HUD-Aufnahme freigegeben. Windows zeigt den systemseitigen Aufnahmehinweis."
+        : "HUD-Aufnahme widerrufen; gespeicherter OCR-Kontext wurde gelöscht.");
+    } catch (error) {
+      setHudCaptureMessage("HUD-Freigabe konnte nicht geändert werden: " + String(error));
+    } finally {
+      setHudCaptureBusy(false);
+    }
+  };
+
+  const captureHudFrame = async () => {
+    if (!hudCaptureConsent || hudCaptureBusy) return;
+    setHudCaptureBusy(true);
+    setHudCaptureMessage("");
+    try {
+      const reading = await invoke<HudReading | null>("process_fivem_hud_frame");
+      const snapshot = await invoke<FiveMTelemetrySnapshot>("get_fivem_telemetry_snapshot");
+      setTelemetry(snapshot);
+      setHudCaptureMessage(reading
+        ? `HUD erkannt: ${reading.speedKmh ?? "—"} km/h · ${reading.rpm ?? "—"} RPM · Gang ${reading.gear ?? "—"} (nur Kontext, keine Fahrer-/Haptikfreigabe).`
+        : "Im aktuellen HUD-Bild wurden keine eindeutig beschrifteten Fahrzeugwerte erkannt.");
+    } catch (error) {
+      setHudCaptureMessage("HUD-Aufnahme/OCR fehlgeschlagen: " + String(error));
+    } finally {
+      setHudCaptureBusy(false);
+    }
+  };
 
   const importVehicleReference = async () => {
     if (!vehiclesMetaFile || !handlingMetaFile || referenceBusy) return;
@@ -1395,6 +1444,21 @@ export default function App() {
               {telemetry?.attribution && <p className="tester-footnote">Zuordnungsgrund: {telemetry.attribution.reason.replace(/_/g, " ")} · {Math.round(telemetry.attribution.confidence * 100)} %. Audio allein wird niemals deinem eigenen Fahrzeug zugeordnet.</p>}
               {telemetry?.vehicleMatch?.label && <p className="output-feedback">Gelernter Fahrzeugtyp: {telemetry.vehicleMatch.label} · {Math.round(telemetry.vehicleMatch.confidence * 100)} %</p>}
 
+              <div className="profile-editor fivem-reference-tools">
+                <div className="tester-card-heading">
+                  <div><div className="console-eyebrow">WINDOWS GRAPHICS CAPTURE / OCR</div><h3>HUD-Erkennung (Einzelaufnahme)</h3></div>
+                  <span className={"tester-output-tag " + (hudCaptureConsent ? "channel-state" : "")}>{hudCaptureConsent ? "FREIGEGEBEN" : "GESPERRT"}</span>
+                </div>
+                <p className="tester-footnote">Erfasst ausschließlich ein sichtbares Fenster des verifizierten FiveM-Prozesses über Windows Graphics Capture. Der Windows-Aufnahmehinweis bleibt aktiv. Bilder werden nicht gespeichert. OCR liefert nur Geschwindigkeit, Drehzahl und Gang; es kann weder Fahrersitz noch Self-Learning oder adaptive Trigger freigeben.</p>
+                <div className="settings-row">
+                  <div><strong>Lokale HUD-Aufnahme erlauben</strong><span>Deine Freigabe wird lokal gespeichert und kann jederzeit widerrufen werden.</span></div>
+                  <button type="button" className="console-primary-button" disabled={hudCaptureBusy} onClick={() => void updateHudCaptureConsent(!hudCaptureConsent)}>{hudCaptureBusy ? "Bitte warten …" : hudCaptureConsent ? "Freigabe widerrufen" : "Aufnahme freigeben"}</button>
+                </div>
+                <button className="test-action" disabled={!hudCaptureConsent || !telemetry?.running || hudCaptureBusy} onClick={() => void captureHudFrame()}>
+                  {hudCaptureBusy ? "FiveM-Fenster wird erfasst …" : "HUD einmal auslesen"}
+                </button>
+                {hudCaptureMessage && <p className="output-feedback">{hudCaptureMessage}</p>}
+              </div>
               <div className="profile-editor fivem-reference-tools">
                 <div className="tester-card-heading">
                   <div><div className="console-eyebrow">OFFLINE-REFERENZDATENBANK</div><h3>GTA-Fahrzeugdaten importieren</h3></div>
