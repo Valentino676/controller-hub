@@ -561,6 +561,8 @@ impl FiveMTelemetryRuntime {
     /// confidence threshold used for self-haptics and persistent learning.
     pub fn ingest_hud_vehicle_state(
         &self,
+        consent: &super::hud_capture_consent::RuntimeConsent,
+        consent_generation: u64,
         process_id: u32,
         process_started_at_100ns: u64,
         speed_kmh: Option<f32>,
@@ -576,6 +578,13 @@ impl FiveMTelemetryRuntime {
         }
         let mut slot = self.session.lock()
             .map_err(|_| "FiveM-Telemetrie-Sperre beschädigt.".to_owned())?;
+        // Check the consent generation while holding the same runtime lock
+        // used by revocation to clear cached HUD telemetry. If revocation races
+        // after this check, its clear operation waits for this lock and removes
+        // the just-written sample; if it happened first, this check rejects it.
+        if !consent.is_granted_for_generation(consent_generation) {
+            return Err("HUD-Aufnahme wurde vor der Übernahme widerrufen oder neu freigegeben.".into());
+        }
         let session = slot.as_mut().filter(|session|
             session.process_id == process_id
                 && session.process_started_at_100ns == process_started_at_100ns
@@ -707,7 +716,9 @@ mod tests {
         let identity = runtime.begin_hud_ocr_frame().expect("active session should reserve capture");
         assert_eq!(identity, (42, 1234));
         assert!(runtime.begin_hud_ocr_frame().is_none(), "parallel capture must be blocked");
-        runtime.ingest_hud_vehicle_state(42, 1234, Some(88.0), Some(3_200.0), Some(4)).unwrap();
+        let consent = super::super::hud_capture_consent::RuntimeConsent::new(true);
+        let generation = consent.generation_if_granted().unwrap();
+        runtime.ingest_hud_vehicle_state(&consent, generation, 42, 1234, Some(88.0), Some(3_200.0), Some(4)).unwrap();
         let snapshot = runtime.snapshot().unwrap();
         assert_eq!(snapshot.fused_telemetry.speed_kmh, Some(88.0));
         assert_eq!(snapshot.fused_telemetry.rpm, Some(3_200.0));
@@ -721,12 +732,29 @@ mod tests {
     }
 
     #[test]
+    fn hud_ocr_rejects_a_revoked_or_replaced_consent_generation_at_ingress() {
+        let runtime = FiveMTelemetryRuntime::default();
+        runtime.start(42, 1234, false).unwrap();
+        let consent = super::super::hud_capture_consent::RuntimeConsent::new(true);
+        let old_generation = consent.generation_if_granted().unwrap();
+        consent.set_granted(false);
+        consent.set_granted(true);
+        assert!(runtime.ingest_hud_vehicle_state(
+            &consent, old_generation, 42, 1234, Some(88.0), Some(3_200.0), Some(4)
+        ).is_err());
+        assert!(runtime.snapshot().unwrap().fused_telemetry.speed_kmh.is_none());
+        runtime.stop().unwrap();
+    }
+
+    #[test]
     fn hud_ocr_rejects_invalid_values_and_old_process_identity() {
         let runtime = FiveMTelemetryRuntime::default();
         runtime.start(42, 1234, false).unwrap();
-        assert!(runtime.ingest_hud_vehicle_state(42, 1234, Some(f32::NAN), None, None).is_err());
-        assert!(runtime.ingest_hud_vehicle_state(42, 9999, Some(60.0), None, None).is_err());
-        assert!(runtime.ingest_hud_vehicle_state(42, 1234, None, None, None).is_err());
+        let consent = super::super::hud_capture_consent::RuntimeConsent::new(true);
+        let generation = consent.generation_if_granted().unwrap();
+        assert!(runtime.ingest_hud_vehicle_state(&consent, generation, 42, 1234, Some(f32::NAN), None, None).is_err());
+        assert!(runtime.ingest_hud_vehicle_state(&consent, generation, 42, 9999, Some(60.0), None, None).is_err());
+        assert!(runtime.ingest_hud_vehicle_state(&consent, generation, 42, 1234, None, None, None).is_err());
         runtime.stop().unwrap();
     }
 
