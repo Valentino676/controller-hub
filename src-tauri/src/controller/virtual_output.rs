@@ -193,6 +193,22 @@ impl From<&crate::games::profile::GameProfile> for ProfileMapping {
     }
 }
 
+fn validate_single_usb_dualsense(
+    state: &crate::controller::model::ControllerState,
+) -> Result<(), String> {
+    let supported_usb_devices = state.devices.iter().filter(|device| {
+        matches!(&device.connection, crate::controller::model::ConnectionType::Usb)
+            && device.vendor_id == 0x054c
+            && (device.product_id == 0x0ce6 || device.product_id == 0x0df2)
+    }).count();
+
+    match supported_usb_devices {
+        1 => Ok(()),
+        0 => Err("Bitte verbinde zuerst genau einen DualSense per USB.".into()),
+        _ => Err("Mehrere DualSense-Controller wurden erkannt. Die XInput-Kompatibilität bleibt deaktiviert, bis nur ein Controller angeschlossen ist.".into()),
+    }
+}
+
 impl ProfileMapping {
     fn control_frame(self) -> [u8; 64] {
         let line = format!(
@@ -458,12 +474,11 @@ pub fn start(
         return Err("Ein vorhandener XInput-Helfer wurde erkannt. Er wird nicht automatisch beendet. Prüfe zuerst, ob noch eine Controller-Hub-Sitzung aktiv ist.".into());
     }
 
-    if !controller.state()?.devices.iter().any(|device| {
-        device.vendor_id == 0x054c
-            && (device.product_id == 0x0ce6 || device.product_id == 0x0df2)
-    }) {
-        return Err("Bitte verbinde zuerst deinen DualSense per USB.".into());
-    }
+    // The HID worker deliberately fails closed when more than one supported
+    // DualSense is attached. Do not mask those devices or launch a virtual
+    // controller unless exactly one USB source can be forwarded.
+    let controller_state = controller.state()?;
+    validate_single_usb_dualsense(&controller_state)?;
 
     // Resolve the exact resource-relative path declared in tauri.dev.conf.json.
     // Tauri preserves "resources/" from the configured source path inside $RESOURCE.
@@ -1618,7 +1633,42 @@ mod per_machine_install_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_helper_rumble_line, retain_helper_session, VirtualOutputState};
+    use super::{
+        parse_helper_rumble_line, retain_helper_session, validate_single_usb_dualsense,
+        VirtualOutputState,
+    };
+    use crate::controller::model::{ConnectionType, ControllerState, DetectedController};
+
+    fn test_device(product_id: u16, connection: ConnectionType) -> DetectedController {
+        DetectedController {
+            name: "DualSense".into(),
+            model: "DualSense".into(),
+            connection,
+            transport: "USB".into(),
+            vendor_id: 0x054c,
+            product_id,
+            interface_number: 0,
+        }
+    }
+
+    #[test]
+    fn compatibility_requires_exactly_one_supported_usb_dualsense() {
+        let state = |devices| ControllerState { devices, input: None, last_error: None };
+        assert!(validate_single_usb_dualsense(&state(vec![])).is_err());
+        assert!(validate_single_usb_dualsense(&state(vec![
+            test_device(0x0ce6, ConnectionType::Usb),
+        ])).is_ok());
+        assert!(validate_single_usb_dualsense(&state(vec![
+            test_device(0x0ce6, ConnectionType::Usb),
+            test_device(0x0df2, ConnectionType::Usb),
+        ])).is_err());
+        assert!(validate_single_usb_dualsense(&state(vec![
+            test_device(0x0ce6, ConnectionType::Bluetooth),
+        ])).is_err());
+        assert!(validate_single_usb_dualsense(&state(vec![
+            test_device(0x0001, ConnectionType::Usb),
+        ])).is_err());
+    }
 
     #[test]
     fn profile_mapping_uses_a_fixed_size_control_frame() {
