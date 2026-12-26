@@ -522,6 +522,8 @@ internal static class Program
     {
         if (!HidHideMask.SelfTestCorruptRecoveryState())
             return Fail("Beschädigte HidHide-Wiederherstellungsdaten wurden nicht sicher beibehalten.");
+        if (!HidHideMask.SelfTestLegacyRecoveryStateDefaultsRestartPaths())
+            return Fail("Ältere HidHide-Recovery-Journale ohne Geräte-Neustartliste werden nicht kompatibel geladen.");
         if (!HidHideMask.SelfTestRejectsUnprotectedRecoveryDirectory())
             return Fail("HidHide-Recovery akzeptiert ein ungeschütztes Verzeichnis.");
         if (!HidHideMask.SelfTestRejectsOversizedRecoveryState())
