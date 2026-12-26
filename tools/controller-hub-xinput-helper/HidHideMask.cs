@@ -491,6 +491,13 @@ internal static class HidHideMask
         }
     }
 
+    public static bool SelfTestLegacyRecoveryStateDefaultsRestartPaths()
+    {
+        const string legacy = """{"AddedDevicePaths":[],"AppPath":"C:\\Program Files\\Controller Hub\\Controller Hub.exe","AddedApp":true,"EnabledCloak":false}""";
+        var state = ParseRecoveryState(legacy);
+        return state.RestartDevicePaths.Length == 0;
+    }
+
     public static string Disable(string statePath)
     {
         EnsureExpectedRecoveryStatePath(statePath);
