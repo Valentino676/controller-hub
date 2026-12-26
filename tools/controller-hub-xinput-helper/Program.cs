@@ -668,17 +668,6 @@ internal static class Program
         report[8] = 0x08;
         var mapped = MapDualSenseReport(report, profile, defaultMapping);
         if (!mapped.HasValue) return Fail("Gültiger USB-Report wurde verworfen.");
-        var mappedWithProfile = MapDualSenseReport(report, profile, mapping);
-        if (!mappedWithProfile.HasValue ||
-            !mappedWithProfile.Value.Axes.TryGetValue(leftStick.XAxis, out var profileLeftX) ||
-            !mappedWithProfile.Value.Axes.TryGetValue(leftStick.YAxis, out var profileLeftY) ||
-            !mappedWithProfile.Value.Axes.TryGetValue(rightStick.XAxis, out var profileRightX) ||
-            !mappedWithProfile.Value.Axes.TryGetValue(rightStick.YAxis, out var profileRightY) ||
-            Math.Abs(profileLeftX - NormalizeStick(report[1], 0.20f, true)) > 0.001f ||
-            Math.Abs(profileLeftY - NormalizeStick(report[2], 0.20f, true)) > 0.001f ||
-            Math.Abs(profileRightX - NormalizeStick(report[3], 0.30f, true)) > 0.001f ||
-            Math.Abs(profileRightY - NormalizeStick(report[4], 0.30f, true)) > 0.001f)
-            return Fail("Aktive Profil-Deadzones und Achseninvertierungen werden nicht auf alle vier Stickachsen angewendet.");
         if (mapped.Value.Axes is null || mapped.Value.Axes.Count < 4)
             return Fail("Stick-/Trigger-Achsen fehlen.");
         if (profile.Sticks.Count < 2 || profile.Triggers.Count < 2)
@@ -688,6 +677,17 @@ internal static class Program
         var rightStick = profile.Sticks[1];
         var leftTrigger = profile.Triggers[0];
         var rightTrigger = profile.Triggers[1];
+        var mappedWithProfile = MapDualSenseReport(report, profile, mapping);
+        if (!mappedWithProfile.HasValue || mappedWithProfile.Value.Axes is null ||
+            !mappedWithProfile.Value.Axes.TryGetValue(leftStick.XAxis, out var profileLeftX) ||
+            !mappedWithProfile.Value.Axes.TryGetValue(leftStick.YAxis, out var profileLeftY) ||
+            !mappedWithProfile.Value.Axes.TryGetValue(rightStick.XAxis, out var profileRightX) ||
+            !mappedWithProfile.Value.Axes.TryGetValue(rightStick.YAxis, out var profileRightY) ||
+            Math.Abs(profileLeftX - NormalizeStick(report[1], 0.20f, true)) > 0.001f ||
+            Math.Abs(profileLeftY - NormalizeStick(report[2], 0.20f, true)) > 0.001f ||
+            Math.Abs(profileRightX - NormalizeStick(report[3], 0.30f, true)) > 0.001f ||
+            Math.Abs(profileRightY - NormalizeStick(report[4], 0.30f, true)) > 0.001f)
+            return Fail("Aktive Profil-Deadzones und Achseninvertierungen werden nicht auf alle vier Stickachsen angewendet.");
         if (!axes.TryGetValue(leftStick.XAxis, out var lx) ||
             !axes.TryGetValue(leftStick.YAxis, out var ly) ||
             !axes.TryGetValue(rightStick.XAxis, out var rx) ||
