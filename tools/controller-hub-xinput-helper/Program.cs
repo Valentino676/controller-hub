@@ -1,0 +1,735 @@
+using System.Diagnostics;
+using System.IO.Pipes;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using System.Text;
+using System.Globalization;
+using HIDMaestro;
+
+internal static class Program
+{
+    private const int ReportLength = 64;
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetNamedPipeClientProcessId(
+        Microsoft.Win32.SafeHandles.SafePipeHandle pipe,
+        out uint clientProcessId);
+
+    private static bool TryGetExpectedClientPid(string pipeName, out int processId)
+    {
+        processId = 0;
+        var parts = pipeName.Split('-');
+        return parts.Length == 4 &&
+            parts[0] == "controllerhub" &&
+            parts[1] == "xinput" &&
+            int.TryParse(parts[2], out processId) &&
+            processId > 0 &&
+            ulong.TryParse(parts[3], out _);
+    }
+
+    private static int Main(string[] args)
+    {
+        if (args.Length == 1 && args[0] == "--self-test") return RunSelfTests();
+        if (args.Length == 2 && args[0] == "--install-driver" && !string.IsNullOrWhiteSpace(args[1]))
+            return InstallDriverOnly(args[1]);
+        if (args.Length == 3 && args[0] == "--uninstall-driver" &&
+            !string.IsNullOrWhiteSpace(args[1]) && !string.IsNullOrWhiteSpace(args[2]))
+            return UninstallDriverOnly(args[1], args[2]);
+        if (args.Length == 3 && args[0] == "--install-hidhide" &&
+            !string.IsNullOrWhiteSpace(args[1]) && !string.IsNullOrWhiteSpace(args[2]))
+            return InstallHidHideOnly(args[1], args[2]);
+        if (args.Length == 2 && args[0] == "--verify-hidhide-installer" && !string.IsNullOrWhiteSpace(args[1]))
+            return VerifyHidHideInstaller(args[1]);
+        if (args.Length == 3 && args[0] == "--restore-hidhide" &&
+            !string.IsNullOrWhiteSpace(args[1]) && !string.IsNullOrWhiteSpace(args[2]))
+            return RestoreHidHideOnly(args[1], args[2]);
+        if (args.Length != 6 || args[0] != "--pipe" ||
+            string.IsNullOrWhiteSpace(args[1]) ||
+            args[1].Any(c => !char.IsAsciiLetterOrDigit(c) && c != '-') ||
+            args[2] != "--app-path" || string.IsNullOrWhiteSpace(args[3]) ||
+            args[4] != "--mask-state" || string.IsNullOrWhiteSpace(args[5]))
+        {
+            Console.Error.WriteLine("Ungültige Startparameter.");
+            return 2;
+        }
+
+        var appPath = args[3];
+        var maskStatePath = args[5];
+        if (!TryGetExpectedClientPid(args[1], out var expectedClientPid))
+        {
+            Console.Error.WriteLine("Ungültiger oder nicht authentifizierbarer Pipe-Name.");
+            return 2;
+        }
+
+        try
+        {
+            if (!new WindowsPrincipal(WindowsIdentity.GetCurrent())
+                    .IsInRole(WindowsBuiltInRole.Administrator))
+                throw new UnauthorizedAccessException("Der XInput-Helfer benötigt Administratorrechte.");
+            HidHideMask.EnsureHelperRuntimeIsProtected();
+
+            var userSid = WindowsIdentity.GetCurrent().User
+                ?? throw new UnauthorizedAccessException("Die Benutzer-SID konnte nicht ermittelt werden.");
+            var pipeSecurity = new PipeSecurity();
+            pipeSecurity.SetAccessRule(new PipeAccessRule(
+                userSid, PipeAccessRights.ReadWrite, AccessControlType.Allow));
+            // Keep the explicit per-user DACL above. Do not write a mandatory-label
+            // SACL here: creating a named pipe with a custom SACL can require the
+            // SeSecurityPrivilege, which is not guaranteed in an elevated UAC token.
+            // The default named-pipe integrity label is sufficient for the medium-
+            // integrity Controller Hub client; the DACL still limits access to this SID.
+            using var pipe = NamedPipeServerStreamAcl.Create(
+                args[1], PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
+                PipeOptions.Asynchronous, 4096, 4096, pipeSecurity);
+            using (var connectTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(30)))
+                pipe.WaitForConnectionAsync(connectTimeout.Token).GetAwaiter().GetResult();
+
+            // The pipe DACL limits access to this user SID, but other processes
+            // under the same account could still race the legitimate client.
+            // Bind the connection to the exact parent PID encoded by the app
+            // and verify that PID is running the executable supplied as appPath.
+            if (!GetNamedPipeClientProcessId(pipe.SafePipeHandle, out var clientPid))
+                throw new System.ComponentModel.Win32Exception(
+                    System.Runtime.InteropServices.Marshal.GetLastWin32Error(),
+                    "Der Named-Pipe-Client konnte nicht authentifiziert werden.");
+            if (clientPid != (uint)expectedClientPid)
+                throw new UnauthorizedAccessException("Ein fremder Prozess hat die Helper-Pipe vor Controller Hub geöffnet.");
+            using (var clientProcess = Process.GetProcessById(expectedClientPid))
+            {
+                var clientExecutable = clientProcess.MainModule?.FileName
+                    ?? throw new UnauthorizedAccessException("Der ausführende Controller-Hub-Prozesspfad konnte nicht gelesen werden.");
+                if (!string.Equals(
+                    Path.GetFullPath(clientExecutable),
+                    Path.GetFullPath(appPath),
+                    StringComparison.OrdinalIgnoreCase))
+                    throw new UnauthorizedAccessException("Der Pipe-Client stimmt nicht mit dem erwarteten Controller-Hub-Programm überein.");
+            }
+
+            WritePipeLine(pipe, "HELLO:" + Environment.ProcessId);
+            var mapping = ParseMappingConfiguration(ReadPipeLine(pipe, 256));
+            var outputForwardingEnabled = 0;
+            var pendingRumbleLock = new object();
+            byte pendingLeftMotor = 0;
+            byte pendingRightMotor = 0;
+            var hasPendingRumble = false;
+
+            Action? neutralizeOutput = null;
+            try
+            {
+                var maskStatus = HidHideMask.Enable(appPath, maskStatePath);
+                using var context = new HMContext();
+                context.LoadDefaultProfiles();
+                // Driver deployment is a separate, explicitly consented action.
+                // Starting controller compatibility must never reinstall or upgrade a
+                // machine-wide driver behind the user's back.
+                if (!context.IsDriverInstalled)
+                    throw new InvalidOperationException(
+                        "Der HIDMaestro-Treiber ist nicht installiert oder sein Status konnte nicht sicher gelesen werden. " +
+                        "Installiere bzw. aktualisiere ihn zuerst über Controller Hub > Updates.");
+
+                var profile = context.GetProfile("xbox-360-wired")
+                    ?? throw new InvalidOperationException("Das HIDMaestro-Xbox-360-Profil fehlt.");
+                using var controller = context.CreateController(profile);
+                neutralizeOutput = () => controller.SubmitState(NeutralState(profile));
+                controller.OutputReceived += (_, packet) =>
+                {
+                    if (packet.Source != HMOutputSource.XInput ||
+                        !TryParseXInputRumble(packet.Data.Span, out var leftMotor, out var rightMotor))
+                        return;
+                    lock (pendingRumbleLock)
+                    {
+                        if (System.Threading.Volatile.Read(ref outputForwardingEnabled) == 0)
+                        {
+                            pendingLeftMotor = leftMotor;
+                            pendingRightMotor = rightMotor;
+                            hasPendingRumble = true;
+                            return;
+                        }
+                        try { WritePipeLine(pipe, $"RUMBLE:{leftMotor}:{rightMotor}"); }
+                        catch (Exception error) when (error is IOException or ObjectDisposedException)
+                        {
+                            // The bridge is already shutting down; a late driver
+                            // callback must not crash the elevated helper process.
+                        }
+                    }
+                };
+                controller.SubmitState(NeutralState(profile));
+                var driverVersion = controller.DriverVersion?.ToString();
+                if (string.IsNullOrWhiteSpace(driverVersion))
+                    throw new InvalidOperationException("Die gestartete HIDMaestro-Instanz hat keine aktive Treiberversion gemeldet.");
+                WritePipeLine(pipe, "READY:Treiber vorhanden · Version " + driverVersion + " · " + maskStatus);
+                lock (pendingRumbleLock)
+                {
+                    System.Threading.Volatile.Write(ref outputForwardingEnabled, 1);
+                    if (hasPendingRumble)
+                    {
+                        WritePipeLine(pipe, $"RUMBLE:{pendingLeftMotor}:{pendingRightMotor}");
+                        hasPendingRumble = false;
+                    }
+                }
+
+                var report = new byte[ReportLength];
+                while (true)
+                {
+                    try { pipe.ReadExactly(report); }
+                    catch (EndOfStreamException) { break; }
+
+                    // 0x7F frames are control messages, not HID reports. Their
+                    // fixed 64-byte size preserves framing on the bidirectional pipe.
+                    if (report[0] == 0x7f)
+                    {
+                        var configuration = Encoding.UTF8.GetString(report, 1, report.Length - 1).TrimEnd('\0');
+                        mapping = ParseMappingConfiguration(configuration);
+                        continue;
+                    }
+
+                    // Measure only work after the complete report reaches the
+                    // elevated helper. Aggregation is in-memory; disk I/O occurs
+                    // once per reporting window, never on every controller input.
+                    var state = MapDualSenseReport(report, profile, mapping);
+                    if (state.HasValue)
+                        controller.SubmitState(state.Value);
+                }
+            }
+            catch (Exception ex)
+            {
+                try { WritePipeLine(pipe, "ERROR:" + ex.GetType().Name + ": " + ex.Message); }
+                catch { }
+                return 1;
+            }
+            finally
+            {
+                lock (pendingRumbleLock)
+                {
+                    System.Threading.Volatile.Write(ref outputForwardingEnabled, 0);
+                    hasPendingRumble = false;
+                }
+
+                // A disconnected or failed pipe can leave HIDMaestro holding the
+                // last submitted gamepad state. Neutralize the virtual controller
+                // locally before restoring HidHide; this must not depend on a
+                // final write from the Rust client, which may no longer be reachable.
+                if (neutralizeOutput is not null && !TryNeutralizeOutput(neutralizeOutput))
+                    Console.Error.WriteLine("XInput output could not be neutralized during helper shutdown.");
+
+                // Restore only the HidHide entries created by this session.
+                // Existing user entries and a pre-existing global cloak remain untouched.
+                try
+                {
+                    HidHideMask.Disable(maskStatePath);
+                }
+                catch (Exception cleanupError)
+                {
+                    try { WritePipeLine(pipe, "ERROR:HidHideCleanup:" + cleanupError.Message); }
+                    catch { }
+                    throw;
+                }
+            }
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine(ex);
+            return 1;
+        }
+    }
+
+    private static bool TryNeutralizeOutput(Action submitNeutral)
+    {
+        try
+        {
+            submitNeutral();
+            return true;
+        }
+        catch (Exception error)
+        {
+            Console.Error.WriteLine("Neutral XInput state submission failed: " + error.GetType().Name);
+            return false;
+        }
+    }
+
+    private static int RestoreHidHideOnly(string statePath, string appPath)
+    {
+        try
+        {
+            if (!new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator))
+                throw new UnauthorizedAccessException("Die HidHide-Wiederherstellung benötigt Administratorrechte.");
+            HidHideMask.EnsureHelperRuntimeIsProtected();
+            HidHideMask.EnsureControllerHubAppPathIsProtected(appPath);
+            if (!Path.IsPathFullyQualified(statePath))
+                throw new InvalidOperationException("Der Wiederherstellungspfad ist ungültig.");
+            var status = HidHideMask.Disable(statePath);
+            if (File.Exists(statePath))
+                throw new InvalidOperationException("HidHide-Wiederherstellung ist nicht bestätigt: Wiederherstellungsdatei besteht weiterhin.");
+            Console.WriteLine(status);
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine("HIDHIDE_RESTORE_FAILED: " + ex);
+            return 1;
+        }
+    }
+
+    private static int VerifyHidHideInstaller(string installerPath)
+    {
+        try
+        {
+            HidHideSetup.VerifyInstaller(installerPath);
+            Console.WriteLine("Official HidHide installer SHA-256 verified.");
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine(ex.GetType().Name + ": " + ex.Message);
+            return 1;
+        }
+    }
+
+    private static int InstallHidHideOnly(string installerPath, string appPath)
+    {
+        try
+        {
+            if (!new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator))
+                throw new UnauthorizedAccessException("Die HidHide-Installation benötigt Administratorrechte.");
+            HidHideMask.EnsureHelperRuntimeIsProtected();
+            HidHideMask.EnsureControllerHubAppPathIsProtected(appPath);
+            // The installer is executed elevated. Validate its exact on-disk
+            // location and every parent ACL/reparse boundary before hashing
+            // and launching it; a caller-supplied path must not cross the UAC
+            // boundary from a user-writable directory.
+            HidHideMask.EnsureControllerHubAppPathIsProtected(installerPath);
+            var result = HidHideSetup.Install(installerPath);
+            Console.WriteLine(result);
+            return result.Contains("Neustart", StringComparison.OrdinalIgnoreCase) ? 3010 : 0;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine(ex.GetType().Name + ": " + ex.Message);
+            return 1;
+        }
+    }
+
+    private static int UninstallDriverOnly(string uninstallerPath, string appPath)
+    {
+        try
+        {
+            if (!new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator))
+                throw new UnauthorizedAccessException("Die HIDMaestro-Deinstallation benötigt Administratorrechte.");
+            HidHideMask.EnsureHelperRuntimeIsProtected();
+            HidHideMask.EnsureControllerHubAppPathIsProtected(appPath);
+
+            // Never let this elevated broker execute an arbitrary path supplied
+            // by its caller. The bundled uninstaller must live below the same
+            // protected installation directory as the verified Controller Hub
+            // executable, and its own file/parent ACLs must be protected too.
+            var appDirectory = Path.GetDirectoryName(Path.GetFullPath(appPath))
+                ?? throw new InvalidOperationException("Controller-Hub-Installationsverzeichnis ist ungültig.");
+            var resourceRoot = Path.Combine(appDirectory, "resources")
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                + Path.DirectorySeparatorChar;
+            var fullUninstallerPath = Path.GetFullPath(uninstallerPath);
+            if (!fullUninstallerPath.StartsWith(resourceRoot, StringComparison.OrdinalIgnoreCase))
+                throw new UnauthorizedAccessException("HIDMaestro-Uninstaller muss aus dem geschützten Controller-Hub-Ressourcenordner stammen.");
+            HidHideMask.EnsureControllerHubAppPathIsProtected(fullUninstallerPath);
+
+            var installerDirectory = Path.GetDirectoryName(fullUninstallerPath)
+                ?? throw new InvalidOperationException("Uninstaller-Verzeichnis ist ungültig.");
+            var expected = Path.GetFullPath(Path.Combine(installerDirectory, "HIDMaestroUninstall.exe"));
+            if (!string.Equals(Path.GetFullPath(fullUninstallerPath), expected, StringComparison.OrdinalIgnoreCase) ||
+                !File.Exists(expected) ||
+                (File.GetAttributes(expected) & FileAttributes.ReparsePoint) != 0)
+                throw new InvalidOperationException("HIDMaestro-Uninstaller ist ungültig oder nicht vertrauenswürdig.");
+
+            using var process = Process.Start(new ProcessStartInfo
+            {
+                FileName = expected,
+                UseShellExecute = false,
+                WorkingDirectory = installerDirectory,
+                CreateNoWindow = true
+            }) ?? throw new InvalidOperationException("HIDMaestro-Uninstaller konnte nicht gestartet werden.");
+            if (!process.WaitForExit(120000))
+            {
+                try { process.Kill(true); } catch { }
+                throw new TimeoutException("HIDMaestro-Uninstaller hat nach 120 Sekunden nicht geantwortet.");
+            }
+            if (process.ExitCode != 0)
+                throw new InvalidOperationException($"HIDMaestro-Uninstaller meldet Exitcode {process.ExitCode}.");
+            Console.WriteLine("HIDMaestro-Deinstallation wurde abgeschlossen.");
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine(ex.GetType().Name + ": " + ex.Message);
+            return 1;
+        }
+    }
+
+    private static int InstallDriverOnly(string appPath)
+    {
+        try
+        {
+            if (!new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator))
+                throw new UnauthorizedAccessException("Der HIDMaestro-Treiber benötigt Administratorrechte.");
+            HidHideMask.EnsureHelperRuntimeIsProtected();
+            HidHideMask.EnsureControllerHubAppPathIsProtected(appPath);
+            using var context = new HMContext();
+            context.LoadDefaultProfiles();
+            // HIDMaestro performs the authoritative installed-driver comparison
+            // under its machine-wide deploy lock. It reports Installed,
+            // AlreadyCurrent, Upgraded or KeptNewer and never downgrades.
+            context.InstallDriver();
+            var outcome = context.LastDriverInstall
+                ?? throw new InvalidOperationException("HIDMaestro hat kein Installationsergebnis zurückgegeben.");
+
+            // Do not report success based only on InstallDriver() returning.
+            // Re-open the SDK context so the post-deployment check reads the
+            // installed machine state rather than relying on cached preflight state.
+            using var verification = new HMContext();
+            verification.LoadDefaultProfiles();
+            if (!verification.IsDriverInstalled)
+                throw new InvalidOperationException(
+                    "HIDMaestro meldet nach dem Installationslauf weiterhin keinen installierten Treiber. " +
+                    "Prüfe Windows-Geräte-Manager und den HIDMaestro-Installer.");
+
+            Console.WriteLine("HIDMaestro SDK: " + typeof(HMContext).Assembly.GetName().Version);
+            Console.WriteLine("Treiberstatus: " + outcome);
+            Console.WriteLine("Nachprüfung: Treiberinstallation wird vom HIDMaestro-SDK erkannt.");
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine(ex.GetType().Name + ": " + ex.Message);
+            return 1;
+        }
+    }
+
+    internal sealed record MappingConfiguration(float LeftDeadzone, float RightDeadzone, bool InvertX, bool InvertY);
+
+    private static string ReadPipeLine(Stream pipe, int maximumLength)
+    {
+        var bytes = new List<byte>(64);
+        while (bytes.Count < maximumLength)
+        {
+            var value = pipe.ReadByte();
+            if (value < 0) throw new EndOfStreamException("Die Profilkonfiguration wurde nicht vollständig übertragen.");
+            if (value == '\n') return Encoding.UTF8.GetString(bytes.ToArray()).TrimEnd('\r');
+            bytes.Add((byte)value);
+        }
+        throw new InvalidDataException("Die Profilkonfiguration ist zu lang.");
+    }
+
+    private static MappingConfiguration ParseMappingConfiguration(string line)
+    {
+        var parts = line.Split(':');
+        if (parts.Length != 5 || parts[0] != "CONFIG" ||
+            !float.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out var left) ||
+            !float.TryParse(parts[2], NumberStyles.Float, CultureInfo.InvariantCulture, out var right) ||
+            (parts[3] != "0" && parts[3] != "1") ||
+            (parts[4] != "0" && parts[4] != "1") ||
+            !float.IsFinite(left) || !float.IsFinite(right) ||
+            left < 0 || left > 0.95f || right < 0 || right > 0.95f)
+            throw new InvalidDataException("Ungültige Deadzone-/Achsenkonfiguration.");
+        return new MappingConfiguration(left, right, parts[3] == "1", parts[4] == "1");
+    }
+
+    private static void WritePipeLine(Stream pipe, string message)
+    {
+        var bytes = Encoding.UTF8.GetBytes(message + "\n");
+        lock (pipe)
+        {
+            pipe.Write(bytes);
+            pipe.Flush();
+        }
+    }
+
+    private static HMGamepadState NeutralState(HMProfile profile) => new()
+    {
+        Axes = HMGamepadStateHelpers.StandardAxes(profile),
+        Buttons = HMButton.None,
+        Hat = HMHat.None
+    };
+
+    private static bool TryParseXInputRumble(ReadOnlySpan<byte> payload, out byte leftMotor, out byte rightMotor)
+    {
+        leftMotor = 0;
+        rightMotor = 0;
+        if (payload.Length < 4) return false;
+        leftMotor = payload[2];
+        rightMotor = payload[3];
+        return true;
+    }
+
+    internal static HMGamepadState? MapDualSenseReport(
+        byte[] report, HMProfile profile, MappingConfiguration mapping)
+    {
+        if (report.Length != ReportLength || report[0] != 0x01) return null;
+        // USB report byte 0 is the report ID. Button payload starts at
+        // wire byte 8 (payload byte 7), matching the Rust USB parser.
+        // wire byte 8 = D-pad/face buttons, byte 9 = shoulders/system,
+        // byte 10 = PS/touchpad/mute.
+        var face = report[8];
+        var shoulder = report[9];
+        var special = report[10];
+        var buttons = HMButton.None;
+        if ((face & 0x20) != 0) buttons |= HMButton.A;
+        if ((face & 0x40) != 0) buttons |= HMButton.B;
+        if ((face & 0x10) != 0) buttons |= HMButton.X;
+        if ((face & 0x80) != 0) buttons |= HMButton.Y;
+        if ((shoulder & 0x01) != 0) buttons |= HMButton.LeftBumper;
+        if ((shoulder & 0x02) != 0) buttons |= HMButton.RightBumper;
+        // Standard DualSense-to-XInput mapping: Create maps to Xbox View/Back.
+        // Touchpad click is intentionally not mapped to avoid duplicate View presses.
+        if ((shoulder & 0x10) != 0) buttons |= HMButton.Back; // Create -> Xbox View/Back
+        if ((shoulder & 0x20) != 0) buttons |= HMButton.Start; // Options
+        if ((shoulder & 0x40) != 0) buttons |= HMButton.LeftStick; // L3
+        if ((shoulder & 0x80) != 0) buttons |= HMButton.RightStick; // R3
+        if ((special & 0x01) != 0) buttons |= HMButton.Guide; // PS
+        
+
+        var hat = (report[8] & 0x0f) switch
+        {
+            0 => HMHat.North, 1 => HMHat.NorthEast, 2 => HMHat.East,
+            3 => HMHat.SouthEast, 4 => HMHat.South, 5 => HMHat.SouthWest,
+            6 => HMHat.West, 7 => HMHat.NorthWest, _ => HMHat.None
+        };
+
+        return new HMGamepadState
+        {
+            Axes = HMGamepadStateHelpers.StandardAxes(
+                profile,
+                leftStickX: NormalizeStick(report[1], mapping.LeftDeadzone, mapping.InvertX),
+                leftStickY: NormalizeStick(report[2], mapping.LeftDeadzone, mapping.InvertY),
+                rightStickX: NormalizeStick(report[3], mapping.RightDeadzone, mapping.InvertX),
+                rightStickY: NormalizeStick(report[4], mapping.RightDeadzone, mapping.InvertY),
+                leftTrigger: report[5] / 255.0f,
+                rightTrigger: report[6] / 255.0f),
+            Buttons = buttons,
+            Hat = hat
+        };
+    }
+
+    private static float NormalizeStick(byte raw, float deadzone, bool invert)
+    {
+        var value = (raw - 127.5f) / 127.5f;
+        if (invert) value = -value;
+        var magnitude = Math.Abs(value);
+        value = magnitude <= deadzone ? 0 : Math.Sign(value) * ((magnitude - deadzone) / (1.0f - deadzone));
+        return Math.Clamp((value + 1.0f) * 0.5f, 0.0f, 1.0f);
+    }
+
+    private static int RunSelfTests()
+    {
+        if (!HidHideMask.SelfTestCorruptRecoveryState())
+            return Fail("Beschädigte HidHide-Wiederherstellungsdaten wurden nicht sicher beibehalten.");
+        if (!HidHideMask.SelfTestLegacyRecoveryStateDefaultsRestartPaths())
+            return Fail("Ältere HidHide-Recovery-Journale ohne Geräte-Neustartliste werden nicht kompatibel geladen.");
+        if (!HidHideMask.SelfTestRejectsUnprotectedRecoveryDirectory())
+            return Fail("HidHide-Recovery akzeptiert ein ungeschütztes Verzeichnis.");
+        if (!HidHideMask.SelfTestRejectsOversizedRecoveryState())
+            return Fail("HidHide-Recovery akzeptiert einen übergroßen Datensatz.");
+        if (!HidHideMask.SelfTestRejectsUnprotectedAppPath())
+            return Fail("Der erhöhte Helper akzeptiert eine App außerhalb von Program Files.");
+        if (!HidHideMask.SelfTestRejectsUnprotectedInstallerPath())
+            return Fail("Der erhöhte Helper akzeptiert einen HidHide-Installer aus einem benutzerbeschreibbaren Pfad.");
+        if (!HidHideSetup.IsRebootRequired(3010) ||
+            !HidHideSetup.IsRebootRequired(1641) ||
+            HidHideSetup.IsRebootRequired(0) ||
+            HidHideSetup.IsRebootRequired(1))
+            return Fail("HidHide-Installer-Rebootcodes werden falsch klassifiziert.");
+        if (!TryGetExpectedClientPid("controllerhub-xinput-123-456789", out var expectedPid) || expectedPid != 123 ||
+            TryGetExpectedClientPid("controllerhub-xinput-invalid-456789", out _))
+            return Fail("Helper-Pipe akzeptiert keine eindeutige erwartete Client-Prozess-ID.");
+        if (!HidHideMask.SelfTestDisconnectedRecoverySkipsDeviceRestart())
+            return Fail("HidHide-Wiederherstellung ohne angeschlossenen Controller hat unerwartet einen Gerätestart ausgelöst.");
+        if (!HidHideMask.SelfTestActivationRequiresEveryDeviceNodePresent())
+            return Fail("HidHide-Aktivierung akzeptiert einen nicht bestätigten DualSense-Geräteknoten.");
+        if (!HidHideMask.SelfTestGlobalCloakRestoreRequiresOwnedEntry())
+            return Fail("HidHide-Recovery könnte einen globalen Filter ohne nachgewiesenen sitzungseigenen Geräteeintrag deaktivieren.");
+        if (!HidHideMask.SelfTestRestoreRestartsPreExistingMaskedDevices())
+            return Fail("HidHide-Recovery stellt eine vorbestehende Benutzermaskierung nicht durch Neustart aller betroffenen DualSense-Geräteknoten wieder her.");
+        if (!HidHideMask.SelfTestAppListUsesExactPathMatching())
+            return Fail("HidHide-App-Ausnahmen werden nicht anhand exakter Programmdateipfade geprüft.");
+        if (!HidHideMask.SelfTestFindDualSensePathsIncludesUsbAndExcludesBluetooth())
+            return Fail("HidHide-Gerätefilter hat USB- und Bluetooth-DualSense nicht sicher getrennt.");
+        if (!HidHideMask.SelfTestRejectsOversizedRecoveryPathSet())
+            return Fail("HidHide-Recovery akzeptiert mehr Gerätepfade als sicher wiederhergestellt werden können.");
+        if (!TryParseXInputRumble(new byte[] { 0x00, 0x04, 0x64, 0xC8, 0x00 }, out var rumbleLeft, out var rumbleRight) ||
+            rumbleLeft != 100 || rumbleRight != 200 ||
+            TryParseXInputRumble(new byte[] { 0x00, 0x04, 0x64 }, out _, out _))
+            return Fail("XInput-Rumble-Rückkanal dekodiert die Motorwerte nicht korrekt.");
+
+        using var context = new HMContext();
+        context.LoadDefaultProfiles();
+        var profile = context.GetProfile("xbox-360-wired");
+        if (profile is null) return Fail("Xbox-360-Profil wurde nicht geladen.");
+
+        var defaultMapping = new MappingConfiguration(0.08f, 0.08f, false, false);
+        var mapping = new MappingConfiguration(0.20f, 0.30f, true, true);
+        if (ParseMappingConfiguration("CONFIG:0.20:0.30:1:1") != mapping ||
+            Math.Abs(NormalizeStick(128, 0.20f, false) - 0.5f) > 0.001f ||
+            Math.Abs(NormalizeStick(0, 0.20f, true) - 1.0f) > 0.001f ||
+            Math.Abs(NormalizeStick(255, 0.20f, true) - 0.0f) > 0.001f)
+            return Fail("Profil-Deadzone oder X/Y-Invertierung wird falsch dekodiert bzw. angewendet.");
+        try { _ = ParseMappingConfiguration("CONFIG:1.2:0.1:0:0"); return Fail("Ungültige Profil-Deadzone wurde akzeptiert."); }
+        catch (InvalidDataException) { }
+
+        var report = new byte[ReportLength];
+        report[0] = 0x01;
+        report[7] = 0xff; // USB report sequence/reserved byte must never be treated as buttons.
+        report[8] = 0x08; // Neutral D-pad hat; only byte 7 is intentionally noisy.
+        var reservedByteOnly = MapDualSenseReport(report, profile, defaultMapping);
+        if (!reservedByteOnly.HasValue ||
+            reservedByteOnly.Value.Buttons != HMButton.None ||
+            reservedByteOnly.Value.Hat != HMHat.None)
+            return Fail("USB-Report-Byte 7 darf keine Button- oder D-Pad-Eingabe auslösen.");
+
+        Array.Clear(report);
+        report[0] = 0x01;
+        report[1] = 0;
+        report[2] = 255;
+        report[3] = 128;
+        report[4] = 128;
+        report[5] = 255;
+        report[6] = 0;
+        report[8] = 0x08;
+
+        var buttonCases = new (int Index, byte Mask, HMButton Expected)[]
+        {
+            (8, 0x20, HMButton.A), (8, 0x40, HMButton.B),
+            (8, 0x10, HMButton.X), (8, 0x80, HMButton.Y),
+            (9, 0x01, HMButton.LeftBumper), (9, 0x02, HMButton.RightBumper),
+            (9, 0x10, HMButton.Back), (9, 0x20, HMButton.Start),
+            (9, 0x40, HMButton.LeftStick), (9, 0x80, HMButton.RightStick),
+            (10, 0x01, HMButton.Guide)
+        };
+        foreach (var test in buttonCases)
+        {
+            Array.Clear(report);
+            report[0] = 0x01;
+            report[8] = 0x08;
+            report[test.Index] |= test.Mask;
+            var mappedButton = MapDualSenseReport(report, profile, defaultMapping);
+            if (!mappedButton.HasValue || mappedButton.Value.Buttons != test.Expected)
+                return Fail($"Button-Mapping für {test.Expected} ist falsch.");
+        }
+
+        // Verify simultaneous presses survive as a combined bitmask rather
+        // than one button overwriting another.
+        Array.Clear(report);
+        report[0] = 0x01;
+        report[8] = (byte)(0x08 | 0x20 | 0x40);
+        report[9] = (byte)(0x01 | 0x10 | 0x20 | 0x40);
+        report[10] = 0x03;
+        var combined = MapDualSenseReport(report, profile, defaultMapping);
+        var expectedCombined = HMButton.A | HMButton.B | HMButton.LeftBumper |
+            HMButton.Start | HMButton.LeftStick | HMButton.Guide | HMButton.Back;
+        if (!combined.HasValue || combined.Value.Buttons != expectedCombined)
+            return Fail("Kombinierte Button-Eingaben oder Touchpad-Click/View werden falsch gemappt.");
+
+        // Touchpad click is deliberately separate from Create and does not
+        // emit a second View/Back press.
+        Array.Clear(report);
+        report[0] = 0x01;
+        report[8] = 0x08;
+        report[10] = 0x02;
+        var touchpadOnly = MapDualSenseReport(report, profile, defaultMapping);
+        if (!touchpadOnly.HasValue || touchpadOnly.Value.Buttons != HMButton.None)
+            return Fail("Touchpad-Klick darf nicht zusätzlich Create/View auslösen.");
+
+        var dpadCases = new[]
+        {
+            HMHat.North, HMHat.NorthEast, HMHat.East, HMHat.SouthEast,
+            HMHat.South, HMHat.SouthWest, HMHat.West, HMHat.NorthWest,
+            HMHat.None
+        };
+        for (byte direction = 0; direction < dpadCases.Length; direction++)
+        {
+            Array.Clear(report);
+            report[0] = 0x01;
+            report[8] = direction;
+            var mappedDpad = MapDualSenseReport(report, profile, defaultMapping);
+            if (!mappedDpad.HasValue || mappedDpad.Value.Hat != dpadCases[direction])
+                return Fail($"D-Pad-Mapping für Richtung {direction} ist falsch.");
+        }
+
+        for (byte invalidDirection = 9; invalidDirection < 16; invalidDirection++)
+        {
+            Array.Clear(report);
+            report[0] = 0x01;
+            report[8] = invalidDirection;
+            var mappedDpad = MapDualSenseReport(report, profile, defaultMapping);
+            if (!mappedDpad.HasValue || mappedDpad.Value.Hat != HMHat.None)
+                return Fail($"Ungültiger D-Pad-Wert {invalidDirection} muss neutral bleiben.");
+        }
+
+        Array.Clear(report);
+        report[0] = 0x01;
+        report[1] = 0;
+        report[2] = 255;
+        report[3] = 128;
+        report[4] = 128;
+        report[5] = 255;
+        report[6] = 0;
+        report[8] = 0x08;
+        var mapped = MapDualSenseReport(report, profile, defaultMapping);
+        if (!mapped.HasValue) return Fail("Gültiger USB-Report wurde verworfen.");
+        if (mapped.Value.Axes is null || mapped.Value.Axes.Count < 4)
+            return Fail("Stick-/Trigger-Achsen fehlen.");
+        if (profile.Sticks.Count < 2 || profile.Triggers.Count < 2)
+            return Fail("Das Xbox-Profil deklariert nicht beide Sticks und Trigger.");
+        var axes = mapped.Value.Axes;
+        var leftStick = profile.Sticks[0];
+        var rightStick = profile.Sticks[1];
+        var leftTrigger = profile.Triggers[0];
+        var rightTrigger = profile.Triggers[1];
+        var mappedWithProfile = MapDualSenseReport(report, profile, mapping);
+        if (!mappedWithProfile.HasValue || mappedWithProfile.Value.Axes is null ||
+            !mappedWithProfile.Value.Axes.TryGetValue(leftStick.XAxis, out var profileLeftX) ||
+            !mappedWithProfile.Value.Axes.TryGetValue(leftStick.YAxis, out var profileLeftY) ||
+            !mappedWithProfile.Value.Axes.TryGetValue(rightStick.XAxis, out var profileRightX) ||
+            !mappedWithProfile.Value.Axes.TryGetValue(rightStick.YAxis, out var profileRightY) ||
+            Math.Abs(profileLeftX - NormalizeStick(report[1], 0.20f, true)) > 0.001f ||
+            Math.Abs(profileLeftY - NormalizeStick(report[2], 0.20f, true)) > 0.001f ||
+            Math.Abs(profileRightX - NormalizeStick(report[3], 0.30f, true)) > 0.001f ||
+            Math.Abs(profileRightY - NormalizeStick(report[4], 0.30f, true)) > 0.001f)
+            return Fail("Aktive Profil-Deadzones und Achseninvertierungen werden nicht auf alle vier Stickachsen angewendet.");
+        if (!axes.TryGetValue(leftStick.XAxis, out var lx) ||
+            !axes.TryGetValue(leftStick.YAxis, out var ly) ||
+            !axes.TryGetValue(rightStick.XAxis, out var rx) ||
+            !axes.TryGetValue(rightStick.YAxis, out var ry) ||
+            !axes.TryGetValue(leftTrigger.Axis, out var lt) ||
+            !axes.TryGetValue(rightTrigger.Axis, out var rt))
+            return Fail("Mindestens eine der sechs analogen Achsen fehlt im gemappten Report.");
+        if (Math.Abs(lx - NormalizeStick(0, 0.08f, false)) > 0.001f ||
+            Math.Abs(ly - NormalizeStick(255, 0.08f, false)) > 0.001f ||
+            Math.Abs(rx - NormalizeStick(128, 0.08f, false)) > 0.01f ||
+            Math.Abs(ry - NormalizeStick(128, 0.08f, false)) > 0.01f ||
+            Math.Abs(lt - 1.0f) > 0.001f || Math.Abs(rt) > 0.001f)
+            return Fail("Stick- oder Trigger-Achsen werden nicht korrekt normalisiert.");
+        if (mapped.Value.Buttons != HMButton.None || mapped.Value.Hat != HMHat.None)
+            return Fail("Neutraler Report erzeugt unerwartete Eingaben.");
+        // A physical stick pushed up must move toward the same end of the
+        // virtual Y axis, not down. Check both vertical axes and their centers.
+        if (!(NormalizeStick(0, 0.08f, false) < NormalizeStick(255, 0.08f, false)))
+            return Fail("Y-Achsen sind invertiert: oben/unten ist vertauscht.");
+        if (Math.Abs(NormalizeStick(128, 0.08f, false) - 0.5f) > 0.01f)
+            return Fail("Stick-Mittelstellung liegt nicht in der Achsenmitte.");
+        if (MapDualSenseReport(new byte[ReportLength], profile, defaultMapping).HasValue)
+            return Fail("Report-ID 0 wurde fälschlich akzeptiert.");
+        if (MapDualSenseReport(report[..20], profile, defaultMapping).HasValue)
+            return Fail("Ein zu kurzer Report wurde fälschlich akzeptiert.");
+        var neutralSubmissionAttempted = false;
+        if (!TryNeutralizeOutput(() => neutralSubmissionAttempted = true) || !neutralSubmissionAttempted)
+            return Fail("Helper shutdown did not attempt local neutral output submission.");
+
+        Console.WriteLine("Controller Hub XInput helper self-tests passed.");
+        return 0;
+    }
+
+    private static int Fail(string message)
+    {
+        Console.Error.WriteLine("SELF-TEST FAILED: " + message);
+        return 1;
+    }
+}

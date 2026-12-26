@@ -311,15 +311,26 @@ fn load_store(engine: &mut LearningEngine, path: &Path) -> Result<(), String> {
     if !path.exists() {
         return Ok(());
     }
-    let metadata = std::fs::metadata(path).map_err(|error| {
+    use std::io::Read;
+
+    let file = std::fs::File::open(path).map_err(|error| {
+        format!("Stored learning model could not be opened: {error}")
+    })?;
+    let metadata = file.metadata().map_err(|error| {
         format!("Learning model metadata could not be read: {error}")
     })?;
     if metadata.len() > MAX_STORE_BYTES as u64 {
         return Err("Stored learning model exceeds the 64 KiB limit; file left untouched".into());
     }
-    let bytes = std::fs::read(path).map_err(|error| {
+    // Bound the actual read too: metadata can become stale if another process
+    // replaces or grows the file between the size check and the read.
+    let mut bytes = Vec::with_capacity(metadata.len().min(MAX_STORE_BYTES as u64) as usize);
+    file.take(MAX_STORE_BYTES as u64 + 1).read_to_end(&mut bytes).map_err(|error| {
         format!("Stored learning model could not be read: {error}")
     })?;
+    if bytes.len() > MAX_STORE_BYTES {
+        return Err("Stored learning model exceeds the 64 KiB limit; file left untouched".into());
+    }
     engine.import_store(&bytes).map_err(|error| {
         format!("Stored learning model is invalid and was left untouched: {error}")
     })

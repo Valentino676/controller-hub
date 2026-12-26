@@ -18,6 +18,7 @@ use std::time::Instant;
 
 struct ActiveSession {
     process_id: u32,
+    process_started_at_100ns: u64,
     started_at: Instant,
     capture: Option<ProcessAudioCapture>,
     audio_capture_allowed: bool,
@@ -52,10 +53,21 @@ pub struct FiveMTelemetrySnapshot {
     pub last_error: Option<String>,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct FiveMTelemetryRuntime {
     session: Arc<Mutex<Option<ActiveSession>>>,
     learning: Arc<Mutex<VehicleLearningStores>>,
+    reference_edition: Arc<Mutex<crate::games::vehicle_reference::GameEdition>>,
+}
+
+impl Default for FiveMTelemetryRuntime {
+    fn default() -> Self {
+        Self {
+            session: Arc::new(Mutex::new(None)),
+            learning: Arc::new(Mutex::new(VehicleLearningStores::default())),
+            reference_edition: Arc::new(Mutex::new(crate::games::vehicle_reference::GameEdition::Legacy)),
+        }
+    }
 }
 
 fn now_ms(started_at: Instant) -> u64 {
@@ -82,17 +94,18 @@ fn empty_snapshot(status: super::telemetry_fusion::FusionStatus) -> FiveMTelemet
 }
 
 impl FiveMTelemetryRuntime {
-    pub fn start(&self, process_id: u32, audio_capture_allowed: bool) -> Result<(), String> {
+    pub fn start(&self, process_id: u32, process_started_at_100ns: u64, audio_capture_allowed: bool) -> Result<(), String> {
         if process_id == 0 { return Err("Ungültige FiveM-Prozess-ID.".into()); }
         let previous_session = {
             let mut slot = self.session.lock()
                 .map_err(|_| "FiveM-Telemetrie-Sperre beschädigt.".to_owned())?;
-            if slot.as_ref().is_some_and(|session| session.process_id == process_id) {
+            if slot.as_ref().is_some_and(|session| session.process_id == process_id && session.process_started_at_100ns == process_started_at_100ns) {
                 drop(slot);
                 return self.set_audio_capture_consent(audio_capture_allowed);
             }
             slot.replace(ActiveSession {
                 process_id,
+                process_started_at_100ns,
                 started_at: Instant::now(),
                 capture: None,
                 audio_capture_allowed: false,
@@ -141,7 +154,7 @@ impl FiveMTelemetryRuntime {
             return Ok(());
         }
 
-        let (process_id, started_at, stale_capture) = {
+        let (process_id, process_started_at_100ns, started_at, stale_capture) = {
             let mut slot = self.session.lock()
                 .map_err(|_| "FiveM-Telemetrie-Sperre beschädigt.".to_owned())?;
             let Some(session) = slot.as_mut() else { return Ok(()); };
@@ -150,18 +163,24 @@ impl FiveMTelemetryRuntime {
                 return Ok(());
             }
             session.audio_capture_ended = true;
-            (session.process_id, session.started_at, session.capture.take())
+            (
+                session.process_id,
+                session.process_started_at_100ns,
+                session.started_at,
+                session.capture.take(),
+            )
         };
         // A previous stream may have failed while its consumer handle remained.
         // Release that stale subscription before attempting a fresh capture.
         drop(stale_capture);
 
-        match ProcessAudioCapture::start(process_id, started_at) {
+        match ProcessAudioCapture::start(process_id, process_started_at_100ns, started_at) {
             Ok(capture) => {
                 let mut slot = self.session.lock()
                     .map_err(|_| "FiveM-Telemetrie-Sperre beschädigt.".to_owned())?;
                 if let Some(session) = slot.as_mut().filter(|session|
                     session.process_id == process_id
+                        && session.process_started_at_100ns == process_started_at_100ns
                         && session.started_at == started_at
                         && session.audio_capture_allowed
                         && session.capture.is_none()
@@ -206,7 +225,20 @@ impl FiveMTelemetryRuntime {
         Ok(())
     }
 
+    pub fn set_reference_edition(&self, edition: crate::games::vehicle_reference::GameEdition) -> Result<(), String> {
+        *self.reference_edition.lock()
+            .map_err(|_| "GTA-Editionsauswahl-Sperre beschädigt.".to_owned())? = edition;
+        Ok(())
+    }
+
+    pub fn reference_edition(&self) -> Result<crate::games::vehicle_reference::GameEdition, String> {
+        self.reference_edition.lock()
+            .map(|edition| *edition)
+            .map_err(|_| "GTA-Editionsauswahl-Sperre beschädigt.".to_owned())
+    }
+
     pub fn snapshot(&self) -> Result<FiveMTelemetrySnapshot, String> {
+        let reference_edition = self.reference_edition()?;
         let mut slot = self.session.lock().map_err(|_| "FiveM-Telemetrie-Sperre beschädigt.".to_owned())?;
         let Some(session) = slot.as_mut() else {
             return Ok(empty_snapshot(super::telemetry_fusion::FusionStatus::Unattributed));
@@ -345,7 +377,7 @@ impl FiveMTelemetryRuntime {
         // as soon as the driver heartbeat becomes stale.
         let vehicle_model_hash = if native_fresh { session.latest_vehicle_model_hash } else { None };
         let vehicle_reference = vehicle_model_hash.and_then(|hash| {
-            super::vehicle_reference::lookup_reference_by_hash(hash, super::vehicle_reference::GameEdition::Legacy)
+            super::vehicle_reference::lookup_reference_by_hash(hash, reference_edition)
         });
         let vehicle_model = vehicle_reference.as_ref().map(|reference| reference.model_name.clone());
         let vehicle_reference_found = vehicle_reference.is_some();
@@ -503,6 +535,7 @@ impl FiveMTelemetryRuntime {
     }
 
     pub fn set_learning_store(&self, store: VehicleLearningStores) -> Result<(), String> {
+        store.validate()?;
         let mut learning = self.learning.lock().map_err(|_| "Lernprofil-Sperre beschädigt.".to_owned())?;
         *learning = store;
         Ok(())
@@ -520,7 +553,7 @@ mod tests {
     #[test]
     fn fivem_telemetry_starts_without_wasapi_when_profile_consent_is_disabled() {
         let runtime = FiveMTelemetryRuntime::default();
-        runtime.start(42, false).expect("telemetry should start without audio consent");
+        runtime.start(42, 1234, false).expect("telemetry should start without audio consent");
         let snapshot = runtime.snapshot().expect("telemetry snapshot should remain available");
         assert!(snapshot.running);
         assert!(!snapshot.estimate.valid);
@@ -529,14 +562,39 @@ mod tests {
     }
 
     #[test]
+    fn same_pid_with_new_process_creation_time_replaces_the_telemetry_session() {
+        let runtime = FiveMTelemetryRuntime::default();
+        runtime.start(42, 1234, false).expect("first process session should start");
+        let first_started_at = runtime.session.lock().unwrap()
+            .as_ref().unwrap().started_at;
+
+        runtime.start(42, 5678, false).expect("reused PID should start a new process session");
+        let slot = runtime.session.lock().unwrap();
+        let session = slot.as_ref().unwrap();
+        assert_eq!(session.process_started_at_100ns, 5678);
+        assert!(session.started_at >= first_started_at);
+        drop(slot);
+        runtime.stop().expect("telemetry should stop cleanly");
+    }
+
+    #[test]
     fn revoking_audio_consent_keeps_the_telemetry_session_alive() {
         let runtime = FiveMTelemetryRuntime::default();
-        runtime.start(42, false).expect("telemetry should start without audio consent");
+        runtime.start(42, 1234, false).expect("telemetry should start without audio consent");
         runtime.set_audio_capture_consent(false).expect("revocation should be accepted");
         let snapshot = runtime.snapshot().expect("telemetry should remain available after revocation");
         assert!(snapshot.running);
         assert!(!snapshot.self_audio_source_correlated);
         runtime.stop().expect("telemetry should stop cleanly");
+    }
+
+    #[test]
+    fn selected_reference_edition_is_shared_by_runtime_clones() {
+        let runtime = FiveMTelemetryRuntime::default();
+        let clone = runtime.clone();
+        runtime.set_reference_edition(crate::games::vehicle_reference::GameEdition::Enhanced)
+            .expect("edition selection should update");
+        assert_eq!(clone.reference_edition().unwrap(), crate::games::vehicle_reference::GameEdition::Enhanced);
     }
 
     #[test]

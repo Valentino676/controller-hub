@@ -7,8 +7,8 @@ function fail(message) {
 }
 
 const tag = process.env.RELEASE_TAG;
-if (!tag || !/^v\d+\.\d+\.\d+$/.test(tag)) {
-  fail('RELEASE_TAG must be a stable SemVer git tag such as v1.0.0.');
+if (!tag || !/^v1\.\d+\.\d+$/.test(tag)) {
+  fail('Public release tags must use v1.x.x; 0.x versions are reserved for development builds.');
 }
 const expected = tag.slice(1);
 

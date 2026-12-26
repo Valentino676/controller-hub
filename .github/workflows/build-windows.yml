@@ -3,7 +3,7 @@ name: Windows 11 validation
 on:
   workflow_dispatch:
   push:
-    branches: [dev, main, feature/universal-learning-engine, feature/learning-host-lifecycle, feature/hid-output-completion, feature/fivem-audio-telemetry-prototype, feature/fivem-enhanced-telemetry-haptics, feature/gta-legacy-vehicle-reference]
+    branches: [dev, main, feature/universal-learning-engine, feature/learning-host-lifecycle, feature/hid-output-completion, feature/fivem-audio-telemetry-prototype, feature/fivem-enhanced-telemetry-haptics, feature/gta-legacy-vehicle-reference, feature/universal-controller-compatibility]
   pull_request:
     branches: [dev, main, feature/universal-learning-engine, feature/learning-host-lifecycle, feature/hid-output-completion, feature/fivem-enhanced-telemetry-haptics, feature/gta-legacy-vehicle-reference]
 
@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: validation-${{ github.ref }}
+  group: validation-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 jobs:
@@ -27,17 +27,17 @@ jobs:
         with:
           dotnet-version: 10.0.x
 
-      - name: Build and verify the pinned HIDMaestro XInput helper
-        if: github.ref_name == 'dev' || github.base_ref == 'dev' || github.base_ref == 'feature/fivem-enhanced-telemetry-haptics' || github.ref_name == 'feature/fivem-audio-telemetry-prototype' || github.ref_name == 'feature/gta-legacy-vehicle-reference'
-        uses: ./.github/actions/build-fivem-helper
+      - name: Build and verify the universal XInput helper
+        if: github.ref_name == 'dev' || github.base_ref == 'dev' || github.ref_name == 'feature/universal-controller-compatibility' || github.head_ref == 'feature/universal-controller-compatibility' || github.base_ref == 'feature/fivem-enhanced-telemetry-haptics' || github.ref_name == 'feature/fivem-audio-telemetry-prototype' || github.ref_name == 'feature/gta-legacy-vehicle-reference'
+        uses: ./.github/actions/build-xinput-helper
 
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: stable
           targets: x86_64-pc-windows-msvc
 
-      - name: Test updater and version preflight scripts
-        run: node --test scripts/prepare-dev-version.test.mjs scripts/workflow-preflight.test.mjs
+      - name: Test updater, version, and controller regression guards
+        run: node --test scripts/prepare-dev-version.test.mjs scripts/workflow-preflight.test.mjs scripts/controller-compatibility-regression.test.mjs
 
       - name: Validate stable updater configuration
         if: github.ref_name == 'main' || github.base_ref == 'main'
@@ -53,12 +53,35 @@ jobs:
       - name: Build frontend for selected channel
         run: npm run build
         env:
-          VITE_FIVEM_ENABLED: ${{ (github.ref_name == 'dev' || github.base_ref == 'dev' || github.base_ref == 'feature/fivem-enhanced-telemetry-haptics' || github.ref_name == 'feature/fivem-audio-telemetry-prototype' || github.ref_name == 'feature/gta-legacy-vehicle-reference') && 'true' || 'false' }}
+          VITE_FIVEM_ENABLED: ${{ (github.ref_name == 'dev' || github.base_ref == 'dev' || github.ref_name == 'feature/universal-controller-compatibility' || github.head_ref == 'feature/universal-controller-compatibility' || github.base_ref == 'feature/fivem-enhanced-telemetry-haptics' || github.ref_name == 'feature/fivem-audio-telemetry-prototype' || github.ref_name == 'feature/gta-legacy-vehicle-reference') && 'true' || 'false' }}
+          VITE_XINPUT_ENABLED: ${{ (github.ref_name == 'dev' || github.base_ref == 'dev' || github.ref_name == 'feature/universal-controller-compatibility' || github.head_ref == 'feature/universal-controller-compatibility' || github.base_ref == 'feature/fivem-enhanced-telemetry-haptics' || github.ref_name == 'feature/fivem-audio-telemetry-prototype' || github.ref_name == 'feature/gta-legacy-vehicle-reference') && 'true' || 'false' }}
 
-      - name: Run Rust tests for both feature sets
+      - name: Run Rust tests for all supported feature sets
         run: |
           cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features
-          cargo test --locked --manifest-path src-tauri/Cargo.toml --features fivem-xinput
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --features xinput-compatibility
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --features fivem-telemetry
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --features "xinput-compatibility fivem-telemetry"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build universal controller compatibility Windows installer
+        if: github.head_ref == 'feature/universal-controller-compatibility' || github.ref_name == 'feature/universal-controller-compatibility'
+        run: npm run tauri build -- --config src-tauri/tauri.compatibility-test.conf.json --features xinput-compatibility --bundles nsis
+        env:
+          VITE_XINPUT_ENABLED: "true"
+          VITE_FIVEM_ENABLED: "false"
+
+      - name: Upload universal controller compatibility installer
+        if: github.head_ref == 'feature/universal-controller-compatibility' || github.ref_name == 'feature/universal-controller-compatibility'
+        uses: actions/upload-artifact@v4
+        with:
+          name: controller-hub-universal-compatibility-windows-x64
+          path: src-tauri/target/release/bundle/nsis/*.exe
+          if-no-files-found: error
+          retention-days: 14
 
       # PR validation has no access to signing secrets. Build the installer with
       # the base config (updater artifacts disabled); the release workflow performs
@@ -73,7 +96,10 @@ jobs:
 
       - name: Build development FiveM test installer
         if: github.ref_name == 'dev' || github.base_ref == 'dev' || github.base_ref == 'feature/fivem-enhanced-telemetry-haptics' || github.ref_name == 'feature/fivem-audio-telemetry-prototype' || github.ref_name == 'feature/gta-legacy-vehicle-reference'
-        run: npm run tauri build -- --config src-tauri/tauri.fivem-test.conf.json --features fivem-xinput --bundles nsis
+        run: npm run tauri build -- --config src-tauri/tauri.fivem-test.conf.json --features fivem-telemetry --bundles nsis
+        env:
+          VITE_XINPUT_ENABLED: "false"
+          VITE_FIVEM_ENABLED: "true"
 
       - name: Upload generic development Windows installer
         if: github.ref_name == 'feature/universal-learning-engine' || github.ref_name == 'feature/learning-host-lifecycle' || github.ref_name == 'feature/hid-output-completion' || github.base_ref == 'feature/universal-learning-engine' || github.base_ref == 'feature/learning-host-lifecycle' || github.base_ref == 'feature/hid-output-completion'

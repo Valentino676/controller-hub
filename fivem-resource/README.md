@@ -39,6 +39,16 @@ independent ambient audio sources can be identified.
 The client sends events to the hidden NUI page, which posts them to
 `http://127.0.0.1:47831/event`. Controller Hub listens on loopback only.
 
+The fixed NUI origin is a browser CORS/CSRF filter, not an authentication
+credential. On Windows, Controller Hub additionally maps the TCP peer port to
+its owning process and accepts requests only when that process is the FiveM GTA
+process or a descendant in its current process tree. Lookup failures are rejected.
+This prevents unrelated local processes from simply forging the `Origin` header.
+The adapter remains registered with `Unverified` source trust: process ancestry
+is a local-process gate, not cryptographic proof of game-event integrity. A
+malicious process able to inject into FiveM or execute as a trusted descendant
+remains outside this protection boundary.
+
 The desktop watchdog resets both adaptive triggers if vehicle heartbeats stop
 for 750 ms. The adapter also sends a reset when the player loses driver status
 or the resource stops. These resets are best-effort; the watchdog is the fallback

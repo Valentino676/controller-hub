@@ -307,10 +307,11 @@ impl WorkerCpuMonitor {
 
 #[cfg(windows)]
 fn set_current_thread_low_priority() -> bool {
+    use std::ffi::c_void;
     #[link(name = "kernel32")]
     extern "system" {
-        fn GetCurrentThread() -> isize;
-        fn SetThreadPriority(thread: isize, priority: i32) -> i32;
+        fn GetCurrentThread() -> *mut c_void;
+        fn SetThreadPriority(thread: *mut c_void, priority: i32) -> i32;
     }
     unsafe { SetThreadPriority(GetCurrentThread(), -2) != 0 }
 }
@@ -322,6 +323,7 @@ fn set_current_thread_low_priority() -> bool {
 
 #[cfg(windows)]
 fn current_thread_cpu_usage() -> Option<(u32, u64)> {
+    use std::ffi::c_void;
     #[repr(C)]
     struct FileTime {
         low: u32,
@@ -329,10 +331,10 @@ fn current_thread_cpu_usage() -> Option<(u32, u64)> {
     }
     #[link(name = "kernel32")]
     extern "system" {
-        fn GetCurrentThread() -> isize;
+        fn GetCurrentThread() -> *mut c_void;
         fn GetCurrentThreadId() -> u32;
         fn GetThreadTimes(
-            thread: isize,
+            thread: *mut c_void,
             creation: *mut FileTime,
             exit: *mut FileTime,
             kernel: *mut FileTime,

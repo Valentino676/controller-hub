@@ -90,6 +90,12 @@ impl Default for VehicleLearningStores {
     }
 }
 impl VehicleLearningStores {
+    pub fn validate(&self) -> Result<(), String> {
+        self.self_store.validate()?;
+        self.ambient_store.validate()?;
+        Ok(())
+    }
+
     /// Train only a role-specific store. Unattributed/mixed samples have no
     /// accepted role and therefore cannot be submitted to this API.
     pub fn label(&mut self, role: LearningRole, label: &str, features: AudioFeatures) -> Result<(), &'static str> {
@@ -108,13 +114,41 @@ impl VehicleLearningStores {
 }
 
 impl VehicleLearningStore {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.schema_version > 1 {
+            return Err("Unsupported vehicle-learning store schema version.".into());
+        }
+        if self.profiles.len() > MAX_VEHICLE_PROFILES {
+            return Err(format!("Vehicle-learning store exceeds the {MAX_VEHICLE_PROFILES} profile limit."));
+        }
+        let mut labels = std::collections::HashSet::with_capacity(self.profiles.len());
+        for profile in &self.profiles {
+            let label = profile.label.trim();
+            // Validate the stored bytes as well as the trimmed display value;
+            // otherwise a malicious profile can bypass the limit with padding.
+            if label.is_empty() || profile.label.len() > 64 || profile.samples_seen == 0 {
+                return Err("Vehicle-learning profile has an invalid label or sample count.".into());
+            }
+            if !labels.insert(label.to_ascii_lowercase()) {
+                return Err(format!("Duplicate vehicle-learning profile label: {label}"));
+            }
+            if profile.centroid.iter().any(|value| !value.is_finite() || !(0.0..=1.0).contains(value)) {
+                return Err(format!("Vehicle-learning profile has invalid feature values: {label}"));
+            }
+        }
+        Ok(())
+    }
+
     pub fn label_sample(&mut self, label: &str, features: AudioFeatures) -> Result<(), &'static str> {
         let label = label.trim();
         if label.is_empty() || label.len() > 64 {
             return Err("Fahrzeugbezeichnung muss 1 bis 64 Zeichen lang sein.");
         }
         let vector = feature_vector(features)?;
-        if let Some(profile) = self.profiles.iter_mut().find(|p| p.label.eq_ignore_ascii_case(label)) {
+        if let Some(profile) = self.profiles.iter_mut().find(|p| p.label.trim().eq_ignore_ascii_case(label)) {
+            // Canonicalize legacy padded labels when they are next trained so
+            // validation and subsequent lookups use the same normalized key.
+            profile.label = label.to_owned();
             let n = profile.samples_seen.min(10_000) as f32;
             // Bounded online mean; adapts slowly after the first calibration samples.
             let alpha = 1.0 / (n + 1.0).min(32.0);
@@ -158,7 +192,26 @@ impl VehicleLearningStore {
 }
 
 fn feature_vector(f: AudioFeatures) -> Result<[f32; FEATURE_COUNT], &'static str> {
-    let vector = [
+    // Reject non-finite source values before clamp: f32::clamp maps infinities
+    // to the nearest bound, which would otherwise turn corrupt samples into
+    // apparently valid training data.
+    let raw = [
+        f.rms,
+        f.zero_crossing_rate,
+        f.spectral_centroid_hz,
+        f.dominant_frequency_hz,
+        f.low_band_energy,
+        f.mid_band_energy,
+        f.high_band_energy,
+    ];
+    if raw.iter().any(|value| !value.is_finite())
+        || !f.engine_like_confidence.is_finite()
+        || f.engine_like_confidence < 0.25
+    {
+        return Err("Audio-Sample ist nicht zuverlässig genug für Fahrzeuglernen.");
+    }
+
+    Ok([
         f.rms.clamp(0.0, 1.0),
         f.zero_crossing_rate.clamp(0.0, 1.0),
         (f.spectral_centroid_hz / 8_000.0).clamp(0.0, 1.0),
@@ -166,13 +219,7 @@ fn feature_vector(f: AudioFeatures) -> Result<[f32; FEATURE_COUNT], &'static str
         f.low_band_energy.clamp(0.0, 1.0),
         f.mid_band_energy.clamp(0.0, 1.0),
         f.high_band_energy.clamp(0.0, 1.0),
-    ];
-    if vector.iter().any(|v| !v.is_finite()) || !f.engine_like_confidence.is_finite()
-        || f.engine_like_confidence < 0.25
-    {
-        return Err("Audio-Sample ist nicht zuverlässig genug für Fahrzeuglernen.");
-    }
-    Ok(vector)
+    ])
 }
 
 #[cfg(test)]
@@ -185,6 +232,64 @@ mod tests {
     }
 
 
+
+    #[test]
+    fn rejects_oversized_or_invalid_persisted_learning_profiles() {
+        let mut oversized = VehicleLearningStore::default();
+        oversized.profiles = (0..=MAX_VEHICLE_PROFILES).map(|index| VehicleSoundProfile {
+            label: format!("profile-{index}"),
+            samples_seen: 1,
+            centroid: [0.2; FEATURE_COUNT],
+        }).collect();
+        assert!(oversized.validate().unwrap_err().contains("limit"));
+
+        let padded_label = VehicleLearningStore {
+            schema_version: 1,
+            profiles: vec![VehicleSoundProfile {
+                label: format!("Vehicle{}", " ".repeat(128)),
+                samples_seen: 1,
+                centroid: [0.2; FEATURE_COUNT],
+            }],
+        };
+        assert!(padded_label.validate().unwrap_err().contains("invalid label"));
+
+        let invalid = VehicleLearningStore {
+            schema_version: 1,
+            profiles: vec![VehicleSoundProfile {
+                label: "invalid".into(),
+                samples_seen: 1,
+                centroid: [f32::NAN; FEATURE_COUNT],
+            }],
+        };
+        assert!(invalid.validate().unwrap_err().contains("feature values"));
+    }
+
+    #[test]
+    fn training_reuses_legacy_label_with_surrounding_whitespace() {
+        let mut store = VehicleLearningStore {
+            schema_version: 1,
+            profiles: vec![VehicleSoundProfile {
+                label: "  Coupe  ".into(),
+                samples_seen: 1,
+                centroid: [0.2; FEATURE_COUNT],
+            }],
+        };
+        store.label_sample("Coupe", f(0.4, 0.7, 0.2, 0.1)).unwrap();
+        assert_eq!(store.profiles.len(), 1);
+        assert_eq!(store.profiles[0].label, "Coupe");
+        assert_eq!(store.profiles[0].samples_seen, 2);
+        assert!(store.validate().is_ok());
+    }
+
+    #[test]
+    fn rejects_duplicate_persisted_vehicle_labels() {
+        let mut store = VehicleLearningStore::default();
+        store.label_sample("Coupe", f(0.4, 0.7, 0.2, 0.1)).unwrap();
+        let mut duplicate = store.profiles[0].clone();
+        duplicate.label = "coupe".into();
+        store.profiles.push(duplicate);
+        assert!(store.validate().unwrap_err().contains("Duplicate"));
+    }
 
     #[test]
     fn migrates_legacy_flat_learning_store_into_self_store() {
@@ -209,6 +314,21 @@ mod tests {
         stores.label(LearningRole::AmbientVehicle, "Passing SUV", sample).unwrap();
         assert_eq!(stores.self_store.profiles.len(), 1);
         assert_eq!(stores.ambient_store.profiles.len(), 1);
+    }
+
+    #[test]
+    fn rejects_infinite_audio_features_before_clamping() {
+        let mut sample = f(0.4, 0.7, 0.2, 0.1);
+        sample.rms = f32::INFINITY;
+        assert!(feature_vector(sample).is_err());
+
+        sample.rms = 0.4;
+        sample.spectral_centroid_hz = f32::NEG_INFINITY;
+        assert!(feature_vector(sample).is_err());
+
+        sample.spectral_centroid_hz = 500.0;
+        sample.high_band_energy = f32::INFINITY;
+        assert!(feature_vector(sample).is_err());
     }
 
     #[test]

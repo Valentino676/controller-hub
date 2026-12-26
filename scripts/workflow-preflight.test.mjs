@@ -93,6 +93,32 @@ function createReleaseFixture() {
   return directory;
 }
 
+test('rejects pre-1.0 versions from the public release channel', () => {
+  const directory = createReleaseFixture();
+  try {
+    const packagePath = join(directory, 'package.json');
+    const packageLockPath = join(directory, 'package-lock.json');
+    const tauriPath = join(directory, 'src-tauri/tauri.conf.json');
+    const cargoTomlPath = join(directory, 'src-tauri/Cargo.toml');
+    const cargoLockPath = join(directory, 'src-tauri/Cargo.lock');
+    const packageJson = JSON.parse(readFileSync(packagePath, 'utf8'));
+    const packageLock = JSON.parse(readFileSync(packageLockPath, 'utf8'));
+    packageJson.version = '0.9.9';
+    packageLock.version = '0.9.9';
+    packageLock.packages[''].version = '0.9.9';
+    writeJson(packagePath, packageJson);
+    writeJson(packageLockPath, packageLock);
+    writeJson(tauriPath, { version: '0.9.9' });
+    writeFileSync(cargoTomlPath, '[package]\\nname = "controller-hub"\\nversion = "0.9.9"\\nedition = "2021"\\n');
+    writeFileSync(cargoLockPath, '[[package]]\\nname = "controller-hub"\\nversion = "0.9.9"\\n');
+    const result = spawn(releaseScript, [], directory, { RELEASE_TAG: 'v0.9.9' });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /0\.x versions are reserved for development builds/);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test('accepts stable tag only when every manifest and lockfile agrees', () => {
   const directory = createReleaseFixture();
   try {
@@ -125,6 +151,137 @@ test('development update path filter covers all Tauri, frontend, helper and gene
   }
 });
 
+test('elevated helper is staged and recovery data is protected outside AppData', () => {
+  const helper = readFileSync(resolve('tools/controller-hub-xinput-helper/HidHideMask.cs'), 'utf8');
+  const virtualOutput = readFileSync(resolve('src-tauri/src/controller/virtual_output.rs'), 'utf8');
+  const lib = readFileSync(resolve('src-tauri/src/lib.rs'), 'utf8');
+  assert.match(virtualOutput, /SHGetKnownFolderPath/);
+  assert.match(virtualOutput, /FOLDERID_PROGRAM_DATA/);
+  assert.match(virtualOutput, /run_elevated_helper_command/);
+  assert.match(virtualOutput, /SetAccessRuleProtection/);
+  assert.match(virtualOutput, /Get-FileHash/);
+  assert.match(virtualOutput, /Assert-NotReparseFile/);
+  assert.match(virtualOutput, /Protect-File/);
+  assert.doesNotMatch(virtualOutput, /driver-installer/);
+  assert.match(helper, /ExpectedRecoveryStatePath/);
+  assert.match(helper, /ProtectRecoveryFile/);
+  assert.match(helper, /EnsureRecoveryDirectoryIsProtected/);
+  assert.match(helper, /EnsureRecoveryFileIsProtected/);
+  assert.match(helper, /EnsureHelperRuntimeIsProtected/);
+  assert.match(helper, /BuiltinAdministratorsSid/);
+  assert.match(helper, /FileSystemRights\.Read/);
+  assert.match(virtualOutput, /FileSystemRights\]::ReadAndExecute/);
+  assert.match(lib, /hidhide_state_path\(\)/);
+  assert.match(lib, /hidhide_status_path\(\)/);
+});
+
+test('elevated helper never writes startup diagnostics to a user-controlled path', () => {
+  const helper = readFileSync(resolve('tools/controller-hub-xinput-helper/Program.cs'), 'utf8');
+  const virtualOutput = readFileSync(resolve('src-tauri/src/controller/virtual_output.rs'), 'utf8');
+  assert.match(helper, /args\.Length != 6/);
+  assert.doesNotMatch(helper, /--startup-log|File\.AppendAllText/);
+  assert.doesNotMatch(virtualOutput, /startup_log|escaped_startup_log|--startup-log/);
+});
+
+test('FiveM telemetry is excluded from stable XInput builds', () => {
+  const cargo = readFileSync(resolve('src-tauri/Cargo.toml'), 'utf8');
+  const lib = readFileSync(resolve('src-tauri/src/lib.rs'), 'utf8');
+  const gameModules = readFileSync(resolve('src-tauri/src/games/mod.rs'), 'utf8');
+  const devWorkflow = readFileSync(resolve('.github/workflows/dev-update.yml'), 'utf8');
+  const releaseWorkflow = readFileSync(resolve('.github/workflows/release.yml'), 'utf8');
+  assert.match(cargo, /^fivem-telemetry\s*=\s*\[\]$/m);
+  assert.doesNotMatch(cargo, /^fivem-xinput\s*=/m);
+  assert.match(lib, /#\[cfg\(feature = "fivem-telemetry"\)\]\s*mod fivem_bridge/);
+  assert.match(gameModules, /#\[cfg\(feature = "fivem-telemetry"\)\]\s*pub mod telemetry_runtime/);
+  assert.match(gameModules, /#\[cfg\(feature = "fivem-telemetry"\)\]\s*pub mod vehicle_reference/);
+  assert.match(lib, /#\[cfg\(feature = "fivem-telemetry"\)\]\s*let telemetry_runtime/);
+  assert.match(lib, /#\[cfg\(feature = "fivem-telemetry"\)\]\s*let builder = builder\.manage\(telemetry_runtime/);
+  assert.match(devWorkflow, /--features fivem-telemetry/);
+  assert.match(devWorkflow, /--features "xinput-compatibility fivem-telemetry"/);
+  assert.match(devWorkflow, /--features xinput-compatibility/);
+  assert.match(devWorkflow, /publish:\r?\n\s+description:[^\r\n]+\r?\n\s+required: true\r?\n\s+type: boolean\r?\n\s+default: false/);
+  assert.match(devWorkflow, /inputs\.publish == true/);
+  assert.match(releaseWorkflow, /--features xinput-compatibility/);
+  assert.doesNotMatch(releaseWorkflow, /--features fivem-xinput/);
+});
+
+test('XInput UI is only enabled when the matching backend feature is compiled', () => {
+  const app = readFileSync(resolve('src/App.tsx'), 'utf8');
+  const build = readFileSync(resolve('.github/workflows/build-windows.yml'), 'utf8');
+  const release = readFileSync(resolve('.github/workflows/release.yml'), 'utf8');
+  const dev = readFileSync(resolve('.github/workflows/dev-update.yml'), 'utf8');
+  assert.match(app, /const XINPUT_ENABLED = import\.meta\.env\.VITE_XINPUT_ENABLED === "true"/);
+  assert.match(app, /const universalMode = XINPUT_ENABLED && universalXInputEnabledRef\.current/);
+  assert.match(app, /\{XINPUT_ENABLED && <section className="tester-card tester-output-card">/);
+  assert.match(build, /VITE_XINPUT_ENABLED: "true"/);
+  assert.match(release, /VITE_XINPUT_ENABLED: "true"/);
+  assert.match(dev, /VITE_XINPUT_ENABLED: "true"/);
+});
+
+test('FiveM telemetry follows the full GTA process identity across PID reuse', () => {
+  const app = readFileSync(resolve('src/App.tsx'), 'utf8');
+  const lib = readFileSync(resolve('src-tauri/src/lib.rs'), 'utf8');
+  const adapter = readFileSync(resolve('src-tauri/src/games/fivem_adapter.rs'), 'utf8');
+  assert.match(app, /invoke<string \| null>\("get_fivem_process_id"\)/);
+  assert.match(app, /fiveMTelemetryProcessIdentity !== fiveMProcessId/);
+  assert.match(app, /fiveMProcessId === null && fiveMTelemetryProcessIdentity !== null/);
+  assert.doesNotMatch(app, /fiveMTelemetryStarted/);
+  assert.match(lib, /async fn get_fivem_process_id\(\) -> Result<Option<String>, String>/);
+  assert.match(lib, /runtime\.start\(pid, process_started_at_100ns, audio_capture_allowed\)/);
+  assert.match(adapter, /find_fivem_process_identity/);
+});
+
+test('Windows validation runs tests for universal XInput and FiveM feature sets', () => {
+  const workflow = readFileSync(resolve('.github/workflows/build-windows.yml'), 'utf8');
+  assert.match(workflow, /cargo test --locked --manifest-path src-tauri\/Cargo\.toml --no-default-features/);
+  assert.match(workflow, /cargo test --locked --manifest-path src-tauri\/Cargo\.toml --features xinput-compatibility/);
+  assert.match(workflow, /cargo test --locked --manifest-path src-tauri\/Cargo\.toml --features fivem-telemetry/);
+  assert.match(workflow, /cargo test --locked --manifest-path src-tauri\/Cargo\.toml --features "xinput-compatibility fivem-telemetry"/);
+});
+
+test('elevated operations require a protected per-machine installation', () => {
+  const config = readFileSync(resolve('src-tauri/tauri.conf.json'), 'utf8');
+  const virtualOutput = readFileSync(resolve('src-tauri/src/controller/virtual_output.rs'), 'utf8');
+  const helper = readFileSync(resolve('tools/controller-hub-xinput-helper/HidHideMask.cs'), 'utf8');
+  const program = readFileSync(resolve('tools/controller-hub-xinput-helper/Program.cs'), 'utf8');
+  assert.match(config, /"installMode":\s*"perMachine"/);
+  assert.match(virtualOutput, /ensure_per_machine_install/);
+  assert.match(virtualOutput, /data1: 0x6D809377/);
+  assert.match(virtualOutput, /data1: 0x7C5A40EF/);
+  assert.doesNotMatch(virtualOutput, /data1: 0xA77F5D77/);
+  assert.match(helper, /EnsureControllerHubAppPathIsProtected/);
+  assert.match(helper, /ProgramFilesX86/);
+  assert.match(helper, /DeleteSubdirectoriesAndFiles/);
+  assert.match(helper, /Installationsverzeichnisse dürfen keine Junctions/);
+  assert.equal((program.match(/EnsureControllerHubAppPathIsProtected\(appPath\)/g) || []).length, 4,
+    'driver install, driver uninstall, HidHide install, and recovery must all validate the app path');
+  assert.match(virtualOutput, /"--uninstall-driver"/);
+  assert.match(program, /args\.Length == 3 && args\[0\] == "--uninstall-driver"/);
+  assert.match(program, /args\.Length == 2 && args\[0\] == "--install-driver"/);
+  assert.match(program, /args\.Length == 3 && args\[0\] == "--restore-hidhide"/);
+  assert.match(program, /var resourceRoot = Path\.Combine\(appDirectory, "resources"\)/);
+  assert.match(program, /fullUninstallerPath\.StartsWith\(resourceRoot, StringComparison\.OrdinalIgnoreCase\)/);
+  assert.match(program, /EnsureControllerHubAppPathIsProtected\(fullUninstallerPath\)/);
+});
+
+test('development updates require an explicit publish marker or manual dispatch', () => {
+  const workflow = readFileSync(resolve('.github/workflows/dev-update.yml'), 'utf8');
+  assert.match(
+    workflow,
+    /publish-development-update:\s*\r?\n[\s\S]*?if: \(github\.event_name == 'workflow_dispatch' && inputs\.publish == true\) \|\| \(github\.event_name == 'push' && contains\(github\.event\.head_commit\.message, '\[publish-dev\]'\)\)/,
+  );
+});
+
+test('manual development dispatch validates without publishing by default', () => {
+  const workflow = readFileSync(resolve('.github/workflows/dev-update.yml'), 'utf8');
+  assert.match(
+    workflow,
+    /validate-development-dispatch:\s*\r?\n[\s\S]*?if: github\.event_name == 'workflow_dispatch' && inputs\.publish != true/,
+  );
+  assert.match(workflow, /validate-development-dispatch:[\s\S]*?cargo test --locked --manifest-path src-tauri\/Cargo\.toml --features fivem-telemetry/);
+  assert.match(workflow, /publish-development-update:[\s\S]*?inputs\.publish == true/);
+});
+
 test('development publish workflow ends cleanly after recording its version tag', () => {
   const workflow = readFileSync(resolve('.github/workflows/dev-update.yml'), 'utf8').trimEnd();
   assert.ok(workflow.endsWith('git push origin $tag'), 'workflow must end after pushing the version tag');
@@ -136,16 +293,47 @@ test('stable updater build cannot invoke the FiveM-only shutdown command', () =>
   const updaterEnd = app.indexOf('const connected =', updaterStart);
   assert.ok(updaterStart >= 0 && updaterEnd > updaterStart, 'updater handler must exist');
   const updater = app.slice(updaterStart, updaterEnd);
-  assert.match(updater, /if \(FIVEM_ENABLED\)\s*\{\s*await invoke\("stop_fivem_xinput"\);\s*\}/);
+  assert.doesNotMatch(updater, /start_fivem_xinput|stop_fivem_xinput/);
+  assert.match(updater, /if \(compatibilityRunning\)\s*\{\s*await invoke\("stop_xinput_compatibility"\);\s*\}/);
   const release = readFileSync(resolve('.github/workflows/release.yml'), 'utf8');
   assert.match(release, /VITE_FIVEM_ENABLED:\s*"false"/);
   assert.doesNotMatch(release, /--features fivem-xinput/);
+  assert.match(release, /uses: \.\/\.github\/actions\/build-xinput-helper/);
+  assert.match(release, /--features xinput-compatibility/);
+  const releaseConfig = JSON.parse(readFileSync(resolve('src-tauri/tauri.release.conf.json'), 'utf8'));
+  assert.ok(releaseConfig.bundle.resources.includes('resources/controller-hub-xinput-helper.exe'));
+  assert.ok(releaseConfig.bundle.resources.includes('resources/HIDMaestroUninstall.exe'));
 });
 
-test('game process detection does not flash a console window and titlebar supports explicit dragging', () => {
+test('game process detection uses native snapshots and titlebar supports explicit dragging', () => {
   const detection = readFileSync(resolve('src-tauri/src/games/detection.rs'), 'utf8');
-  assert.match(detection, /CREATE_NO_WINDOW/);
-  assert.match(detection, /creation_flags\(CREATE_NO_WINDOW\)/);
+  const processLifecycle = readFileSync(resolve('src-tauri/src/games/process_lifecycle_adapter.rs'), 'utf8');
+  assert.match(detection, /process_lifecycle_adapter::enumerate_running_processes/);
+  assert.doesNotMatch(detection, /Command::new\("tasklist"\)/);
+  assert.match(processLifecycle, /CreateToolhelp32Snapshot/);
   const app = readFileSync(resolve('src/App.tsx'), 'utf8');
   assert.match(app, /appWindow\.startDragging\(\)/);
+});
+
+test('every Rust feature-matrix command fails immediately when its test run fails', () => {
+  const workflows = [
+    '.github/workflows/build-windows.yml',
+    '.github/workflows/dev-update.yml',
+    '.github/workflows/release.yml',
+  ];
+  for (const relativePath of workflows) {
+    const lines = readFileSync(resolve(relativePath), 'utf8').split(/\r?\n/);
+    const commands = lines
+      .map((line, index) => ({ line: line.trim(), index }))
+      .filter(({ line }) => line.startsWith('cargo test --locked --manifest-path src-tauri/Cargo.toml'));
+    assert.ok(commands.length > 0, relativePath + ' must contain a Rust feature matrix');
+    for (const command of commands) {
+      const next = lines[command.index + 1] ?? '';
+      assert.match(
+        next,
+        /^\s+if \(\$LASTEXITCODE -ne 0\) \{ exit \$LASTEXITCODE \}$/,
+        relativePath + ' must stop after a failed cargo test at line ' + (command.index + 1),
+      );
+    }
+  }
 });

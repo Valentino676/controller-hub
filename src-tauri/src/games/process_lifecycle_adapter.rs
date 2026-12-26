@@ -20,6 +20,9 @@ const PROCESS_SOURCE_ID: &str = "windows.process.snapshot";
 pub struct ProcessIdentity {
     pub pid: u32,
     pub executable: String,
+    /// Windows FILETIME creation timestamp (100 ns ticks since 1601-01-01).
+    /// Together with PID this distinguishes a process from a later PID reuse.
+    pub started_at_100ns: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,7 +35,7 @@ pub enum ProcessLifecycleChange {
 /// followed by a start, protecting against PID reuse.
 #[derive(Default)]
 pub struct ProcessLifecycleTracker {
-    active: BTreeMap<u32, String>,
+    active: BTreeMap<u32, ProcessIdentity>,
     sequence: u64,
 }
 
@@ -44,25 +47,19 @@ impl ProcessLifecycleTracker {
         let mut next = BTreeMap::new();
         for process in snapshot {
             if process.pid != 0 && !process.executable.is_empty() {
-                next.entry(process.pid).or_insert(process.executable);
+                next.entry(process.pid).or_insert(process);
             }
         }
 
         let mut changes = Vec::new();
-        for (pid, executable) in &self.active {
-            if next.get(pid) != Some(executable) {
-                changes.push(ProcessLifecycleChange::Exited(ProcessIdentity {
-                    pid: *pid,
-                    executable: executable.clone(),
-                }));
+        for (pid, process) in &self.active {
+            if next.get(pid) != Some(process) {
+                changes.push(ProcessLifecycleChange::Exited(process.clone()));
             }
         }
-        for (pid, executable) in &next {
-            if self.active.get(pid) != Some(executable) {
-                changes.push(ProcessLifecycleChange::Started(ProcessIdentity {
-                    pid: *pid,
-                    executable: executable.clone(),
-                }));
+        for (pid, process) in &next {
+            if self.active.get(pid) != Some(process) {
+                changes.push(ProcessLifecycleChange::Started(process.clone()));
             }
         }
         self.active = next;
@@ -91,6 +88,7 @@ impl ProcessLifecycleTracker {
                 payload: json!({
                     "pid": process.pid,
                     "executable": process.executable,
+                    "process_start_time_100ns": process.started_at_100ns,
                 }),
             }
         }).collect()
@@ -127,7 +125,7 @@ mod tests {
     use super::*;
 
     fn process(pid: u32, executable: &str) -> ProcessIdentity {
-        ProcessIdentity { pid, executable: executable.into() }
+        ProcessIdentity { pid, executable: executable.into(), started_at_100ns: 1 }
     }
 
     #[test]
@@ -153,6 +151,36 @@ mod tests {
             vec![
                 ProcessLifecycleChange::Exited(process(10, "old.exe")),
                 ProcessLifecycleChange::Started(process(10, "new.exe")),
+            ],
+        );
+    }
+
+    #[test]
+    fn detects_pid_reuse_when_executable_name_is_unchanged() {
+        let mut tracker = ProcessLifecycleTracker::default();
+        tracker.update([ProcessIdentity {
+            pid: 10,
+            executable: "game.exe".into(),
+            started_at_100ns: 100,
+        }]);
+
+        assert_eq!(
+            tracker.update([ProcessIdentity {
+                pid: 10,
+                executable: "game.exe".into(),
+                started_at_100ns: 200,
+            }]),
+            vec![
+                ProcessLifecycleChange::Exited(ProcessIdentity {
+                    pid: 10,
+                    executable: "game.exe".into(),
+                    started_at_100ns: 100,
+                }),
+                ProcessLifecycleChange::Started(ProcessIdentity {
+                    pid: 10,
+                    executable: "game.exe".into(),
+                    started_at_100ns: 200,
+                }),
             ],
         );
     }
@@ -262,6 +290,98 @@ mod windows_source {
         fn Process32FirstW(snapshot: *mut c_void, entry: *mut ProcessEntry32W) -> i32;
         fn Process32NextW(snapshot: *mut c_void, entry: *mut ProcessEntry32W) -> i32;
         fn CloseHandle(handle: *mut c_void) -> i32;
+        fn OpenProcess(desired_access: u32, inherit_handle: i32, process_id: u32) -> *mut c_void;
+        fn GetProcessTimes(
+            process: *mut c_void,
+            creation: *mut FileTime,
+            exit: *mut FileTime,
+            kernel: *mut FileTime,
+            user: *mut FileTime,
+        ) -> i32;
+        fn QueryFullProcessImageNameW(
+            process: *mut c_void,
+            flags: u32,
+            image_name: *mut u16,
+            size: *mut u32,
+        ) -> i32;
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct FileTime {
+        low: u32,
+        high: u32,
+    }
+
+    pub(super) fn process_identity_is_current(process_id: u32, started_at_100ns: u64) -> bool {
+        process_identity_details(process_id).is_some_and(|(created_at, _)| created_at == started_at_100ns)
+    }
+
+    /// Read the creation time and image path through the same process handle.
+    /// A Toolhelp snapshot can outlive its process: if Windows reuses that PID
+    /// before OpenProcess, combining the snapshot's old executable name with
+    /// the new process's creation time would manufacture a false identity.
+    fn process_identity_details(process_id: u32) -> Option<(u64, String)> {
+        const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process_id) };
+        if handle.is_null() {
+            return None;
+        }
+
+        let mut creation = FileTime::default();
+        let mut exit = FileTime::default();
+        let mut kernel = FileTime::default();
+        let mut user = FileTime::default();
+        let times_ok = unsafe {
+            GetProcessTimes(handle, &mut creation, &mut exit, &mut kernel, &mut user)
+        };
+
+        let mut image = vec![0u16; 32_768];
+        let mut image_length = image.len() as u32;
+        let image_ok = unsafe {
+            QueryFullProcessImageNameW(handle, 0, image.as_mut_ptr(), &mut image_length)
+        };
+        unsafe { CloseHandle(handle); }
+
+        if times_ok == 0 || image_ok == 0 || image_length == 0 || image_length as usize > image.len() {
+            return None;
+        }
+        let executable_path = String::from_utf16_lossy(&image[..image_length as usize]);
+        Some((
+            ((creation.high as u64) << 32) | creation.low as u64,
+            executable_path,
+        ))
+    }
+
+    fn snapshot_name_matches(snapshot_name: &str, actual_path: &str) -> bool {
+        std::path::Path::new(actual_path)
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case(snapshot_name))
+    }
+
+    #[cfg(test)]
+    mod identity_tests {
+        use super::snapshot_name_matches;
+
+        #[test]
+        fn snapshot_executable_must_match_the_opened_process_image() {
+            assert!(snapshot_name_matches(
+                "FiveM_b3095_GTAProcess.exe",
+                r"C:\Games\FiveM_b3095_GTAProcess.exe",
+            ));
+            assert!(!snapshot_name_matches(
+                "FiveM_b3095_GTAProcess.exe",
+                r"C:\Games\unrelated.exe",
+            ));
+        }
+    }
+
+    pub(super) fn snapshot_processes() -> Result<Vec<ProcessIdentity>, String> {
+        enumerate_processes()
+    }
+
+    fn matches_tracked_executable(tracked: &HashSet<String>, executable: &str) -> bool {
+        tracked.iter().any(|pattern| crate::games::profile::executable_matches(pattern, executable))
     }
 
     fn enumerate_processes() -> Result<Vec<ProcessIdentity>, String> {
@@ -289,7 +409,23 @@ mod windows_source {
             let end = entry.executable.iter().position(|unit| *unit == 0).unwrap_or(MAX_PATH);
             let executable = String::from_utf16_lossy(&entry.executable[..end]);
             if !executable.is_empty() {
-                processes.push(ProcessIdentity { pid: entry.process_id, executable });
+                // A PID plus executable name is not a stable process identity:
+                // Windows can reuse both after a process exits between polls.
+                // Skip processes whose creation time cannot be verified rather
+                // than silently treating an ambiguous identity as trustworthy.
+                if let Some((started_at_100ns, actual_path)) = process_identity_details(entry.process_id) {
+                    // The PID may have been reused after Toolhelp captured its
+                    // executable name. Require the opened process image to match
+                    // that snapshot entry before tracking it or granting profile
+                    // consent to the process.
+                    if snapshot_name_matches(&executable, &actual_path) {
+                        processes.push(ProcessIdentity {
+                            pid: entry.process_id,
+                            executable,
+                            started_at_100ns,
+                        });
+                    }
+                }
             }
             ok = unsafe { Process32NextW(snapshot, &mut entry) } != 0;
         }
@@ -376,7 +512,7 @@ mod windows_source {
                     let baseline_allowlist = worker_tracked.read()
                         .unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
                     let baseline = baseline.into_iter()
-                        .filter(|process| baseline_allowlist.contains(&process.executable.to_ascii_lowercase()))
+                        .filter(|process| matches_tracked_executable(&baseline_allowlist, &process.executable))
                         .collect::<Vec<_>>();
                     // Existing processes establish the initial session state but
                     // do not create synthetic process.started Event Core events.
@@ -402,7 +538,7 @@ mod windows_source {
                         let current_allowlist = worker_tracked.read()
                             .unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
                         let current_processes = snapshot.into_iter()
-                            .filter(|process| current_allowlist.contains(&process.executable.to_ascii_lowercase()))
+                            .filter(|process| matches_tracked_executable(&current_allowlist, &process.executable))
                             .collect::<Vec<_>>();
                         if current_allowlist != active_allowlist {
                             // A profile edit changes what we track; it does not
@@ -447,3 +583,13 @@ mod windows_source {
 
 #[cfg(windows)]
 pub use windows_source::ProcessLifecycleMonitor;
+
+#[cfg(windows)]
+pub fn enumerate_running_processes() -> Result<Vec<ProcessIdentity>, String> {
+    windows_source::snapshot_processes()
+}
+
+#[cfg(windows)]
+pub fn process_identity_is_current(process_id: u32, started_at_100ns: u64) -> bool {
+    windows_source::process_identity_is_current(process_id, started_at_100ns)
+}

@@ -37,45 +37,36 @@ impl GameSessionCoordinator {
                 let mut active: HashMap<u32, ProcessIdentity> = HashMap::new();
                 let mut audio_sessions: HashMap<u32, ProcessAudioFeatureMonitor> = HashMap::new();
 
-                while let Ok(message) = receiver.recv() {
+                loop {
+                    let message = match receiver.recv_timeout(Duration::from_secs(5)) {
+                        Ok(message) => message,
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            reconcile_audio_sessions(&profiles, &active, &runtime, &mut audio_sessions);
+                            continue;
+                        }
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    };
                     match message {
                         CoordinatorMessage::ProcessChanged(ProcessLifecycleChange::Started(process)) => {
                             let duplicate = active.get(&process.pid)
-                                .is_some_and(|existing| existing.executable.eq_ignore_ascii_case(&process.executable));
+                                .is_some_and(|existing| existing == &process);
                             if duplicate { continue; }
                             if active.insert(process.pid, process.clone()).is_some() {
                                 audio_sessions.remove(&process.pid);
                             }
                             if profile_for_process(&profiles, &process).is_some_and(|profile| profile.audio_capture_enabled) {
-                                start_audio_session(process.pid, &runtime, &mut audio_sessions);
+                                start_audio_session(&process, &runtime, &mut audio_sessions);
                             }
                         }
                         CoordinatorMessage::ProcessChanged(ProcessLifecycleChange::Exited(process)) => {
-                            if active.get(&process.pid).is_some_and(|existing| {
-                                existing.executable.eq_ignore_ascii_case(&process.executable)
-                            }) {
+                            if active.get(&process.pid).is_some_and(|existing| existing == &process) {
                                 active.remove(&process.pid);
                                 audio_sessions.remove(&process.pid);
                             }
                         }
                         CoordinatorMessage::ProfilesUpdated(updated, completed) => {
                             profiles = updated;
-                            // Reconcile active sessions immediately when consent changes.
-                            let active_processes = active.values().cloned().collect::<Vec<_>>();
-                            for process in active_processes {
-                                let allowed = profile_for_process(&profiles, &process)
-                                    .is_some_and(|profile| profile.audio_capture_enabled);
-                                if allowed {
-                                    if !audio_sessions.contains_key(&process.pid) {
-                                        start_audio_session(process.pid, &runtime, &mut audio_sessions);
-                                    }
-                                } else {
-                                    // Removing the final monitor drops its capture
-                                    // subscription and joins its publisher before
-                                    // the consent update is acknowledged.
-                                    audio_sessions.remove(&process.pid);
-                                }
-                            }
+                            reconcile_audio_sessions(&profiles, &active, &runtime, &mut audio_sessions);
                             let _ = completed.send(());
                         }
                         CoordinatorMessage::Shutdown => break,
@@ -102,8 +93,11 @@ impl GameSessionCoordinator {
 
     pub fn update_profiles(&self, profiles: Vec<GameProfile>) -> Result<(), String> {
         let (completed_sender, completed_receiver) = mpsc::sync_channel(1);
-        self.sender.send(CoordinatorMessage::ProfilesUpdated(profiles, completed_sender))
-            .map_err(|error| format!("Game-session coordinator is unavailable: {error}"))?;
+        self.sender.try_send(CoordinatorMessage::ProfilesUpdated(profiles, completed_sender))
+            .map_err(|error| match error {
+                mpsc::TrySendError::Full(_) => "Game-session coordinator queue is full; profile update was not applied.".to_string(),
+                mpsc::TrySendError::Disconnected(_) => "Game-session coordinator is unavailable.".to_string(),
+            })?;
         completed_receiver.recv_timeout(Duration::from_secs(10))
             .map_err(|error| format!("Game-session profile update was not applied: {error}"))
     }
@@ -119,8 +113,13 @@ impl Drop for GameSessionCoordinator {
 }
 
 fn profile_for_process<'a>(profiles: &'a [GameProfile], process: &ProcessIdentity) -> Option<&'a GameProfile> {
+    // Steam is a launcher rather than a game process.
+    if process.executable.eq_ignore_ascii_case("steam.exe") {
+        return None;
+    }
     let mut matching_profiles = profiles.iter().filter(|profile| {
-        profile.executable_names.iter().any(|name| name.eq_ignore_ascii_case(&process.executable))
+        profile.executable_names.iter().any(|name|
+            super::profile::executable_matches(name, &process.executable))
     });
     let profile = matching_profiles.next()?;
     // A process mapped to multiple profiles has ambiguous consent. Fail closed:
@@ -131,20 +130,48 @@ fn profile_for_process<'a>(profiles: &'a [GameProfile], process: &ProcessIdentit
     Some(profile)
 }
 
-fn start_audio_session(
-    process_id: u32,
+fn reconcile_audio_sessions(
+    profiles: &[GameProfile],
+    active: &HashMap<u32, ProcessIdentity>,
     runtime: &Arc<GameEventRuntime>,
     sessions: &mut HashMap<u32, ProcessAudioFeatureMonitor>,
 ) {
-    match ProcessAudioFeatureMonitor::start(process_id, Arc::clone(runtime)) {
+    for process in active.values() {
+        let allowed = profile_for_process(profiles, process)
+            .is_some_and(|profile| profile.audio_capture_enabled);
+        if !allowed {
+            // Dropping the monitor stops capture and joins its publisher before
+            // consent revocation is acknowledged.
+            sessions.remove(&process.pid);
+            continue;
+        }
+
+        let needs_restart = sessions.get(&process.pid)
+            .is_none_or(|session| !session.is_running());
+        if needs_restart {
+            // A capture/publisher can terminate after startup (for example after
+            // a WASAPI device error). Remove the dead monitor and retry on this
+            // reconciliation pass instead of treating its map entry as healthy.
+            sessions.remove(&process.pid);
+            start_audio_session(process, runtime, sessions);
+        }
+    }
+}
+
+fn start_audio_session(
+    process: &ProcessIdentity,
+    runtime: &Arc<GameEventRuntime>,
+    sessions: &mut HashMap<u32, ProcessAudioFeatureMonitor>,
+) {
+    match ProcessAudioFeatureMonitor::start(process.pid, process.started_at_100ns, Arc::clone(runtime)) {
         Ok(session) => {
-            sessions.insert(process_id, session);
-            crate::diagnostics::record("game_sessions", &format!("audio_capture_started:{process_id}"));
+            sessions.insert(process.pid, session);
+            crate::diagnostics::record("game_sessions", &format!("audio_capture_started:{}", process.pid));
         }
         Err(error) => {
             crate::diagnostics::record(
                 "game_sessions",
-                &format!("audio_capture_start_failed:{process_id}:{error}"),
+                &format!("audio_capture_start_failed:{}:{error}", process.pid),
             );
         }
     }
@@ -189,10 +216,10 @@ mod tests {
     fn matching_is_case_insensitive_and_requires_exact_executable_name() {
         let profiles = vec![profile(true)];
         assert!(profile_for_process(&profiles, &ProcessIdentity {
-            pid: 44, executable: "SAMPLE.EXE".into(),
+            pid: 44, executable: "SAMPLE.EXE".into(), started_at_100ns: 1,
         }).is_some());
         assert!(profile_for_process(&profiles, &ProcessIdentity {
-            pid: 44, executable: "sample-helper.exe".into(),
+            pid: 44, executable: "sample-helper.exe".into(), started_at_100ns: 1,
         }).is_none());
     }
 
@@ -202,7 +229,7 @@ mod tests {
         let mut second = profile(false);
         second.id = "second-profile".into();
         second.display_name = "Second Profile".into();
-        let process = ProcessIdentity { pid: 44, executable: "sample.exe".into() };
+        let process = ProcessIdentity { pid: 44, executable: "sample.exe".into(), started_at_100ns: 1 };
 
         assert!(profile_for_process(&[first, second], &process).is_none());
     }

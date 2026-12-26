@@ -1,38 +1,40 @@
-# FiveM XInput bridge
+# FiveM telemetry adapter
 
-## What it does
+## Responsibility and architecture
 
-Controller Hub reads the DualSense over USB from its existing HID worker and forwards cached 64-byte USB input reports to a self-contained helper. The helper maps PlayStation controls to HIDMaestro's `xbox-360-wired` profile, which exposes a virtual Xbox 360-compatible XInput controller. Reusing the existing HID worker avoids opening the same physical controller twice.
+FiveM is an optional game-specific telemetry adapter. It identifies the actual FiveM GTA process and provides process/audio telemetry and vehicle-analysis data.
 
-The mapping covers Cross/Circle/Square/Triangle, L1/R1, Create/Options, stick clicks, PS/Guide, D-pad, both sticks, and analog L2/R2. Stick axes use an 8% deadzone and inverted vertical axes.
+FiveM does **not** own or control the universal XInput helper:
 
-## Startup behavior
+- There is no FiveM-specific XInput start or stop command.
+- FiveM process detection does not start or stop the universal controller service.
+- FiveM telemetry starts and stops independently when the actual FiveM process is detected or exits.
+- Universal XInput is controlled only by the user's global controller-compatibility setting and the generic controller lifecycle. It can be used by FiveM like any other XInput-capable game, but FiveM cannot change that setting or lifecycle.
+- The telemetry-only Cargo feature is independent from `xinput-compatibility`. The FiveM telemetry test installer does not bundle the XInput helper or controller-driver installers.
 
-The elevated helper is launched without a visible console window. Starting the bridge runs on a blocking worker thread. Driver deployment is a separate, explicitly consented action in Controller Hub > Updates; bridge startup checks that a driver is present and reports the active driver version instead of invoking InstallDriver().
+## Telemetry behavior
 
-## First start and consent
+The optional adapter identifies the FiveM GTA process rather than treating the launcher as the game process. Telemetry uses the detected process identity, including its PID and start time, so a fast process restart can be distinguished from the previous session.
 
-1. Connect the DualSense using a USB data cable.
-2. Open **Updates** and select **Treiber prüfen / aktualisieren**. Review the Windows UAC prompt and the machine-wide trust/driver changes.
-3. HIDMaestro compares the installed driver with the bundled SDK and reports whether it installed, upgraded, kept a newer version or found the current version.
-4. Open **Profile** and select **FiveM-Modus starten**.
-5. Review the helper's Windows UAC prompt. The development helper is not Authenticode-signed and may display **Unknown publisher**. Only approve it when the path belongs to the Controller Hub installation.
-6. Startup verifies the installed driver and reports the active driver version. It does not run a separate driver deployment.
-7. Confirm the virtual Xbox controller appears in `joy.cpl`, then test it in FiveM.
+Audio capture remains subject to the user's explicit per-profile consent. Revoking consent must prevent new capture from starting. Telemetry stop also resets adaptive-trigger input and reports reset and shutdown failures rather than silently claiming success.
 
-Secure Boot and Windows driver-signature enforcement are not disabled. Driver installation is not performed during normal app startup.
+## Build and validation
 
-## Stop and remove
+The FiveM test build uses the telemetry-only feature:
 
-- **FiveM-Modus stoppen** sends a neutral controller state, closes the input pipe, and disposes the virtual controller.
-- **Treiber entfernen …** opens the official HIDMaestro uninstaller with UAC. Review its preview before confirming. The driver and certificate are shared with other HIDMaestro applications, so removal can affect those programs.
+```powershell
+$env:VITE_FIVEM_ENABLED = "true"
+$env:VITE_XINPUT_ENABLED = "false"
+npm run tauri build -- --config src-tauri/tauri.fivem-test.conf.json --features fivem-telemetry --bundles nsis
+```
+
+The universal controller build is separate and uses `xinput-compatibility`. CI also tests both features together to verify they can coexist without a dependency from the universal core to FiveM.
 
 ## Limitations and release gate
 
-- USB only; Bluetooth is not supported by this bridge.
-- Automated builds and mapping self-tests do not prove physical hardware compatibility, latency, reconnect behavior, or FiveM gameplay.
-- Steam Input, DS4Windows, or another mapper may create duplicate gamepad input.
-- The virtual controller presents Xbox/XInput semantics; PlayStation button glyphs are not guaranteed.
-- The development helper is unsigned. This integration is experimental and must not be presented as production-ready until helper signing, driver deployment review, and real Windows/FiveM tests pass.
+- Bluetooth controller support is outside the current audit scope.
+- Automated builds and telemetry tests do not prove physical controller compatibility, FiveM gameplay behavior, audio attribution accuracy, or real-world latency.
+- Telemetry values are technical estimates and must not be presented as authoritative game telemetry unless validated.
+- Physical Windows/FiveM tests remain outstanding.
 
-See [TEST-PLAN.md](TEST-PLAN.md) for the full manual validation procedure.
+The universal routing policy is documented in [CONTROLLER-COMPATIBILITY.md](CONTROLLER-COMPATIBILITY.md). See [TEST-PLAN.md](TEST-PLAN.md) for manual validation requirements.

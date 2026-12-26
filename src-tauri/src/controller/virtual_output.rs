@@ -6,15 +6,253 @@ use std::thread::JoinHandle;
 
 use super::service::ControllerService;
 
+#[cfg(target_os = "windows")]
+fn windows_program_data_dir() -> Result<std::path::PathBuf, String> {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStringExt;
+
+    #[repr(C)]
+    struct Guid {
+        data1: u32,
+        data2: u16,
+        data3: u16,
+        data4: [u8; 8],
+    }
+
+    const FOLDERID_PROGRAM_DATA: Guid = Guid {
+        data1: 0x62AB5D82,
+        data2: 0xFDC1,
+        data3: 0x4DC3,
+        data4: [0xA9, 0xDD, 0x07, 0x0D, 0x1D, 0x49, 0x5D, 0x97],
+    };
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn SHGetKnownFolderPath(
+            folder_id: *const Guid,
+            flags: u32,
+            token: isize,
+            path: *mut *mut u16,
+        ) -> i32;
+    }
+    #[link(name = "ole32")]
+    extern "system" {
+        fn CoTaskMemFree(memory: *mut c_void);
+    }
+
+    let mut raw_path: *mut u16 = std::ptr::null_mut();
+    let result = unsafe {
+        SHGetKnownFolderPath(&FOLDERID_PROGRAM_DATA, 0, 0, &mut raw_path)
+    };
+    if result < 0 || raw_path.is_null() {
+        return Err(format!("Windows-ProgramData-Pfad konnte nicht ermittelt werden (HRESULT 0x{:08X}).", result as u32));
+    }
+
+    let mut length = 0usize;
+    unsafe {
+        while *raw_path.add(length) != 0 {
+            length += 1;
+        }
+    }
+    let path = unsafe { std::ffi::OsString::from_wide(std::slice::from_raw_parts(raw_path, length)) };
+    unsafe { CoTaskMemFree(raw_path.cast()) };
+    Ok(std::path::PathBuf::from(path))
+}
+
+#[cfg(target_os = "windows")]
+fn windows_program_files_dirs() -> Result<Vec<std::path::PathBuf>, String> {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStringExt;
+
+    #[repr(C)]
+    struct Guid {
+        data1: u32,
+        data2: u16,
+        data3: u16,
+        data4: [u8; 8],
+    }
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn SHGetKnownFolderPath(
+            folder_id: *const Guid,
+            flags: u32,
+            token: isize,
+            path: *mut *mut u16,
+        ) -> i32;
+    }
+    #[link(name = "ole32")]
+    extern "system" {
+        fn CoTaskMemFree(memory: *mut c_void);
+    }
+
+    const FOLDER_IDS: [Guid; 2] = [
+        Guid {
+            data1: 0x6D809377,
+            data2: 0x6AF0,
+            data3: 0x444B,
+            data4: [0x89, 0x57, 0xA3, 0x77, 0x3F, 0x02, 0x20, 0x0E],
+        },
+        Guid {
+            data1: 0x7C5A40EF,
+            data2: 0xA0FB,
+            data3: 0x4BFC,
+            data4: [0x87, 0x4A, 0xC0, 0xF2, 0xE0, 0xB9, 0xFA, 0x8E],
+        },
+    ];
+
+    let mut directories = Vec::new();
+    for folder_id in &FOLDER_IDS {
+        let mut raw_path: *mut u16 = std::ptr::null_mut();
+        let result = unsafe { SHGetKnownFolderPath(folder_id, 0, 0, &mut raw_path) };
+        if result < 0 || raw_path.is_null() {
+            continue;
+        }
+        let mut length = 0usize;
+        unsafe {
+            while *raw_path.add(length) != 0 {
+                length += 1;
+            }
+        }
+        let path = unsafe {
+            std::ffi::OsString::from_wide(std::slice::from_raw_parts(raw_path, length))
+        };
+        unsafe { CoTaskMemFree(raw_path.cast()) };
+        let path = std::path::PathBuf::from(path);
+        if path.is_dir() {
+            directories.push(path);
+        }
+    }
+
+    if directories.is_empty() {
+        return Err("Windows-ProgramFiles-Verzeichnisse konnten nicht ermittelt werden.".into());
+    }
+    Ok(directories)
+}
+
+#[cfg(target_os = "windows")]
+fn ensure_per_machine_install(app_executable: &std::path::Path) -> Result<(), String> {
+    let executable = app_executable.canonicalize()
+        .map_err(|error| format!("Controller-Hub-Programmdatei konnte nicht aufgelöst werden: {error}"))?;
+    if !executable.is_file() {
+        return Err("Controller-Hub-Programmdatei ist keine reguläre Datei.".into());
+    }
+    let executable = executable.to_string_lossy().to_ascii_lowercase();
+    for directory in windows_program_files_dirs()? {
+        let directory = directory.canonicalize()
+            .map_err(|error| format!("ProgramFiles-Pfad konnte nicht aufgelöst werden: {error}"))?;
+        let mut prefix = directory.to_string_lossy().trim_end_matches(|character| character == '\\' || character == '/').to_ascii_lowercase();
+        prefix.push('\\');
+        if executable.starts_with(&prefix) {
+            return Ok(());
+        }
+    }
+    Err(
+        "Der erhöhte Controller-Hub-Helper ist nur aus einer geschützten Per-Machine-Installation unter Program Files zulässig. Bitte die aktuelle Benutzerinstallation deinstallieren und den Per-Machine-Installer verwenden.".into()
+    )
+}
+
+#[cfg(target_os = "windows")]
+pub fn hidhide_state_path() -> Result<std::path::PathBuf, String> {
+    Ok(windows_program_data_dir()?
+        .join("ControllerHub")
+        .join("Recovery")
+        .join("hidhide-mask-state.json"))
+}
+
+#[cfg(target_os = "windows")]
+pub fn hidhide_status_path() -> Result<std::path::PathBuf, String> {
+    Ok(hidhide_state_path()?.with_file_name("hidhide-recovery-status.txt"))
+}
+
 #[derive(Clone, Default)]
 pub struct VirtualOutputState {
+    // Serialize complete start/stop lifecycles. The session mutex protects
+    // ownership data; this separate gate prevents two concurrent starts from
+    // both passing stale-session recovery and launching duplicate UAC helpers.
     session: Arc<Mutex<Option<Session>>>,
+    lifecycle: Arc<Mutex<()>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ProfileMapping {
+    left_deadzone: f32,
+    right_deadzone: f32,
+    invert_x: bool,
+    invert_y: bool,
+}
+
+impl From<&crate::games::profile::GameProfile> for ProfileMapping {
+    fn from(profile: &crate::games::profile::GameProfile) -> Self {
+        Self {
+            left_deadzone: profile.deadzone_left,
+            right_deadzone: profile.deadzone_right,
+            invert_x: profile.invert_x,
+            invert_y: profile.invert_y,
+        }
+    }
+}
+
+fn validate_single_usb_dualsense(
+    state: &crate::controller::model::ControllerState,
+) -> Result<(), String> {
+    let supported_usb_devices = state.devices.iter().filter(|device| {
+        matches!(&device.connection, crate::controller::model::ConnectionType::Usb)
+            && device.vendor_id == 0x054c
+            && (device.product_id == 0x0ce6 || device.product_id == 0x0df2)
+    }).count();
+
+    match supported_usb_devices {
+        1 => Ok(()),
+        0 => Err("Bitte verbinde zuerst genau einen DualSense per USB.".into()),
+        _ => Err("Mehrere DualSense-Controller wurden erkannt. Die XInput-Kompatibilität bleibt deaktiviert, bis nur ein Controller angeschlossen ist.".into()),
+    }
+}
+
+impl ProfileMapping {
+    fn control_frame(self) -> [u8; 64] {
+        let line = format!(
+            "CONFIG:{:.6}:{:.6}:{}:{}",
+            self.left_deadzone,
+            self.right_deadzone,
+            u8::from(self.invert_x),
+            u8::from(self.invert_y),
+        );
+        let mut frame = [0u8; 64];
+        frame[0] = 0x7f;
+        let bytes = line.as_bytes();
+        let length = bytes.len().min(frame.len() - 1);
+        frame[1..1 + length].copy_from_slice(&bytes[..length]);
+        frame
+    }
+}
+
+/// Profile changes are state, not events: only the newest configuration matters.
+/// A one-slot mailbox prevents rapid UI edits from building an unbounded queue of
+/// stale settings while the elevated helper is busy writing to its pipe.
+#[derive(Clone, Default)]
+struct ProfileMappingMailbox(Arc<Mutex<Option<ProfileMapping>>>);
+
+impl ProfileMappingMailbox {
+    fn publish(&self, mapping: ProfileMapping) {
+        let mut pending = self.0.lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *pending = Some(mapping);
+    }
+
+    fn take_latest(&self) -> Option<ProfileMapping> {
+        self.0.lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+    }
 }
 
 struct Session {
     stop: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
+    mapping_updates: Option<ProfileMappingMailbox>,
     helper_pid: u32,
+    mask_state_path: std::path::PathBuf,
 }
 
 impl VirtualOutputState {
@@ -29,28 +267,43 @@ impl VirtualOutputState {
         owned_session_running
     }
 
+    pub fn update_profile(&self, profile: &crate::games::profile::GameProfile) -> Result<(), String> {
+        profile.validate().map_err(str::to_string)?;
+        let guard = self.session.lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let session = guard.as_ref().ok_or_else(|| "XInput-Kompatibilität läuft nicht.".to_string())?;
+        if session.worker.as_ref().is_none_or(|worker| worker.is_finished()) {
+            return Err("Die XInput-Sitzung ist nicht mehr aktiv; Profiländerung wurde nicht übertragen.".into());
+        }
+        let mailbox = session.mapping_updates.as_ref()
+            .ok_or_else(|| "Die laufende XInput-Sitzung unterstützt keine Profilaktualisierung.".to_string())?;
+        mailbox.publish(ProfileMapping::from(profile));
+        Ok(())
+    }
+
     pub fn stop(&self) -> Result<(), String> {
+        let _lifecycle = self.lifecycle.lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut guard = self.session.lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
 
         if guard.is_none() {
             #[cfg(target_os = "windows")]
-            return match helper_process_exists()? {
-                true => Err("Ein verwaister oder fremder XInput-Helfer ist aktiv. Ohne bestätigte Sitzungszuordnung wird er nicht beendet; Schließen und Update bleiben gesperrt.".into()),
-                false => Ok(()),
-            };
+            {
+                if helper_process_exists()? {
+                    return Err("Ein verwaister oder fremder XInput-Helfer ist aktiv. Ohne bestätigte Sitzungszuordnung wird er nicht beendet; Schließen und Update bleiben gesperrt.".into());
+                }
+                let recovery_path = hidhide_state_path()?;
+                if recovery_path.exists() {
+                    return Err("Ein ausstehender HidHide-Wiederherstellungsdatensatz wurde gefunden, obwohl keine aktive Sitzung zugeordnet ist. Bitte zuerst die HidHide-Wiederherstellung ausführen; Schließen und Update bleiben gesperrt.".into());
+                }
+                return Ok(());
+            }
             #[cfg(not(target_os = "windows"))]
             return Ok(());
         }
 
         let session = guard.as_mut().expect("session checked above");
-        // A dead helper no longer owns an XInput device. Permit cleanup even
-        // while FiveM is open; only a live owned helper must be protected.
-        #[cfg(target_os = "windows")]
-        if helper_pid_running(session.helper_pid)? && fivem_process_running()? {
-            return Err("FiveM läuft noch und der XInput-Helfer ist aktiv. Beende zuerst FiveM; danach kann die Sitzung sicher beendet werden.".into());
-        }
-
         session.stop.store(true, Ordering::SeqCst);
         if let Some(worker) = session.worker.take() {
             worker.join().map_err(|_| "Der XInput-Datenstream konnte nicht sauber beendet werden. Die Sitzungszuordnung bleibt erhalten.".to_string())?;
@@ -58,24 +311,89 @@ impl VirtualOutputState {
 
         #[cfg(target_os = "windows")]
         wait_for_helper_exit(session.helper_pid, 12)
-            .map_err(|error| format!("{error} Die Sitzungszuordnung bleibt erhalten; bitte FiveM schließen und erneut versuchen."))?;
+            .map_err(|error| format!("{error} Die Sitzungszuordnung bleibt erhalten; bitte den Helferstatus prüfen und erneut versuchen."))?;
 
-        // Only release ownership after the exact helper PID is confirmed exited.
+        // A missing recovery record is the helper's confirmation that HidHide
+        // entries were restored. If it remains, do not report stop/update safe.
+        if session.mask_state_path.exists() {
+            return Err("Der XInput-Helfer wurde beendet, aber der HidHide-Wiederherstellungsstatus ist noch vorhanden. Die Geräte-Maskierung konnte nicht bestätigt zurückgesetzt werden; Schließen und Update bleiben gesperrt.".into());
+        }
+
+        // Only release ownership after the exact helper PID is confirmed exited
+        // and its HidHide recovery record has been removed.
         *guard = None;
         Ok(())
     }
 }
 
-fn retain_helper_session(state: &VirtualOutputState, helper_pid: u32) {
+fn retain_helper_session(state: &VirtualOutputState, helper_pid: u32, mask_state_path: &std::path::Path) {
     let mut current = state.session.lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     if current.is_none() {
         *current = Some(Session {
             stop: Arc::new(AtomicBool::new(true)),
             worker: None,
+            mapping_updates: None,
             helper_pid,
+            mask_state_path: mask_state_path.to_path_buf(),
         });
     }
+}
+
+#[cfg(target_os = "windows")]
+pub fn recover_hidhide_on_startup(app: &tauri::AppHandle) -> Result<Option<String>, String> {
+    use tauri::Manager;
+
+    // Older builds stored the recovery journal in user-writable AppData.
+    // Never replay that untrusted journal automatically: it could have been
+    // edited to unhide a device or change a pre-existing global HidHide state.
+    let legacy_state = app.path().app_local_data_dir()
+        .map_err(|error| format!("Alter HidHide-Wiederherstellungspfad konnte nicht ermittelt werden: {error}"))?
+        .join("hidhide-mask-state.json");
+    if legacy_state.exists() {
+        return Err(
+            "Ein alter HidHide-Wiederherstellungsdatensatz aus einer früheren Version liegt noch in AppData. Er wird aus Sicherheitsgründen nicht automatisch ausgeführt. Bitte den HidHide-Zustand prüfen und den alten Datensatz erst nach manueller Prüfung entfernen.".into()
+        );
+    }
+
+    let state_path = hidhide_state_path()?;
+    if !state_path.exists() {
+        return Ok(None);
+    }
+
+    // The previous helper may still be running briefly after its client
+    // disappears. Wait once for all matching processes rather than spawning
+    // repeated PowerShell queries in a polling loop.
+    wait_for_helper_processes_exit(12)?;
+
+    let helper_result = run_elevated_helper_command(
+        app,
+        &[
+            "--restore-hidhide".into(),
+            state_path.to_string_lossy().into_owned(),
+            std::env::current_exe()
+                .map_err(|error| error.to_string())?
+                .to_string_lossy()
+                .into_owned(),
+        ],
+    )?;
+    if helper_result.exit_code != 0 || state_path.exists() {
+        let detail = if helper_result.stderr.trim().is_empty() {
+            helper_result.stdout.trim().to_string()
+        } else {
+            helper_result.stderr.trim().to_string()
+        };
+        return Err(if detail.is_empty() {
+            "HidHide-Wiederherstellung konnte nicht bestätigt werden. Der physische Controller kann weiterhin maskiert sein.".into()
+        } else {
+            format!("HidHide-Wiederherstellung fehlgeschlagen: {detail}")
+        });
+    }
+    let status_path = state_path.with_file_name("hidhide-recovery-status.txt");
+    let status = std::fs::read_to_string(&status_path)
+        .map(|message| message.trim().to_string())
+        .unwrap_or_else(|_| "HidHide-Wiederherstellung abgeschlossen. Der genaue Gerätestatus konnte nicht ausgelesen werden.".into());
+    Ok(Some(status))
 }
 
 #[cfg(target_os = "windows")]
@@ -83,18 +401,25 @@ pub fn start(
     app: tauri::AppHandle,
     controller: &ControllerService,
     state: &VirtualOutputState,
+    profile: &crate::games::profile::GameProfile,
 ) -> Result<String, String> {
     use std::{
         fs::{File, OpenOptions},
+        io::Write,
         process::Command,
         sync::mpsc,
         time::{Duration, Instant, SystemTime, UNIX_EPOCH},
     };
     use tauri::Manager;
 
+    // Hold this gate through UAC, pipe handshake and session registration so a
+    // simultaneous stop/start cannot orphan or duplicate an elevated helper.
+    let _lifecycle = state.lifecycle.lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+
     // Recover a stale session automatically when its worker has already stopped
     // and the exact helper process is confirmed gone. Never discard ownership of
-    // a live helper: it may still be providing input to FiveM.
+    // a live helper: it may still be providing controller input to a running game.
     let stale_session = {
         let mut current = state
             .session
@@ -102,7 +427,7 @@ pub fn start(
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         match current.as_ref() {
             Some(session) if session.worker.as_ref().is_some_and(|worker| !worker.is_finished()) => {
-                return Ok("FiveM-XInput läuft bereits.".into());
+                return Ok("XInput-Kompatibilität läuft bereits.".into());
             }
             Some(_) => current.take(),
             None => None,
@@ -121,12 +446,21 @@ pub fn start(
                     *current = Some(session);
                     return Err(format!("Die alte Helfersitzung konnte nicht vollständig bereinigt werden: {error}"));
                 }
+                // A dead helper does not prove that HidHide was restored. Keep
+                // the recovery ownership record and refuse a fresh session until
+                // the independent recovery path has removed it successfully.
+                if session.mask_state_path.exists() {
+                    let mut current = state.session.lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    *current = Some(session);
+                    return Err("Der vorherige Helper ist beendet, aber die HidHide-Wiederherstellung ist noch offen. Es wird keine neue XInput-Sitzung gestartet.".into());
+                }
             }
             Ok(true) => {
                 let mut current = state.session.lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 *current = Some(session);
-                return Err("Der vorherige XInput-Helfer läuft noch. Die Sitzung bleibt aus Sicherheitsgründen erhalten; bitte FiveM schließen und danach Stoppen drücken.".into());
+                return Err("Der vorherige XInput-Helfer läuft noch. Die Sitzung bleibt aus Sicherheitsgründen erhalten; bitte den Helferstatus prüfen und danach erneut stoppen.".into());
             }
             Err(error) => {
                 let mut current = state.session.lock()
@@ -137,21 +471,20 @@ pub fn start(
         }
     }
     if helper_process_exists()? {
-        return Err("Ein vorhandener XInput-Helfer wurde erkannt. Er wird nicht automatisch beendet. Prüfe zuerst, ob FiveM noch läuft.".into());
+        return Err("Ein vorhandener XInput-Helfer wurde erkannt. Er wird nicht automatisch beendet. Prüfe zuerst, ob noch eine Controller-Hub-Sitzung aktiv ist.".into());
     }
 
-    if !controller.state()?.devices.iter().any(|device| {
-        device.vendor_id == 0x054c
-            && (device.product_id == 0x0ce6 || device.product_id == 0x0df2)
-    }) {
-        return Err("Bitte verbinde zuerst deinen DualSense per USB.".into());
-    }
+    // The HID worker deliberately fails closed when more than one supported
+    // DualSense is attached. Do not mask those devices or launch a virtual
+    // controller unless exactly one USB source can be forwarded.
+    let controller_state = controller.state()?;
+    validate_single_usb_dualsense(&controller_state)?;
 
     // Resolve the exact resource-relative path declared in tauri.dev.conf.json.
     // Tauri preserves "resources/" from the configured source path inside $RESOURCE.
     let bundled_helper = app.path()
         .resolve("resources/controller-hub-xinput-helper.exe", tauri::path::BaseDirectory::Resource)
-        .map_err(|error| format!("Der gebündelte FiveM-XInput-Helferpfad konnte nicht aufgelöst werden: {error}"))?;
+        .map_err(|error| format!("Der gebündelte XInput-Helferpfad konnte nicht aufgelöst werden: {error}"))?;
     let bundled_helper = if bundled_helper.is_file() {
         bundled_helper
     } else {
@@ -164,56 +497,220 @@ pub fn start(
             flattened
         } else {
             return Err(format!(
-                "Der FiveM-XInput-Helfer fehlt im installierten Paket. Erwartet: {}. Zusätzlich geprüft: {}",
+                "Der XInput-Helfer fehlt im installierten Paket. Erwartet: {}. Zusätzlich geprüft: {}",
                 bundled_helper.display(),
                 flattened.display()
             ));
         }
     };
 
-    // Never execute the helper from the installation's resources directory:
-    // Windows keeps a running EXE image locked, which prevents NSIS from
-    // replacing it during an in-app update. Run a versioned copy in AppData
-    // instead, so updates can replace bundled resources without touching the
-    // executable currently used by an elevated helper process.
-    let helper_runtime_dir = app
-        .path()
-        .app_local_data_dir()
-        .map_err(|error| format!("Helper-Laufzeitverzeichnis konnte nicht ermittelt werden: {error}"))?
-        .join("helper-runtime")
-        .join(app.package_info().version.to_string());
-    std::fs::create_dir_all(&helper_runtime_dir)
-        .map_err(|error| format!("Helper-Laufzeitverzeichnis konnte nicht erstellt werden: {error}"))?;
+    // Stage the elevated helper only inside a machine-wide directory whose
+    // ACL is created and protected by the elevated PowerShell bootstrap. The
+    // normal user account receives read/execute only, so it cannot replace the
+    // image after the UAC consent dialog but before Windows loads it.
+    let program_data = windows_program_data_dir()?;
+    let controller_hub_data = program_data.join("ControllerHub");
+    let helper_runtime_dir = controller_hub_data.join("HelperRuntime");
+    let recovery_dir = controller_hub_data.join("Recovery");
     let helper = helper_runtime_dir.join("controller-hub-xinput-helper.exe");
-    // Refresh on every launch: app version strings can stay unchanged between dev builds.
-    // [publish-dev] Include elevated helper startup stdout/stderr in connection failures.
-    std::fs::copy(&bundled_helper, &helper)
-        .map_err(|error| format!(
-            "XInput-Helfer konnte nicht aus {} nach {} kopiert werden: {error}",
-            bundled_helper.display(),
-            helper.display()
-        ))?;
-    let copied_metadata = std::fs::metadata(&helper)
-        .map_err(|error| format!("Kopierter XInput-Helfer ist nicht lesbar ({}): {error}", helper.display()))?;
-    if !copied_metadata.is_file() || copied_metadata.len() == 0 {
-        return Err(format!("Der kopierte XInput-Helfer ist leer oder keine Datei: {}", helper.display()));
-    }
+    let pid_file = helper_runtime_dir.join("helper-pid.txt");
 
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
     let pipe_name = format!("controllerhub-xinput-{}-{nonce}", std::process::id());
-    let startup_log = helper_runtime_dir.join("helper-startup.log");
-    // Remove previous output so a failed launch can never display stale diagnostics.
-    let _ = std::fs::remove_file(&startup_log);
+    let app_executable = std::env::current_exe()
+        .map_err(|error| format!("Controller-Hub-Anwendungspfad konnte nicht ermittelt werden: {error}"))?;
+    ensure_per_machine_install(&app_executable)?;
+    let mask_state = hidhide_state_path()?;
+
+    let escaped_source = bundled_helper.to_string_lossy().replace('\'', "''");
     let escaped_helper = helper.to_string_lossy().replace('\'', "''");
-    let escaped_startup_log = startup_log.to_string_lossy().replace('\'', "''");
-    // Start-Process -Verb RunAs uses the ShellExecute parameter set and cannot
-    // be combined with RedirectStandardOutput/RedirectStandardError. The
-    // elevated helper writes pre-pipe startup exceptions to its own log instead.
+    let escaped_runtime = helper_runtime_dir.to_string_lossy().replace('\'', "''");
+    let escaped_recovery = recovery_dir.to_string_lossy().replace('\'', "''");
+    let escaped_pid_file = pid_file.to_string_lossy().replace('\'', "''");
+    let escaped_app = app_executable.to_string_lossy().replace('\'', "''");
+    let escaped_mask_state = mask_state.to_string_lossy().replace('\'', "''");
+
+    let elevated_script = r#"
+$ErrorActionPreference = 'Stop'
+$source = '__SOURCE__'
+$runtime = '__RUNTIME__'
+$recovery = '__RECOVERY__'
+$staged = '__STAGED__'
+$pidFile = '__PIDFILE__'
+$app = '__APP__'
+$state = '__STATE__'
+$pipe = '__PIPE__'
+
+function Protect-Directory([string]$path) {
+    if (Test-Path -LiteralPath $path) {
+        $item = Get-Item -LiteralPath $path -Force
+        if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "Protected directory must not be a junction or symbolic link: $path"
+        }
+        $existingAcl = Get-Acl -LiteralPath $path
+        $existingOwner = $existingAcl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+        if ($existingOwner -ne 'S-1-5-32-544' -or -not $existingAcl.AreAccessRulesProtected) {
+            throw "Existing protected directory has an untrusted owner or ACL: $path"
+        }
+        $trustedWriters = @('S-1-5-32-544', 'S-1-5-18', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
+        $forbidden = [System.Security.AccessControl.FileSystemRights]::Write -bor
+            [System.Security.AccessControl.FileSystemRights]::Modify -bor
+            [System.Security.AccessControl.FileSystemRights]::FullControl -bor
+            [System.Security.AccessControl.FileSystemRights]::ChangePermissions -bor
+            [System.Security.AccessControl.FileSystemRights]::TakeOwnership -bor
+            [System.Security.AccessControl.FileSystemRights]::Delete -bor
+            [System.Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor
+            [System.Security.AccessControl.FileSystemRights]::CreateFiles -bor
+            [System.Security.AccessControl.FileSystemRights]::CreateDirectories
+        foreach ($rule in $existingAcl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) {
+            if ($rule.AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Allow -and
+                -not ($trustedWriters -contains $rule.IdentityReference.Value) -and
+                (($rule.FileSystemRights -band $forbidden) -ne 0)) {
+                throw "Existing protected directory is writable by an untrusted user: $path"
+            }
+        }
+    } else {
+        [System.IO.Directory]::CreateDirectory($path) | Out-Null
+    }
+
+    $acl = New-Object System.Security.AccessControl.DirectorySecurity
+    $acl.SetAccessRuleProtection($true, $false)
+    $admins = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544')
+    $system = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-18')
+    $users = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-545')
+    $inherit = [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit
+    $acl.SetOwner($admins)
+    $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($admins, [System.Security.AccessControl.FileSystemRights]::FullControl, $inherit, [System.Security.AccessControl.PropagationFlags]::None, [System.Security.AccessControl.AccessControlType]::Allow)) | Out-Null
+    $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($system, [System.Security.AccessControl.FileSystemRights]::FullControl, $inherit, [System.Security.AccessControl.PropagationFlags]::None, [System.Security.AccessControl.AccessControlType]::Allow)) | Out-Null
+    $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($users, [System.Security.AccessControl.FileSystemRights]::ReadAndExecute, $inherit, [System.Security.AccessControl.PropagationFlags]::None, [System.Security.AccessControl.AccessControlType]::Allow)) | Out-Null
+    Set-Acl -LiteralPath $path -AclObject $acl
+
+    $verified = Get-Item -LiteralPath $path -Force
+    if (($verified.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+        throw "Protected directory changed into a reparse point: $path"
+    }
+}
+
+$root = Split-Path -Parent $runtime
+Protect-Directory $root
+Protect-Directory $runtime
+Protect-Directory $recovery
+
+function Assert-TrustedSourcePath([string]$path, [string]$appPath) {
+    $fullPath = [System.IO.Path]::GetFullPath($path)
+    $fullAppPath = [System.IO.Path]::GetFullPath($appPath)
+    if (-not (Test-Path -LiteralPath $fullPath -PathType Leaf) -or
+        -not (Test-Path -LiteralPath $fullAppPath -PathType Leaf)) {
+        throw 'Bundled helper source or installed application is missing.'
+    }
+
+    $roots = @($env:ProgramFiles, ${env:ProgramFiles(x86)}) |
+        Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
+        ForEach-Object { [System.IO.Path]::GetFullPath($_).TrimEnd('\', '/') }
+    $root = $null
+    foreach ($candidate in $roots) {
+        $prefix = $candidate + [System.IO.Path]::DirectorySeparatorChar
+        if ($fullPath.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase) -and
+            $fullAppPath.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+            $root = $candidate
+            break
+        }
+    }
+    if ($null -eq $root) {
+        throw 'Bundled helper source is not under the same protected Program Files root as Controller Hub.'
+    }
+
+    $trustedWriters = @('S-1-5-32-544', 'S-1-5-18', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
+    $forbidden = [System.Security.AccessControl.FileSystemRights]::Write -bor
+        [System.Security.AccessControl.FileSystemRights]::Modify -bor
+        [System.Security.AccessControl.FileSystemRights]::FullControl -bor
+        [System.Security.AccessControl.FileSystemRights]::ChangePermissions -bor
+        [System.Security.AccessControl.FileSystemRights]::TakeOwnership -bor
+        [System.Security.AccessControl.FileSystemRights]::Delete -bor
+        [System.Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor
+        [System.Security.AccessControl.FileSystemRights]::CreateFiles -bor
+        [System.Security.AccessControl.FileSystemRights]::CreateDirectories
+
+    $currentPath = $fullPath
+    while ($true) {
+        $item = Get-Item -LiteralPath $currentPath -Force
+        if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "Bundled helper source path contains a junction or symbolic link: $currentPath"
+        }
+        $acl = Get-Acl -LiteralPath $currentPath
+        foreach ($rule in $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) {
+            if ($rule.AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Allow -and
+                -not ($trustedWriters -contains $rule.IdentityReference.Value) -and
+                (($rule.FileSystemRights -band $forbidden) -ne 0)) {
+                throw "Bundled helper source path is writable by an untrusted user: $currentPath"
+            }
+        }
+        if ([string]::Equals(
+            [System.IO.Path]::GetFullPath($currentPath).TrimEnd('\', '/'),
+            $root,
+            [System.StringComparison]::OrdinalIgnoreCase)) {
+            break
+        }
+        $parent = Split-Path -Parent $currentPath
+        if ([string]::IsNullOrWhiteSpace($parent) -or $parent -eq $currentPath) {
+            throw 'Could not validate the complete bundled helper source path.'
+        }
+        $currentPath = $parent
+    }
+}
+
+function Assert-NotReparseFile([string]$path) {
+    if (Test-Path -LiteralPath $path) {
+        $item = Get-Item -LiteralPath $path -Force
+        if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "Protected file must not be a junction or symbolic link: $path"
+        }
+    }
+}
+
+function Protect-File([string]$path) {
+    $acl = New-Object System.Security.AccessControl.FileSecurity
+    $acl.SetAccessRuleProtection($true, $false)
+    $admins = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544')
+    $system = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-18')
+    $users = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-545')
+    $acl.SetOwner($admins)
+    $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($admins, [System.Security.AccessControl.FileSystemRights]::FullControl, [System.Security.AccessControl.AccessControlType]::Allow)) | Out-Null
+    $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($system, [System.Security.AccessControl.FileSystemRights]::FullControl, [System.Security.AccessControl.AccessControlType]::Allow)) | Out-Null
+    $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($users, [System.Security.AccessControl.FileSystemRights]::Read, [System.Security.AccessControl.AccessControlType]::Allow)) | Out-Null
+    Set-Acl -LiteralPath $path -AclObject $acl
+}
+
+Assert-TrustedSourcePath $source $app
+Assert-NotReparseFile $source
+Assert-NotReparseFile $staged
+Assert-NotReparseFile $pidFile
+if (Test-Path -LiteralPath $pidFile) { Remove-Item -LiteralPath $pidFile -Force }
+if (Test-Path -LiteralPath $staged) { Remove-Item -LiteralPath $staged -Force }
+Copy-Item -LiteralPath $source -Destination $staged
+Protect-File $staged
+$sourceHash = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
+$stagedHash = (Get-FileHash -LiteralPath $staged -Algorithm SHA256).Hash
+if ($sourceHash -ne $stagedHash) { throw 'Elevated helper staging hash mismatch.' }
+
+$helperProcess = Start-Process -FilePath $staged -ArgumentList @('--pipe', $pipe, '--app-path', ('"' + $app + '"'), '--mask-state', ('"' + $state + '"')) -WindowStyle Hidden -PassThru
+[System.IO.File]::WriteAllText($pidFile, [string]$helperProcess.Id, [System.Text.Encoding]::ASCII)
+Protect-File $pidFile
+"#;
+    let elevated_script = elevated_script
+        .replace("__SOURCE__", &escaped_source)
+        .replace("__RUNTIME__", &escaped_runtime)
+        .replace("__RECOVERY__", &escaped_recovery)
+        .replace("__STAGED__", &escaped_helper)
+        .replace("__PIDFILE__", &escaped_pid_file)
+        .replace("__APP__", &escaped_app)
+        .replace("__STATE__", &escaped_mask_state)
+        .replace("__PIPE__", &pipe_name);
     let script = format!(
-        "$ErrorActionPreference = 'Stop'; try {{ $p = Start-Process -FilePath '{escaped_helper}' -ArgumentList @('--pipe','{pipe_name}','--startup-log','\"{escaped_startup_log}\"') -WindowStyle Hidden -Verb RunAs -PassThru; [Console]::Out.WriteLine('PID:' + $p.Id) }} catch {{ [Console]::Error.WriteLine('START_ERROR: ' + $_.Exception.Message); exit 23 }}"
+        "$ErrorActionPreference = 'Stop'; try {{ $inner = @'\n{elevated_script}\n'@; $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($inner)); $adminShell = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @('-NoProfile','-NonInteractive','-EncodedCommand',$encoded) -WindowStyle Hidden -Verb RunAs -Wait -PassThru; if ($adminShell.ExitCode -ne 0) {{ throw ('Elevated helper staging failed with exit code ' + $adminShell.ExitCode) }}; $pidValue = (Get-Content -Raw -LiteralPath '{escaped_pid_file}').Trim(); if ($pidValue -notmatch '^[1-9][0-9]*$') {{ throw 'Elevated helper did not return a valid process ID.' }}; Write-Output ('PID:' + $pidValue) }} catch {{ [Console]::Error.WriteLine('START_ERROR: ' + $_.Exception.Message); exit 23 }}"
     );
 
     let powershell = powershell_executable()?;
@@ -257,29 +754,24 @@ pub fn start(
         Some(pipe) => pipe,
         None => {
             if let Err(cleanup_error) = wait_for_helper_exit(launched_pid, 12) {
-                retain_helper_session(state, launched_pid);
+                retain_helper_session(state, launched_pid, &mask_state);
                 return Err(format!("Keine Verbindung zum erhöhten XInput-Helfer. {last_error} Helper-Ende nicht bestätigt: {cleanup_error}"));
             }
-            let diagnostic = std::fs::read_to_string(&startup_log)
-                .unwrap_or_default()
-                .trim()
-                .to_string();
-            return Err(if diagnostic.is_empty() {
-                format!("Keine Verbindung zum erhöhten XInput-Helfer. {last_error} Prozess-ID: {launched_pid}. Keine Startdiagnose des Helfers vorhanden.")
-            } else {
-                format!("Keine Verbindung zum erhöhten XInput-Helfer. {last_error} Helfer-Diagnose: {diagnostic}")
-            });
+            return Err(format!(
+                "Keine Verbindung zum erhöhten XInput-Helfer. {last_error} Prozess-ID: {launched_pid}. Der Helper hat vor dem Aufbau des authentifizierten Kanals beendet."
+            ));
         }
     };
 
-    let hello = match read_pipe_line(&mut pipe) {
+    let hello = match read_pipe_line(&mut pipe, Duration::from_secs(10)) {
         Ok(hello) => hello,
         Err(error) => {
             drop(pipe);
             if let Err(cleanup_error) = wait_for_helper_exit(launched_pid, 12) {
-                retain_helper_session(state, launched_pid);
+                retain_helper_session(state, launched_pid, &mask_state);
                 return Err(format!("Keine Prozessbestätigung vom XInput-Helfer: {error}. Helper-Ende nicht bestätigt: {cleanup_error}"));
             }
+            if mask_state.exists() { retain_helper_session(state, launched_pid, &mask_state); }
             return Err(format!("Keine Prozessbestätigung vom XInput-Helfer: {error}"));
         }
     };
@@ -290,9 +782,10 @@ pub fn start(
             None => {
                 drop(pipe);
                 if let Err(cleanup_error) = wait_for_helper_exit(launched_pid, 12) {
-                    retain_helper_session(state, launched_pid);
+                    retain_helper_session(state, launched_pid, &mask_state);
                     return Err(format!("Ungültige Prozessbestätigung vom XInput-Helfer: {hello}. Helper-Ende nicht bestätigt: {cleanup_error}"));
                 }
+                if mask_state.exists() { retain_helper_session(state, launched_pid, &mask_state); }
                 return Err(format!("Ungültige Prozessbestätigung vom XInput-Helfer: {hello}"));
             }
         };
@@ -300,37 +793,58 @@ pub fn start(
     if helper_pid != launched_pid {
         drop(pipe);
         if let Err(cleanup_error) = wait_for_helper_exit(launched_pid, 12) {
-            retain_helper_session(state, launched_pid);
+            retain_helper_session(state, launched_pid, &mask_state);
             return Err(format!("Die Prozess-ID des Helper-Pipes stimmt nicht mit dem gestarteten Prozess überein. Verbindung wurde verworfen. Helper-Ende nicht bestätigt: {cleanup_error}"));
         }
+        if mask_state.exists() { retain_helper_session(state, launched_pid, &mask_state); }
         return Err("Die Prozess-ID des Helper-Pipes stimmt nicht mit dem gestarteten Prozess überein. Verbindung wurde verworfen.".into());
     }
 
-    let response = match read_pipe_line(&mut pipe) {
+    let configuration = format!(
+        "CONFIG:{:.6}:{:.6}:{}:{}\n",
+        profile.deadzone_left,
+        profile.deadzone_right,
+        u8::from(profile.invert_x),
+        u8::from(profile.invert_y),
+    );
+    if let Err(error) = pipe.write_all(configuration.as_bytes()).and_then(|_| pipe.flush()) {
+        drop(pipe);
+        if let Err(cleanup_error) = wait_for_helper_exit(helper_pid, 12) {
+            retain_helper_session(state, helper_pid, &mask_state);
+            return Err(format!("Profilkonfiguration konnte nicht an den XInput-Helper übertragen werden: {error}. Helper-Ende nicht bestätigt: {cleanup_error}"));
+        }
+        if mask_state.exists() { retain_helper_session(state, helper_pid, &mask_state); }
+        return Err(format!("Profilkonfiguration konnte nicht an den XInput-Helper übertragen werden: {error}"));
+    }
+
+    let response = match read_pipe_line(&mut pipe, Duration::from_secs(180)) {
         Ok(response) => response,
         Err(error) => {
             drop(pipe);
             if let Err(cleanup_error) = wait_for_helper_exit(helper_pid, 12) {
-                retain_helper_session(state, helper_pid);
+                retain_helper_session(state, helper_pid, &mask_state);
                 return Err(format!("Keine Rückmeldung vom XInput-Helfer: {error}. Helper-Ende nicht bestätigt: {cleanup_error}"));
             }
+            if mask_state.exists() { retain_helper_session(state, helper_pid, &mask_state); }
             return Err(format!("Keine Rückmeldung vom XInput-Helfer: {error}"));
         }
     };
     let Some(driver_outcome) = response.strip_prefix("READY:") else {
         drop(pipe);
         if let Err(cleanup_error) = wait_for_helper_exit(helper_pid, 12) {
-            retain_helper_session(state, helper_pid);
+            retain_helper_session(state, helper_pid, &mask_state);
             return Err(format!("XInput-Helfer konnte nicht gestartet werden: {response}. Helper-Ende nicht bestätigt: {cleanup_error}"));
         }
+        if mask_state.exists() { retain_helper_session(state, helper_pid, &mask_state); }
         return Err(format!("XInput-Helfer konnte nicht gestartet werden: {response}"));
     };
     if driver_outcome.is_empty() {
         drop(pipe);
         if let Err(cleanup_error) = wait_for_helper_exit(helper_pid, 12) {
-            retain_helper_session(state, helper_pid);
+            retain_helper_session(state, helper_pid, &mask_state);
             return Err(format!("HIDMaestro hat keinen Treiberstatus zurückgegeben. Helper-Ende nicht bestätigt: {cleanup_error}"));
         }
+        if mask_state.exists() { retain_helper_session(state, helper_pid, &mask_state); }
         return Err("HIDMaestro hat keinen Treiberstatus zurückgegeben.".into());
     }
 
@@ -338,8 +852,10 @@ pub fn start(
     let worker_stop = Arc::clone(&stop);
     let controller = controller.clone();
     let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(), String>>(1);
+    let mapping_mailbox = ProfileMappingMailbox::default();
+    let worker_mapping_mailbox = mapping_mailbox.clone();
     let worker = std::thread::spawn(move || {
-        stream_dualsense(pipe, controller, worker_stop, ready_tx);
+        stream_dualsense(pipe, controller, worker_stop, worker_mapping_mailbox, ready_tx);
     });
 
     match ready_rx.recv_timeout(Duration::from_secs(5)) {
@@ -348,15 +864,21 @@ pub fn start(
                 .session
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            *current = Some(Session { stop, worker: Some(worker), helper_pid });
-            Ok(format!("XInput-Bridge gestartet. HIDMaestro-Treiberstatus: {driver_outcome}. Bitte den virtuellen Controller in Windows und anschließend in FiveM prüfen."))
+            *current = Some(Session {
+                stop,
+                worker: Some(worker),
+                mapping_updates: Some(mapping_mailbox),
+                helper_pid,
+                mask_state_path: mask_state.clone(),
+            });
+            Ok(format!("XInput-Bridge gestartet. HIDMaestro-Treiberstatus: {driver_outcome}. Bitte den virtuellen Controller in Windows und anschließend im Spiel prüfen."))
         }
         Ok(Err(error)) => {
             stop.store(true, Ordering::SeqCst);
             let _ = worker.join();
             let shutdown = wait_for_helper_exit(helper_pid, 12);
             if let Err(shutdown_error) = shutdown {
-                retain_helper_session(state, helper_pid);
+                retain_helper_session(state, helper_pid, &mask_state);
                 return Err(format!("{error} Helper-Ende nicht bestätigt: {shutdown_error}"));
             }
             Err(error)
@@ -368,7 +890,7 @@ pub fn start(
             let detail = match shutdown {
                 Ok(()) => String::new(),
                 Err(shutdown_error) => {
-                    retain_helper_session(state, helper_pid);
+                    retain_helper_session(state, helper_pid, &mask_state);
                     format!(" Helper-Ende nicht bestätigt: {shutdown_error}")
                 }
             };
@@ -379,20 +901,266 @@ pub fn start(
 
 #[cfg(target_os = "windows")]
 fn powershell_executable() -> Result<std::path::PathBuf, String> {
-    let system_root = std::env::var_os("SystemRoot")
-        .ok_or_else(|| "Die Windows-Systemvariable SystemRoot fehlt; PowerShell kann nicht sicher gestartet werden.".to_string())?;
-    let executable = std::path::PathBuf::from(system_root)
-        .join("System32")
+    use std::os::windows::ffi::OsStringExt;
+
+    // Never derive an elevated executable path from SystemRoot/WINDIR
+    // environment variables: a caller can override those before launching
+    // Controller Hub and redirect the UAC elevation flow to an attacker binary.
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetSystemDirectoryW(buffer: *mut u16, size: u32) -> u32;
+    }
+
+    let mut buffer = vec![0u16; 32_768];
+    let length = unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) };
+    if length == 0 || length as usize >= buffer.len() {
+        return Err("Der echte Windows-Systemordner konnte nicht sicher ermittelt werden.".into());
+    }
+    let system_directory = std::ffi::OsString::from_wide(&buffer[..length as usize]);
+    let executable = std::path::PathBuf::from(system_directory)
         .join("WindowsPowerShell")
         .join("v1.0")
         .join("powershell.exe");
-    if !executable.is_file() {
+    let canonical = std::fs::canonicalize(&executable).map_err(|error| {
+        format!("Windows PowerShell wurde am echten Systempfad nicht gefunden: {error}")
+    })?;
+    if !canonical.is_file() {
         return Err(format!(
             "Windows PowerShell wurde am erwarteten Systempfad nicht gefunden: {}",
-            executable.display()
+            canonical.display()
         ));
     }
-    Ok(executable)
+    Ok(canonical)
+}
+
+#[cfg(target_os = "windows")]
+#[derive(serde::Deserialize)]
+struct ElevatedHelperCommandResult {
+    exit_code: i32,
+    stdout: String,
+    stderr: String,
+}
+
+#[cfg(target_os = "windows")]
+fn quote_windows_argument(value: &str) -> String {
+    let mut quoted = String::from("\"");
+    let mut backslashes = 0usize;
+    for character in value.chars() {
+        match character {
+            '\\' => backslashes += 1,
+            '\"' => {
+                quoted.push_str(&"\\".repeat(backslashes * 2 + 1));
+                quoted.push('\"');
+                backslashes = 0;
+            }
+            _ => {
+                quoted.push_str(&"\\".repeat(backslashes));
+                backslashes = 0;
+                quoted.push(character);
+            }
+        }
+    }
+    quoted.push_str(&"\\".repeat(backslashes * 2));
+    quoted.push('\"');
+    quoted
+}
+
+#[cfg(target_os = "windows")]
+fn ps_single_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "''"))
+}
+
+#[cfg(target_os = "windows")]
+fn run_elevated_helper_command(
+    app: &tauri::AppHandle,
+    arguments: &[String],
+) -> Result<ElevatedHelperCommandResult, String> {
+    use std::process::Command;
+    use tauri::Manager;
+
+    if arguments.is_empty() {
+        return Err("Es wurde kein Helper-Befehl angegeben.".into());
+    }
+    wait_for_helper_processes_exit(12)?;
+    let app_executable = std::env::current_exe()
+        .map_err(|error| format!("Controller-Hub-Anwendungspfad konnte nicht ermittelt werden: {error}"))?;
+    ensure_per_machine_install(&app_executable)?;
+    let resource_dir = app.path().resource_dir().map_err(|error| error.to_string())?;
+    let candidates = [
+        resource_dir.join("controller-hub-xinput-helper.exe"),
+        resource_dir.join("resources").join("controller-hub-xinput-helper.exe"),
+    ];
+    let source = candidates.iter().find(|candidate| candidate.is_file()).cloned()
+        .ok_or_else(|| format!(
+            "Der Controller-Hub-Helper fehlt. Geprüft: {}",
+            candidates.iter().map(|candidate| candidate.display().to_string()).collect::<Vec<_>>().join("; ")
+        ))?;
+
+    let program_data = windows_program_data_dir()?;
+    let root = program_data.join("ControllerHub");
+    let runtime = root.join("HelperRuntime");
+    let recovery = root.join("Recovery");
+    let staged = runtime.join("controller-hub-xinput-helper.exe");
+    let result_file = runtime.join("helper-command-result.json");
+    let stdout_file = runtime.join("helper-command-stdout.txt");
+    let stderr_file = runtime.join("helper-command-stderr.txt");
+
+    let escaped_source = ps_single_quote(&source.to_string_lossy());
+    let escaped_runtime = ps_single_quote(&runtime.to_string_lossy());
+    let escaped_recovery = ps_single_quote(&recovery.to_string_lossy());
+    let escaped_staged = ps_single_quote(&staged.to_string_lossy());
+    let escaped_result = ps_single_quote(&result_file.to_string_lossy());
+    let escaped_stdout = ps_single_quote(&stdout_file.to_string_lossy());
+    let escaped_stderr = ps_single_quote(&stderr_file.to_string_lossy());
+    let ps_arguments = arguments.iter()
+        .map(|argument| ps_single_quote(&quote_windows_argument(argument)))
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    let inner = r#"
+$ErrorActionPreference = 'Stop'
+$source = __SOURCE__
+$runtime = __RUNTIME__
+$recovery = __RECOVERY__
+$staged = __STAGED__
+$resultFile = __RESULT__
+$stdoutFile = __STDOUT__
+$stderrFile = __STDERR__
+$arguments = @(__ARGUMENTS__)
+
+function Protect-Directory([string]$path) {
+    if (Test-Path -LiteralPath $path) {
+        $item = Get-Item -LiteralPath $path -Force
+        if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "Protected directory must not be a junction or symbolic link: $path"
+        }
+        $existingAcl = Get-Acl -LiteralPath $path
+        $existingOwner = $existingAcl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+        if ($existingOwner -ne 'S-1-5-32-544' -or -not $existingAcl.AreAccessRulesProtected) {
+            throw "Existing protected directory has an untrusted owner or ACL: $path"
+        }
+        $trustedWriters = @('S-1-5-32-544', 'S-1-5-18', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
+        $forbidden = [System.Security.AccessControl.FileSystemRights]::Write -bor
+            [System.Security.AccessControl.FileSystemRights]::Modify -bor
+            [System.Security.AccessControl.FileSystemRights]::FullControl -bor
+            [System.Security.AccessControl.FileSystemRights]::ChangePermissions -bor
+            [System.Security.AccessControl.FileSystemRights]::TakeOwnership -bor
+            [System.Security.AccessControl.FileSystemRights]::Delete -bor
+            [System.Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor
+            [System.Security.AccessControl.FileSystemRights]::CreateFiles -bor
+            [System.Security.AccessControl.FileSystemRights]::CreateDirectories
+        foreach ($rule in $existingAcl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) {
+            if ($rule.AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Allow -and
+                -not ($trustedWriters -contains $rule.IdentityReference.Value) -and
+                (($rule.FileSystemRights -band $forbidden) -ne 0)) {
+                throw "Existing protected directory is writable by an untrusted user: $path"
+            }
+        }
+    } else {
+        [System.IO.Directory]::CreateDirectory($path) | Out-Null
+    }
+    $acl = New-Object System.Security.AccessControl.DirectorySecurity
+    $acl.SetAccessRuleProtection($true, $false)
+    $admins = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544')
+    $system = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-18')
+    $users = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-545')
+    $inherit = [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit
+    $acl.SetOwner($admins)
+    $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($admins, [System.Security.AccessControl.FileSystemRights]::FullControl, $inherit, [System.Security.AccessControl.PropagationFlags]::None, [System.Security.AccessControl.AccessControlType]::Allow)) | Out-Null
+    $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($system, [System.Security.AccessControl.FileSystemRights]::FullControl, $inherit, [System.Security.AccessControl.PropagationFlags]::None, [System.Security.AccessControl.AccessControlType]::Allow)) | Out-Null
+    $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($users, [System.Security.AccessControl.FileSystemRights]::ReadAndExecute, $inherit, [System.Security.AccessControl.PropagationFlags]::None, [System.Security.AccessControl.AccessControlType]::Allow)) | Out-Null
+    Set-Acl -LiteralPath $path -AclObject $acl
+    $verified = Get-Item -LiteralPath $path -Force
+    if (($verified.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+        throw "Protected directory changed into a reparse point: $path"
+    }
+}
+
+function Assert-NotReparseFile([string]$path) {
+    if (Test-Path -LiteralPath $path) {
+        $item = Get-Item -LiteralPath $path -Force
+        if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "Protected file must not be a junction or symbolic link: $path"
+        }
+    }
+}
+
+function Protect-File([string]$path) {
+    $acl = New-Object System.Security.AccessControl.FileSecurity
+    $acl.SetAccessRuleProtection($true, $false)
+    $admins = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544')
+    $system = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-18')
+    $users = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-545')
+    $acl.SetOwner($admins)
+    $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($admins, [System.Security.AccessControl.FileSystemRights]::FullControl, [System.Security.AccessControl.AccessControlType]::Allow)) | Out-Null
+    $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($system, [System.Security.AccessControl.FileSystemRights]::FullControl, [System.Security.AccessControl.AccessControlType]::Allow)) | Out-Null
+    $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($users, [System.Security.AccessControl.FileSystemRights]::Read, [System.Security.AccessControl.AccessControlType]::Allow)) | Out-Null
+    Set-Acl -LiteralPath $path -AclObject $acl
+}
+
+$root = Split-Path -Parent $runtime
+Protect-Directory $root
+Protect-Directory $runtime
+Protect-Directory $recovery
+Assert-NotReparseFile $source
+Assert-NotReparseFile $staged
+Assert-NotReparseFile $resultFile
+Assert-NotReparseFile $stdoutFile
+Assert-NotReparseFile $stderrFile
+foreach ($path in @($resultFile, $stdoutFile, $stderrFile, $staged)) {
+    if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force }
+}
+
+Copy-Item -LiteralPath $source -Destination $staged
+Protect-File $staged
+$sourceHash = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
+$stagedHash = (Get-FileHash -LiteralPath $staged -Algorithm SHA256).Hash
+if ($sourceHash -ne $stagedHash) { throw 'Elevated helper staging hash mismatch.' }
+
+$helperProcess = Start-Process -FilePath $staged -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput $stdoutFile -RedirectStandardError $stderrFile
+$helperStdout = if (Test-Path -LiteralPath $stdoutFile) { [System.IO.File]::ReadAllText($stdoutFile) } else { '' }
+$helperStderr = if (Test-Path -LiteralPath $stderrFile) { [System.IO.File]::ReadAllText($stderrFile) } else { '' }
+$record = [ordered]@{ exit_code = $helperProcess.ExitCode; stdout = $helperStdout; stderr = $helperStderr }
+$json = ConvertTo-Json -InputObject $record -Compress -Depth 3
+Protect-File $stdoutFile
+Protect-File $stderrFile
+[System.IO.File]::WriteAllText($resultFile, $json, [System.Text.UTF8Encoding]::new($false))
+Protect-File $resultFile
+"#;
+    let inner = inner
+        .replace("__SOURCE__", &escaped_source)
+        .replace("__RUNTIME__", &escaped_runtime)
+        .replace("__RECOVERY__", &escaped_recovery)
+        .replace("__STAGED__", &escaped_staged)
+        .replace("__RESULT__", &escaped_result)
+        .replace("__STDOUT__", &escaped_stdout)
+        .replace("__STDERR__", &escaped_stderr)
+        .replace("__ARGUMENTS__", &ps_arguments);
+
+    let escaped_result = result_file.to_string_lossy().replace('\'', "''");
+    let script = format!(
+        "$ErrorActionPreference = 'Stop'; try {{ $inner = @'\n{inner}\n'@; $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($inner)); $adminShell = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @('-NoProfile','-NonInteractive','-EncodedCommand',$encoded) -WindowStyle Hidden -Verb RunAs -Wait -PassThru; if ($adminShell.ExitCode -ne 0) {{ throw ('Elevated helper command failed with exit code ' + $adminShell.ExitCode) }}; Get-Content -Raw -LiteralPath '{escaped_result}' | Write-Output }} catch {{ [Console]::Error.WriteLine('START_ERROR: ' + $_.Exception.Message); exit 23 }}"
+    );
+
+    let output = Command::new(powershell_executable()?)
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .output()
+        .map_err(|error| format!("Windows-UAC konnte nicht gestartet werden: {error}"))?;
+    if !output.status.success() {
+        let detail = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(if detail.is_empty() {
+            "Die Administratorfreigabe wurde abgebrochen oder der Helper konnte nicht gestartet werden.".into()
+        } else {
+            format!("Erhöhter Helper konnte nicht gestartet werden: {detail}")
+        });
+    }
+    serde_json::from_slice(&output.stdout).map_err(|error| {
+        format!(
+            "Ergebnis des erhöhten Helpers ist ungültig: {error}. stdout={} stderr={}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )
+    })
 }
 
 #[cfg(target_os = "windows")]
@@ -411,19 +1179,29 @@ fn process_query(script: &str, process_label: &str) -> Result<bool, String> {
 }
 
 #[cfg(target_os = "windows")]
-fn fivem_process_running() -> Result<bool, String> {
-    process_query(
-        "$p = @(Get-Process -Name FiveM,FiveM_GTAProcess -ErrorAction SilentlyContinue); if ($p.Count -gt 0) { exit 0 } else { exit 1 }",
-        "FiveM-Prozess",
-    )
-}
-
-#[cfg(target_os = "windows")]
 fn helper_process_exists() -> Result<bool, String> {
     process_query(
         "$p = @(Get-Process -Name controller-hub-xinput-helper -ErrorAction SilentlyContinue); if ($p.Count -gt 0) { exit 0 } else { exit 1 }",
         "XInput-Helfer",
     )
+}
+
+#[cfg(target_os = "windows")]
+fn wait_for_helper_processes_exit(timeout_seconds: u32) -> Result<(), String> {
+    use std::process::Command;
+    let script = format!(
+        "$p = @(Get-Process -Name controller-hub-xinput-helper -ErrorAction SilentlyContinue); if ($p.Count -gt 0) {{ $ids = @($p | ForEach-Object {{ $_.Id }}); Wait-Process -Id $ids -Timeout {timeout_seconds} -ErrorAction SilentlyContinue }}; if (@(Get-Process -Name controller-hub-xinput-helper -ErrorAction SilentlyContinue).Count -gt 0) {{ exit 1 }} else {{ exit 0 }}"
+    );
+    let powershell = powershell_executable()?;
+    let output = Command::new(&powershell)
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .output()
+        .map_err(|error| format!("Helper-Prozessstatus konnte nicht abgewartet werden: {error}"))?;
+    match output.status.code() {
+        Some(0) => Ok(()),
+        Some(1) => Err("Der vorherige XInput-Helper läuft noch. Die HidHide-Wiederherstellung wurde aus Sicherheitsgründen nicht parallel gestartet.".into()),
+        _ => Err("Der Prozessstatus des vorherigen XInput-Helpers ist unbekannt; die Wiederherstellung wurde blockiert.".into()),
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -440,19 +1218,56 @@ fn helper_pid_running(pid: u32) -> Result<bool, String> {
 fn helper_process_exists() -> Result<bool, String> { Ok(false) }
 
 #[cfg(target_os = "windows")]
-fn read_pipe_line(reader: &mut impl std::io::Read) -> Result<String, String> {
-    use std::io::Read;
-    let mut response = Vec::new();
+fn read_pipe_line(
+    reader: &mut std::fs::File,
+    timeout: std::time::Duration,
+) -> Result<String, String> {
+    use std::{io::Read, os::windows::io::AsRawHandle, time::Instant};
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn PeekNamedPipe(
+            pipe: *mut std::ffi::c_void,
+            buffer: *mut std::ffi::c_void,
+            buffer_size: u32,
+            bytes_read: *mut u32,
+            total_available: *mut u32,
+            bytes_left_this_message: *mut u32,
+        ) -> i32;
+    }
+
+    let deadline = Instant::now() + timeout;
+    let mut response = Vec::with_capacity(64);
     loop {
-        let mut byte = [0u8; 1];
-        reader.read_exact(&mut byte).map_err(|error| error.to_string())?;
-        if byte[0] == b'\n' {
-            return Ok(String::from_utf8_lossy(&response).trim().to_string());
+        let mut available = 0u32;
+        let success = unsafe {
+            PeekNamedPipe(
+                reader.as_raw_handle() as *mut std::ffi::c_void,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                &mut available,
+                std::ptr::null_mut(),
+            )
+        };
+        if success == 0 {
+            return Err(format!("Named-Pipe-Status konnte nicht gelesen werden: {}", std::io::Error::last_os_error()));
         }
-        if response.len() >= 2048 {
-            return Err("Ungültige Rückmeldung vom XInput-Helfer.".into());
+        if available > 0 {
+            let mut byte = [0u8; 1];
+            reader.read_exact(&mut byte).map_err(|error| error.to_string())?;
+            if byte[0] == b'\n' {
+                return Ok(String::from_utf8_lossy(&response).trim().to_string());
+            }
+            if response.len() >= 2048 {
+                return Err("Ungültige Rückmeldung vom XInput-Helfer.".into());
+            }
+            response.push(byte[0]);
+        } else if Instant::now() >= deadline {
+            return Err("Zeitüberschreitung beim Warten auf die Rückmeldung des XInput-Helfers.".into());
+        } else {
+            std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        response.push(byte[0]);
     }
 }
 
@@ -479,6 +1294,7 @@ fn stream_dualsense(
     mut pipe: std::fs::File,
     controller: ControllerService,
     stop: Arc<AtomicBool>,
+    mapping_updates: ProfileMappingMailbox,
     ready: std::sync::mpsc::SyncSender<Result<(), String>>,
 ) {
     use std::{io::Write, time::Duration};
@@ -490,13 +1306,30 @@ fn stream_dualsense(
     let mut neutral_sent = false;
     let first_report_deadline = std::time::Instant::now() + Duration::from_secs(4);
 
-    while !stop.load(Ordering::SeqCst) {
+    'stream: while !stop.load(Ordering::SeqCst) {
+        if let Some(mapping) = mapping_updates.take_latest() {
+            if let Err(error) = pipe.write_all(&mapping.control_frame()) {
+                crate::diagnostics::record_async("xinput_bridge", &format!("profile_update_pipe_failed: {error}"));
+                if let Some(sender) = ready_sender.take() {
+                    let _ = sender.send(Err(format!("Profilaktualisierung konnte nicht an den XInput-Helper übertragen werden: {error}")));
+                }
+                break 'stream;
+            }
+        }
+        if let Err(error) = poll_helper_rumble(&mut pipe, &controller) {
+            crate::diagnostics::record_async("xinput_bridge", &format!("helper_rumble_pipe_failed: {error}"));
+            if let Some(sender) = ready_sender.take() {
+                let _ = sender.send(Err(format!("Rumble-Rückkanal des XInput-Helfers ist ausgefallen: {error}")));
+            }
+            break;
+        }
+
         // Wake immediately when the HID worker publishes a new report. The
         // bounded wait is only for bridge heartbeat and shutdown supervision;
         // it is not part of the controller input cadence.
         match controller.wait_for_input_report_with_age(
             last_seen_report_at,
-            Duration::from_millis(100),
+            Duration::from_millis(8),
         ) {
             Some((report, report_age_us, received_at)) => {
                 last_seen_report_at = Some(received_at);
@@ -555,40 +1388,145 @@ fn stream_dualsense(
     neutral[1..5].fill(128);
     neutral[8] = 0x08;
     let _ = pipe.write_all(&neutral);
+    let _ = controller.forward_game_rumble(0, 0);
+}
+
+fn parse_helper_rumble_line(line: &str) -> Option<(u8, u8)> {
+    let mut parts = line.trim().split(':');
+    if parts.next()? != "RUMBLE" { return None; }
+    let left = parts.next()?.parse().ok()?;
+    let right = parts.next()?.parse().ok()?;
+    if parts.next().is_some() { return None; }
+    Some((left, right))
+}
+
+#[cfg(target_os = "windows")]
+fn poll_helper_rumble(pipe: &mut std::fs::File, controller: &ControllerService) -> Result<(), String> {
+    use std::{io::Read, os::windows::io::AsRawHandle};
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn PeekNamedPipe(
+            pipe: *mut std::ffi::c_void,
+            buffer: *mut std::ffi::c_void,
+            buffer_size: u32,
+            bytes_read: *mut u32,
+            total_available: *mut u32,
+            bytes_left_this_message: *mut u32,
+        ) -> i32;
+    }
+
+    let mut peek = [0u8; 64];
+    let mut bytes_read = 0u32;
+    let mut total_available = 0u32;
+    let success = unsafe {
+        PeekNamedPipe(
+            pipe.as_raw_handle() as *mut std::ffi::c_void,
+            peek.as_mut_ptr() as *mut std::ffi::c_void,
+            peek.len() as u32,
+            &mut bytes_read,
+            &mut total_available,
+            std::ptr::null_mut(),
+        )
+    };
+    if success == 0 {
+        return Err(std::io::Error::last_os_error().to_string());
+    }
+    let available = (bytes_read as usize).min(peek.len());
+    let Some(newline) = peek[..available].iter().position(|byte| *byte == b'\n') else {
+        return Ok(());
+    };
+    let mut line = vec![0u8; newline + 1];
+    pipe.read_exact(&mut line).map_err(|error| error.to_string())?;
+    if let Some((left, right)) = parse_helper_rumble_line(&String::from_utf8_lossy(&line)) {
+        controller.forward_game_rumble(left, right)?;
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "windows"))]
+fn poll_helper_rumble(_pipe: &mut std::fs::File, _controller: &ControllerService) -> Result<(), String> {
+    Ok(())
 }
 
 #[cfg(target_os = "windows")]
 pub fn install_driver(app: tauri::AppHandle) -> Result<String, String> {
-    use std::process::Command;
+    let app_executable = std::env::current_exe()
+        .map_err(|error| error.to_string())?
+        .to_string_lossy()
+        .into_owned();
+    let result = run_elevated_helper_command(&app, &["--install-driver".into(), app_executable])?;
+    if result.exit_code != 0 {
+        let detail = if result.stderr.trim().is_empty() {
+            result.stdout.trim().to_string()
+        } else {
+            result.stderr.trim().to_string()
+        };
+        return Err(if detail.is_empty() {
+            format!("HIDMaestro-Treiberinstallation fehlgeschlagen (Exitcode {}).", result.exit_code)
+        } else {
+            format!("HIDMaestro-Treiberinstallation fehlgeschlagen: {detail}")
+        });
+    }
+    let detail = result.stdout.trim().to_string();
+    Ok(if detail.is_empty() {
+        "HIDMaestro-Treiberinstallation wurde erfolgreich abgeschlossen.".into()
+    } else {
+        format!("HIDMaestro-Treiberinstallation erfolgreich: {detail}")
+    })
+}
+
+#[cfg(target_os = "windows")]
+pub fn install_hidhide(app: tauri::AppHandle) -> Result<String, String> {
     use tauri::Manager;
 
     let resource_dir = app.path().resource_dir().map_err(|error| error.to_string())?;
     let candidates = [
-        resource_dir.join("controller-hub-xinput-helper.exe"),
-        resource_dir.join("resources").join("controller-hub-xinput-helper.exe"),
+        resource_dir.join("resources").join("HidHide_1.5.230_x64.exe"),
+        resource_dir.join("HidHide_1.5.230_x64.exe"),
     ];
-    let bundled = candidates.iter().find(|path| path.is_file()).cloned().ok_or_else(|| {
-        format!("Der Treiber-Installer wurde nicht gefunden. Geprüft: {}", candidates.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("; "))
-    })?;
-    let runtime_dir = app.path().app_local_data_dir().map_err(|error| error.to_string())?.join("driver-installer");
-    std::fs::create_dir_all(&runtime_dir).map_err(|error| format!("Installationsverzeichnis konnte nicht erstellt werden: {error}"))?;
-    let helper = runtime_dir.join("controller-hub-xinput-helper.exe");
-    std::fs::copy(&bundled, &helper).map_err(|error| format!("Treiber-Installer konnte nicht vorbereitet werden: {error}"))?;
+    let installer = candidates.iter().find(|path| path.is_file()).cloned()
+        .ok_or_else(|| format!(
+            "Der mitgelieferte HidHide-Installer fehlt. Geprüft: {}",
+            candidates.iter().map(|path| path.display().to_string()).collect::<Vec<_>>().join("; ")
+        ))?;
 
-    let escaped = helper.to_string_lossy().replace('\'', "''");
-    let script = format!("$p = Start-Process -FilePath '{escaped}' -ArgumentList '--install-driver' -Verb RunAs -Wait -PassThru; exit $p.ExitCode");
-    let powershell = powershell_executable()?;
-    let output = Command::new(&powershell).args(["-NoProfile", "-NonInteractive", "-Command", &script]).output()
-        .map_err(|error| format!("Windows-UAC konnte nicht gestartet werden: {error}"))?;
-    if !output.status.success() {
-        let detail = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return Err(if detail.is_empty() {
-            "Die Treiberinstallation wurde abgebrochen oder ist fehlgeschlagen. Prüfe die Windows-UAC-Abfrage.".into()
-        } else { format!("HIDMaestro-Installation fehlgeschlagen: {detail}") });
+    let result = run_elevated_helper_command(
+        &app,
+        &[
+            "--install-hidhide".into(),
+            installer.to_string_lossy().into_owned(),
+            std::env::current_exe()
+                .map_err(|error| error.to_string())?
+                .to_string_lossy()
+                .into_owned(),
+        ],
+    )?;
+    let detail = result.stdout.trim().to_string();
+    if result.exit_code == 3010 || result.exit_code == 1641 {
+        return Ok(if detail.is_empty() {
+            "HidHide wurde installiert. Windows muss neu gestartet werden, bevor der Controller-Kompatibilitätsmodus verwendet werden kann.".into()
+        } else {
+            detail
+        });
     }
-    let detail = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    Ok(if detail.is_empty() { "HIDMaestro-Treiberinstallation wurde erfolgreich abgeschlossen.".into() }
-       else { format!("HIDMaestro-Treiberinstallation erfolgreich: {detail}") })
+    if result.exit_code != 0 {
+        let error = result.stderr.trim().to_string();
+        return Err(if error.is_empty() {
+            format!("HidHide-Installation fehlgeschlagen oder UAC wurde abgebrochen (Exitcode {}).", result.exit_code)
+        } else {
+            format!("HidHide-Installation fehlgeschlagen: {error}")
+        });
+    }
+    Ok(if detail.is_empty() {
+        "HidHide wurde installiert und der Treiberstatus erfolgreich geprüft.".into()
+    } else {
+        detail
+    })
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn install_hidhide(_app: tauri::AppHandle) -> Result<String, String> {
+    Err("Die HidHide-Treiberinstallation ist nur unter Windows verfügbar.".into())
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -601,47 +1539,44 @@ pub fn uninstall(
     app: tauri::AppHandle,
     state: &VirtualOutputState,
 ) -> Result<(), String> {
-    use std::process::Command;
     use tauri::Manager;
 
-    state.stop()?;
-
     let resource_dir = app.path().resource_dir().map_err(|error| error.to_string())?;
-    let uninstaller_candidates = [
+    let candidates = [
         resource_dir.join("HIDMaestroUninstall.exe"),
         resource_dir.join("resources").join("HIDMaestroUninstall.exe"),
     ];
-    let uninstaller = uninstaller_candidates
-        .iter()
-        .find(|candidate| candidate.is_file())
+    let uninstaller = candidates.iter().find(|candidate| candidate.is_file())
         .cloned()
-        .ok_or_else(|| {
-            format!(
-                "Der HIDMaestro-Uninstaller wurde an keinem erwarteten Speicherort gefunden. Geprüft: {}",
-                uninstaller_candidates
-                    .iter()
-                    .map(|path| path.display().to_string())
-                    .collect::<Vec<_>>()
-                    .join("; ")
-            )
-        })?;
+        .ok_or_else(|| format!(
+            "Der HIDMaestro-Uninstaller wurde an keinem erwarteten Speicherort gefunden. Geprüft: {}",
+            candidates.iter().map(|path| path.display().to_string()).collect::<Vec<_>>().join("; ")
+        ))?;
 
-    let escaped_path = uninstaller.to_string_lossy().replace('\'', "''");
-    let script = format!("Start-Process -FilePath '{escaped_path}' -Verb RunAs");
-    let powershell = powershell_executable()?;
-    let launch = Command::new(&powershell)
-        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-        .output()
-        .map_err(|error| format!("Uninstaller konnte nicht gestartet werden: {error}"))?;
-    if !launch.status.success() {
-        let detail = String::from_utf8_lossy(&launch.stderr).trim().to_string();
-        return Err(if detail.is_empty() {
-            "Die Administratorfreigabe wurde abgebrochen oder der Uninstaller konnte nicht gestartet werden.".into()
+    state.stop()?;
+    let result = run_elevated_helper_command(
+        &app,
+        &[
+            "--uninstall-driver".into(),
+            uninstaller.to_string_lossy().into_owned(),
+            std::env::current_exe()
+                .map_err(|error| error.to_string())?
+                .to_string_lossy()
+                .into_owned(),
+        ],
+    )?;
+    if result.exit_code != 0 {
+        let detail = if result.stderr.trim().is_empty() {
+            result.stdout.trim().to_string()
         } else {
-            format!("Uninstaller konnte nicht gestartet werden: {detail}")
+            result.stderr.trim().to_string()
+        };
+        return Err(if detail.is_empty() {
+            format!("HIDMaestro-Deinstallation fehlgeschlagen (Exitcode {}).", result.exit_code)
+        } else {
+            format!("HIDMaestro-Deinstallation fehlgeschlagen: {detail}")
         });
     }
-
     Ok(())
 }
 
@@ -658,6 +1593,208 @@ pub fn start(
     _app: tauri::AppHandle,
     _controller: &ControllerService,
     _state: &VirtualOutputState,
+    _profile: &crate::games::profile::GameProfile,
 ) -> Result<String, String> {
-    Err("Der FiveM-XInput-Modus ist nur unter Windows verfügbar.".into())
+    Err("Der XInput-Kompatibilitätsmodus ist nur unter Windows verfügbar.".into())
 }
+
+
+#[cfg(all(test, target_os = "windows"))]
+mod windows_command_line_tests {
+    use super::quote_windows_argument;
+
+    #[test]
+    fn quotes_paths_with_spaces_for_start_process() {
+        assert_eq!(
+            quote_windows_argument(r"C:\Program Files\Controller Hub\app.exe"),
+            r#""C:\Program Files\Controller Hub\app.exe""#
+        );
+    }
+
+    #[test]
+    fn doubles_trailing_backslashes_before_closing_quote() {
+        assert_eq!(
+            quote_windows_argument(r"C:\Program Files\Controller Hub\\"),
+            "\"C:\\Program Files\\Controller Hub\\\\\\\\\""
+        );
+    }
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod per_machine_install_tests {
+    use super::ensure_per_machine_install;
+
+    #[test]
+    fn rejects_test_runner_outside_program_files() {
+        let executable = std::env::current_exe().unwrap();
+        assert!(ensure_per_machine_install(&executable).unwrap_err().contains("Per-Machine"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        parse_helper_rumble_line, retain_helper_session, validate_single_usb_dualsense,
+        VirtualOutputState,
+    };
+    use crate::controller::model::{ConnectionType, ControllerState, DetectedController};
+
+    fn test_device(product_id: u16, connection: ConnectionType) -> DetectedController {
+        DetectedController {
+            name: "DualSense".into(),
+            model: "DualSense".into(),
+            connection,
+            transport: "USB".into(),
+            vendor_id: 0x054c,
+            product_id,
+            interface_number: 0,
+        }
+    }
+
+    #[test]
+    fn compatibility_requires_exactly_one_supported_usb_dualsense() {
+        let state = |devices| ControllerState { devices, input: None, last_error: None };
+        assert!(validate_single_usb_dualsense(&state(vec![])).is_err());
+        assert!(validate_single_usb_dualsense(&state(vec![
+            test_device(0x0ce6, ConnectionType::Usb),
+        ])).is_ok());
+        assert!(validate_single_usb_dualsense(&state(vec![
+            test_device(0x0ce6, ConnectionType::Usb),
+            test_device(0x0df2, ConnectionType::Usb),
+        ])).is_err());
+        assert!(validate_single_usb_dualsense(&state(vec![
+            test_device(0x0ce6, ConnectionType::Bluetooth),
+        ])).is_err());
+        assert!(validate_single_usb_dualsense(&state(vec![
+            test_device(0x0001, ConnectionType::Usb),
+        ])).is_err());
+    }
+
+    #[test]
+    fn profile_mapping_uses_a_fixed_size_control_frame() {
+        let mapping = super::ProfileMapping {
+            left_deadzone: 0.20,
+            right_deadzone: 0.30,
+            invert_x: true,
+            invert_y: false,
+        };
+        let frame = mapping.control_frame();
+        assert_eq!(frame.len(), 64);
+        assert_eq!(frame[0], 0x7f);
+        assert!(std::str::from_utf8(&frame[1..]).unwrap().starts_with("CONFIG:0.200000:0.300000:1:0"));
+    }
+
+    #[test]
+    fn helper_rumble_protocol_accepts_only_two_motor_values() {
+        assert_eq!(parse_helper_rumble_line("RUMBLE:12:240\n"), Some((12, 240)));
+        assert_eq!(parse_helper_rumble_line("RUMBLE:0:0"), Some((0, 0)));
+        assert_eq!(parse_helper_rumble_line("RUMBLE:12"), None);
+        assert_eq!(parse_helper_rumble_line("RUMBLE:12:999"), None);
+        assert_eq!(parse_helper_rumble_line("OTHER:12:20"), None);
+    }
+
+    #[test]
+    fn concurrent_lifecycle_operations_are_serialized() {
+        use std::sync::{atomic::{AtomicUsize, Ordering}, Arc, Barrier};
+        use std::thread;
+        use std::time::Duration;
+
+        let state = VirtualOutputState::default();
+        let barrier = Arc::new(Barrier::new(6));
+        let active = Arc::new(AtomicUsize::new(0));
+        let maximum = Arc::new(AtomicUsize::new(0));
+        let workers = (0..5).map(|_| {
+            let state = state.clone();
+            let barrier = Arc::clone(&barrier);
+            let active = Arc::clone(&active);
+            let maximum = Arc::clone(&maximum);
+            thread::spawn(move || {
+                barrier.wait();
+                let _gate = state.lifecycle.lock().unwrap();
+                let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+                maximum.fetch_max(now, Ordering::SeqCst);
+                thread::sleep(Duration::from_millis(3));
+                active.fetch_sub(1, Ordering::SeqCst);
+            })
+        }).collect::<Vec<_>>();
+        barrier.wait();
+        for worker in workers { worker.join().unwrap(); }
+        assert_eq!(maximum.load(Ordering::SeqCst), 1);
+    }
+    use std::{fs, path::PathBuf, time::{SystemTime, UNIX_EPOCH}};
+
+    fn recovery_path() -> PathBuf {
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        std::env::temp_dir().join(format!("controller-hub-hidhide-recovery-{nonce}.json"))
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn stale_session_is_not_released_while_recovery_record_exists() {
+        let state = VirtualOutputState::default();
+        let path = recovery_path();
+        fs::write(&path, "{}").unwrap();
+
+        retain_helper_session(&state, 1, &path);
+        assert!(!state.is_running(), "a retained recovery-only session is not an active stream");
+        assert!(state.stop().is_err(), "stop must not claim success while HidHide recovery remains pending");
+        assert!(state.session.lock().unwrap().is_some(), "session ownership must be retained");
+
+        fs::remove_file(&path).unwrap();
+        assert!(state.stop().is_ok(), "session can be released after recovery is confirmed");
+        assert!(state.session.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn recovery_only_session_is_not_reported_as_running() {
+        let state = VirtualOutputState::default();
+        let path = recovery_path();
+        fs::write(&path, "{}").unwrap();
+        retain_helper_session(&state, 1, &path);
+
+        assert!(!state.is_running());
+        fs::remove_file(path).unwrap();
+    }
+}
+
+
+#[cfg(all(test, target_os = "windows"))]
+mod powershell_path_tests {
+    use super::powershell_executable;
+
+    #[test]
+    fn elevated_powershell_path_is_resolved_from_windows_system_directory() {
+        let path = powershell_executable().expect("Windows PowerShell should exist in the system directory");
+        let normalized = path.to_string_lossy().to_ascii_lowercase();
+        assert!(path.is_absolute());
+        assert!(path.is_file());
+        assert!(normalized.ends_with(r"\windowspowershell\v1.0\powershell.exe"));
+        assert!(normalized.contains(r"\system32\") || normalized.contains(r"\syswow64\"));
+    }
+}
+#[cfg(test)]
+mod profile_mapping_mailbox_tests {
+    use super::{ProfileMapping, ProfileMappingMailbox};
+
+    #[test]
+    fn rapid_profile_updates_coalesce_to_the_latest_configuration() {
+        let mailbox = ProfileMappingMailbox::default();
+        mailbox.publish(ProfileMapping {
+            left_deadzone: 0.10,
+            right_deadzone: 0.20,
+            invert_x: false,
+            invert_y: false,
+        });
+        let latest = ProfileMapping {
+            left_deadzone: 0.31,
+            right_deadzone: 0.42,
+            invert_x: true,
+            invert_y: false,
+        };
+        mailbox.publish(latest);
+
+        assert_eq!(mailbox.take_latest(), Some(latest));
+        assert_eq!(mailbox.take_latest(), None);
+    }
+}
+

@@ -1,4 +1,10 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+
+pub const MAX_GAME_PROFILES: usize = 128;
+pub const MAX_EXECUTABLE_NAMES_PER_PROFILE: usize = 32;
+pub const MAX_PROFILE_FIELD_BYTES: usize = 128;
+pub const MAX_PROFILE_STORE_BYTES: u64 = 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -16,17 +22,54 @@ pub struct GameProfile {
     pub audio_capture_enabled: bool,
 }
 
+/// Match an executable against a profile pattern. The legacy XXXX token and
+/// a single '*' wildcard both match a variable executable segment.
+pub fn executable_matches(pattern: &str, process: &str) -> bool {
+    let pattern = pattern.to_ascii_lowercase();
+    let process = process.to_ascii_lowercase();
+    if let Some((prefix, suffix)) = pattern.split_once("xxxx") {
+        return process.starts_with(prefix) && process.ends_with(suffix);
+    }
+    if let Some((prefix, suffix)) = pattern.split_once('*') {
+        return process.starts_with(prefix) && process.ends_with(suffix);
+    }
+    pattern == process
+}
+
 impl GameProfile {
     pub fn validate(&self) -> Result<(), &'static str> {
-        if self.id.trim().is_empty() || self.display_name.trim().is_empty() {
-            return Err("Profile ID and display name are required");
+        if self.id.trim().is_empty() || self.id.trim() != self.id
+            || self.display_name.trim().is_empty()
+            || self.id.len() > MAX_PROFILE_FIELD_BYTES
+            || self.display_name.len() > MAX_PROFILE_FIELD_BYTES
+        {
+            return Err("Profile ID and display name are required and must be at most 128 bytes");
         }
         if self.executable_names.is_empty()
+            || self.executable_names.len() > MAX_EXECUTABLE_NAMES_PER_PROFILE
             || self.executable_names.iter().any(|name| {
                 name.trim().is_empty()
+                    || name.trim() != name
+                    || name.len() > MAX_PROFILE_FIELD_BYTES
                     || name.contains('/')
                     || name.contains('\\')
                     || !name.to_ascii_lowercase().ends_with(".exe")
+                    || {
+                        let lower = name.to_ascii_lowercase();
+                        let wildcard_count = lower.matches('*').count() + lower.matches("xxxx").count();
+                        if wildcard_count == 0 {
+                            false
+                        } else {
+                            let (prefix, suffix) = if let Some((prefix, suffix)) = lower.split_once("xxxx") {
+                                (prefix, suffix)
+                            } else if let Some((prefix, suffix)) = lower.split_once('*') {
+                                (prefix, suffix)
+                            } else {
+                                ("", "")
+                            };
+                            wildcard_count != 1 || prefix.len() < 4 || suffix.len() < 4
+                        }
+                    }
             })
         {
             return Err("Profiles need valid executable file names ending in .exe");
@@ -44,9 +87,26 @@ impl GameProfile {
 }
 
 
+pub fn validate_profiles(profiles: &[GameProfile]) -> Result<(), String> {
+    if profiles.len() > MAX_GAME_PROFILES {
+        return Err(format!("Profile store exceeds the {MAX_GAME_PROFILES} profile limit."));
+    }
+    let mut ids = HashSet::with_capacity(profiles.len());
+    for profile in profiles {
+        profile.validate().map_err(str::to_string)?;
+        if !ids.insert(profile.id.to_ascii_lowercase()) {
+            return Err(format!("Duplicate game profile ID: {}", profile.id));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::GameProfile;
+    use super::{
+        default_profiles, validate_profiles, GameProfile,
+        MAX_GAME_PROFILES, MAX_PROFILE_FIELD_BYTES,
+    };
 
     fn sample() -> GameProfile {
         GameProfile {
@@ -68,9 +128,42 @@ mod tests {
     }
 
     #[test]
+    fn validates_profile_collection_size_and_unique_ids() {
+        let profiles = default_profiles();
+        assert!(validate_profiles(&profiles).is_ok());
+
+        let mut duplicate = profiles.clone();
+        duplicate.push(profiles[0].clone());
+        assert!(validate_profiles(&duplicate).unwrap_err().contains("Duplicate"));
+
+        let oversized = vec![profiles[0].clone(); MAX_GAME_PROFILES + 1];
+        assert!(validate_profiles(&oversized).unwrap_err().contains("limit"));
+    }
+
+    #[test]
+    fn rejects_oversized_executable_patterns() {
+        let mut profile = default_profiles().remove(0);
+        profile.executable_names = vec![format!("{}.exe", "x".repeat(MAX_PROFILE_FIELD_BYTES))];
+        assert!(profile.validate().is_err());
+    }
+
+    #[test]
     fn rejects_empty_identity() {
         let mut profile = sample();
         profile.display_name.clear();
+        assert!(profile.validate().is_err());
+    }
+
+    #[test]
+    fn rejects_padded_profile_ids_and_executable_patterns() {
+        let mut profile = sample();
+        profile.id = " gta-v".into();
+        assert!(profile.validate().is_err());
+
+        profile = sample();
+        profile.executable_names = vec![" GTA5.exe".into()];
+        assert!(profile.validate().is_err());
+        profile.executable_names = vec!["GTA5.exe ".into()];
         assert!(profile.validate().is_err());
     }
 
@@ -89,6 +182,29 @@ mod tests {
     }
 
     #[test]
+    fn matches_generic_build_wildcards_case_insensitively() {
+        assert!(super::executable_matches(
+            "Game_bXXXX_Process.exe",
+            "game_b3095_process.exe",
+        ));
+        assert!(!super::executable_matches(
+            "Game_bXXXX_Process.exe",
+            "game_b3095_launcher.exe",
+        ));
+    }
+
+    #[test]
+    fn rejects_global_or_ambiguous_executable_wildcards() {
+        let mut profile = sample();
+        profile.executable_names = vec!["*.exe".into()];
+        assert!(profile.validate().is_err());
+        profile.executable_names = vec!["xxxx.exe".into()];
+        assert!(profile.validate().is_err());
+        profile.executable_names = vec!["game**.exe".into()];
+        assert!(profile.validate().is_err());
+    }
+
+    #[test]
     fn rejects_unknown_input_strategy() {
         let mut profile = sample();
         profile.preferred_strategy = "unknown".into();
@@ -98,11 +214,13 @@ mod tests {
 
 
 pub fn default_profiles() -> Vec<GameProfile> {
+    let gta_executables = vec!["GTA5.exe".into(), "GTA5_Enhanced.exe".into()];
+    let gta_display_name = "Grand Theft Auto V";
     vec![
         GameProfile {
             id: "gta-v".into(),
-            display_name: "Grand Theft Auto V / FiveM".into(),
-            executable_names: vec!["GTA5.exe".into(), "GTA5_Enhanced.exe".into(), "FiveM.exe".into(), "FiveM_bXXXX_GTAProcess.exe".into()],
+            display_name: gta_display_name.into(),
+            executable_names: gta_executables,
             preferred_strategy: "native_first".into(),
             deadzone_left: 0.08, deadzone_right: 0.08,
             invert_x: false, invert_y: false,

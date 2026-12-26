@@ -5,9 +5,12 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+use std::io::Read;
+use std::path::Path;
 use std::sync::{OnceLock, RwLock};
 
 pub const REFERENCE_SCHEMA_VERSION: u32 = 1;
+pub const MAX_REFERENCE_DATABASE_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -69,6 +72,44 @@ pub struct ImportReport {
     pub edition: GameEdition,
 }
 
+pub fn read_reference_database(
+    path: &Path,
+    expected_edition: GameEdition,
+) -> Result<VehicleReferenceDatabase, String> {
+    let file = std::fs::File::open(path)
+        .map_err(|error| format!("Vehicle reference database could not be opened: {error}"))?;
+    let metadata = file.metadata()
+        .map_err(|error| format!("Vehicle reference database metadata could not be read: {error}"))?;
+    if metadata.len() > MAX_REFERENCE_DATABASE_BYTES {
+        return Err(format!(
+            "Vehicle reference database exceeds the {} MiB safety limit.",
+            MAX_REFERENCE_DATABASE_BYTES / (1024 * 1024)
+        ));
+    }
+
+    // Bound the actual read as well as the metadata check to avoid a growth
+    // race replacing a small file with an unbounded one between the two.
+    let mut bytes = Vec::with_capacity(metadata.len().min(MAX_REFERENCE_DATABASE_BYTES) as usize);
+    file.take(MAX_REFERENCE_DATABASE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("Vehicle reference database could not be read: {error}"))?;
+    if bytes.len() as u64 > MAX_REFERENCE_DATABASE_BYTES {
+        return Err(format!(
+            "Vehicle reference database exceeds the {} MiB safety limit.",
+            MAX_REFERENCE_DATABASE_BYTES / (1024 * 1024)
+        ));
+    }
+    let raw = String::from_utf8(bytes)
+        .map_err(|error| format!("Vehicle reference database is not valid UTF-8: {error}"))?;
+    let database: VehicleReferenceDatabase = serde_json::from_str(&raw)
+        .map_err(|error| format!("Vehicle reference database is invalid JSON: {error}"))?;
+    if database.edition != expected_edition {
+        return Err("Stored reference edition mismatch.".into());
+    }
+    database.validate()?;
+    Ok(database)
+}
+
 impl VehicleReferenceDatabase {
     pub fn validate(&self) -> Result<ImportReport, String> {
         if self.schema_version != REFERENCE_SCHEMA_VERSION {
@@ -76,6 +117,13 @@ impl VehicleReferenceDatabase {
         }
         if self.vehicles.len() > 20_000 {
             return Err("Vehicle reference import exceeds the 20,000 vehicle safety limit.".into());
+        }
+
+        if self.source_files.len() > 8 {
+            return Err("Vehicle reference database contains too many source files.".into());
+        }
+        if self.source_build.as_ref().is_some_and(|value| value.len() > 128) {
+            return Err("Vehicle reference source build label is too long.".into());
         }
 
         let mut keys = HashSet::with_capacity(self.vehicles.len());
@@ -93,14 +141,18 @@ impl VehicleReferenceDatabase {
         }
         for vehicle in &self.vehicles {
             let model = vehicle.model_name.trim();
-            if model.is_empty() || model.len() > 96 {
-                return Err("Vehicle modelName is empty or too long.".into());
+            if model.is_empty() || vehicle.model_name.len() > 96
+                || vehicle.model_name != model {
+                return Err("Vehicle modelName is empty, padded, or too long.".into());
             }
             if !keys.insert(model.to_ascii_lowercase()) {
                 return Err(format!("Duplicate vehicle modelName: {model}"));
             }
-            if vehicle.handling_id.as_ref().is_some_and(|v| v.trim().is_empty() || v.len() > 96) {
-                return Err(format!("Invalid handlingId for {model}"));
+            if vehicle.handling_id.as_ref().is_some_and(|v| v.trim().is_empty() || v.len() > 96)
+                || vehicle.display_name.as_ref().is_some_and(|v| v.trim().is_empty() || v.len() > 128)
+                || vehicle.vehicle_class.as_ref().is_some_and(|v| v.trim().is_empty() || v.len() > 64)
+                || vehicle.audio_name_hash.as_ref().is_some_and(|v| v.trim().is_empty() || v.len() > 96) {
+                return Err(format!("Invalid or oversized metadata field for {model}"));
             }
             if let Some(handling) = &vehicle.handling {
                 validate_handling(model, handling)?;
@@ -273,6 +325,46 @@ mod tests {
         assert_eq!(report.vehicles, 1);
         assert_eq!(report.with_handling, 1);
         assert_eq!(report.edition, GameEdition::Legacy);
+    }
+
+    #[test]
+    fn rejects_reference_database_over_the_bounded_file_size() {
+        let path = std::env::temp_dir().join(format!(
+            "controller-hub-reference-oversize-{}-{}.json",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(MAX_REFERENCE_DATABASE_BYTES + 1).unwrap();
+        drop(file);
+        let error = read_reference_database(&path, GameEdition::Legacy).unwrap_err();
+        assert!(error.contains("safety limit"));
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn rejects_oversized_raw_and_optional_vehicle_metadata_fields() {
+        let mut db = sample();
+        db.vehicles[0].model_name = format!("adder{}", " ".repeat(128));
+        assert!(db.validate().unwrap_err().contains("modelName"));
+
+        let mut db = sample();
+        db.vehicles[0].display_name = Some(" ".repeat(129));
+        assert!(db.validate().unwrap_err().contains("metadata field"));
+
+        let mut db = sample();
+        db.source_files = (0..9).map(|index| SourceFile {
+            file_name: format!("source-{index}.meta"),
+            sha256: None,
+        }).collect();
+        assert!(db.validate().unwrap_err().contains("too many source files"));
+    }
+
+    #[test]
+    fn rejects_padded_model_names_that_would_not_hash_or_lookup_canonically() {
+        let mut db = sample();
+        db.vehicles[0].model_name = " adder ".into();
+        assert!(db.validate().unwrap_err().contains("padded"));
     }
 
     #[test]

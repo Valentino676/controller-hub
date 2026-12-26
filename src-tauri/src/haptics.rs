@@ -186,7 +186,10 @@ impl HapticEngine {
             return EnqueueResult::Expired;
         }
         if self.last_event.is_some_and(|(kind, at)| {
-            kind == event.kind && event_at_ms.saturating_sub(at) <= DEDUP_WINDOW.as_millis() as u64
+            // Events from independent adapters can arrive out of timestamp order.
+            // Saturating subtraction treated every older event as a zero-ms
+            // duplicate, even when it was hundreds of milliseconds apart.
+            kind == event.kind && event_at_ms.abs_diff(at) <= DEDUP_WINDOW.as_millis() as u64
         }) {
             return EnqueueResult::Duplicate;
         }
@@ -437,6 +440,24 @@ mod tests {
         assert_eq!(engine.push(event(HapticEventKind::WeaponFire, 0.5, 10), 10), EnqueueResult::Accepted);
         assert_eq!(engine.push(event(HapticEventKind::WeaponFire, 0.5, 20), 20), EnqueueResult::Duplicate);
         assert_eq!(engine.pending_len(), 1);
+    }
+
+    #[test]
+    fn out_of_order_events_are_only_deduplicated_inside_the_time_window() {
+        let mut engine = enabled_engine();
+        assert_eq!(
+            engine.push(event(HapticEventKind::Impact, 0.7, 500), 500),
+            EnqueueResult::Accepted,
+        );
+        assert_eq!(
+            engine.push(event(HapticEventKind::Impact, 0.8, 300), 500),
+            EnqueueResult::Accepted,
+        );
+        assert_eq!(
+            engine.push(event(HapticEventKind::Impact, 0.9, 320), 500),
+            EnqueueResult::Duplicate,
+        );
+        assert_eq!(engine.pending_len(), 2);
     }
 
     #[test]

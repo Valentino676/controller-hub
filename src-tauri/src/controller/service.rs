@@ -6,7 +6,7 @@ use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use serde::Serialize;
 use super::model::HidLatencyMetrics;
 use crate::haptics::{HapticEngine, HapticEvent, HapticEventKind, HapticLearningContext, HapticOutput, HapticProfile};
@@ -15,7 +15,7 @@ use crate::games::event_core::AcceptedGameEvent;
 use super::output_worker::{OutputCommand, OutputWorkerHandle};
 
 #[cfg(target_os = "windows")]
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 
 
 #[derive(Clone)]
@@ -546,7 +546,8 @@ impl ControllerService {
         let (guard, _) = changed
             .wait_timeout_while(guard, timeout, |current| {
                 current.as_ref().is_none_or(|(_, received_at)| {
-                    last_seen.is_some_and(|seen| *received_at <= seen)
+                    received_at.elapsed() > Duration::from_millis(250)
+                        || last_seen.is_some_and(|seen| *received_at <= seen)
                 })
             })
             .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -568,7 +569,16 @@ impl ControllerService {
     pub fn state(&self) -> Result<ControllerState, String> {
         // UI polling reads an immutable snapshot. It never waits behind HID discovery,
         // device I/O or output-report operations on the worker thread.
-        Ok(self.state_cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone())
+        let mut snapshot = self.state_cache.lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+        let report_is_fresh = self.latest_report.0.lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .is_some_and(|(_, received_at)| received_at.elapsed() <= Duration::from_millis(250));
+        if !report_is_fresh {
+            snapshot.input = None;
+        }
+        Ok(snapshot)
     }
 
     pub fn latency_metrics(&self) -> HidLatencyMetrics {
@@ -610,6 +620,13 @@ impl ControllerService {
     /// Apply the persisted UI profile to the isolated haptic evaluator.
     pub fn set_haptic_profile(&self, enabled: bool, intensity_percent: u8) -> Result<(), String> {
         if intensity_percent > 100 { return Err("Haptik-Intensität muss zwischen 0 und 100 liegen.".into()); }
+        // Complete the physical safety reset before publishing the disabled
+        // profile. If the HID output worker is unavailable, keep the previous
+        // logical profile rather than reporting a partially applied change.
+        if !enabled {
+            self.output.set_vehicle_triggers(0, 0)
+                .map_err(|error| format!("Trigger-Reset beim Deaktivieren fehlgeschlagen: {error}"))?;
+        }
         self.haptics.set_profile(HapticProfile {
             enabled,
             intensity: f32::from(intensity_percent) / 100.0,
@@ -617,10 +634,6 @@ impl ControllerService {
         })?;
         self.haptics_enabled.store(enabled, Ordering::Release);
         self.haptics_intensity.store(intensity_percent, Ordering::Release);
-        if !enabled {
-            self.output.set_vehicle_triggers(0, 0)
-                .map_err(|error| format!("Trigger-Reset beim Deaktivieren fehlgeschlagen: {error}"))?;
-        }
         Ok(())
     }
 
@@ -741,6 +754,12 @@ impl ControllerService {
         self.output.set_vehicle_triggers(throttle, brake)
     }
 
+    /// Forward game-originated XInput vibration directly to the physical
+    /// DualSense output worker. This bypasses the Haptic Intelligence queue.
+    pub fn forward_game_rumble(&self, left: u8, right: u8) -> Result<(), String> {
+        self.output.set_game_rumble(left, right)
+    }
+
     pub fn test_rumble(&self) -> Result<(), String> {
         let (reply, response) = mpsc::sync_channel(1);
         self.output
@@ -782,10 +801,22 @@ fn worker_loop(
             // A rumble/trigger write must never sit in front of a pending HID read.
             runtime.tick();
 
-            match receiver.try_recv() {
-                Ok(WorkerCommand::Shutdown) => break,
-                Err(mpsc::TryRecvError::Empty) => {}
-                Err(mpsc::TryRecvError::Disconnected) => break,
+            // When no controller is attached, read_input_report() returns
+            // immediately. Park briefly between scans instead of spinning at
+            // full CPU while waiting for a device. Active HID reads retain
+            // their short timeout and are never delayed by this idle wait.
+            if let Some(wait) = worker_idle_wait(runtime.has_active_device()) {
+                match receiver.recv_timeout(wait) {
+                    Ok(WorkerCommand::Shutdown) => break,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            } else {
+                match receiver.try_recv() {
+                    Ok(WorkerCommand::Shutdown) => break,
+                    Err(mpsc::TryRecvError::Empty) => {}
+                    Err(mpsc::TryRecvError::Disconnected) => break,
+                }
             }
         }
         #[cfg(not(target_os = "windows"))]
@@ -802,6 +833,20 @@ fn worker_loop(
 
         *state_cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = runtime.state();
     }
+}
+
+const HID_NO_DEVICE_IDLE_WAIT: Duration = Duration::from_millis(50);
+// DualSense USB reports arrive at up to 250 Hz. A 4 ms blocking HID read
+// preserves that cadence while preventing a 1 ms timeout/retry wake-up loop.
+const HID_INPUT_READ_TIMEOUT_MS: i32 = 4;
+
+fn worker_idle_wait(active_device: bool) -> Option<Duration> {
+    (!active_device).then_some(HID_NO_DEVICE_IDLE_WAIT)
+}
+
+#[cfg(target_os = "windows")]
+fn remember_device_path(seen: &mut HashSet<CString>, path: &CStr) -> bool {
+    seen.insert(path.to_owned())
 }
 
 struct HidRuntime {
@@ -855,6 +900,11 @@ impl HidRuntime {
         }
     }
 
+    #[cfg(target_os = "windows")]
+    fn has_active_device(&self) -> bool {
+        self.active_device.is_some()
+    }
+
     fn state(&self) -> ControllerState {
         ControllerState {
             devices: self.devices.clone(),
@@ -901,7 +951,7 @@ impl HidRuntime {
             api.refresh_devices().map_err(|error| error.to_string())?;
 
             let mut found = Vec::new();
-            let mut seen = std::collections::HashSet::new();
+            let mut seen = HashSet::new();
             let mut selected = None;
 
             for info in api.device_list() {
@@ -925,7 +975,8 @@ impl HidRuntime {
                     continue;
                 }
 
-                if !seen.insert((product_id, info.interface_number())) {
+                let device_path = info.path().to_owned();
+                if !remember_device_path(&mut seen, info.path()) {
                     continue;
                 }
 
@@ -941,7 +992,7 @@ impl HidRuntime {
                 });
 
                 if selected.is_none() {
-                    selected = Some((info.path().to_owned(), product_id));
+                    selected = Some((device_path, product_id));
                 }
             }
 
@@ -961,6 +1012,14 @@ impl HidRuntime {
         };
 
         self.devices = found;
+        if self.devices.len() > 1 {
+            self.clear_active_device();
+            self.last_error = Some(
+                "Mehrere DualSense-Controller wurden erkannt. Diese Version verarbeitet derzeit nur einen aktiven Controller; bitte bis zur expliziten Geräteauswahl nur einen Controller angeschlossen lassen.".into(),
+            );
+            crate::diagnostics::record_async("hid", "multiple_dualsense_devices_detected_fail_closed");
+            return;
+        }
         self.last_error = None;
         crate::diagnostics::record_async(
             "hid",
@@ -1027,7 +1086,7 @@ impl HidRuntime {
 
             let mut buffer = [0u8; 128];
             device
-                .read_timeout(&mut buffer, 1)
+                .read_timeout(&mut buffer, HID_INPUT_READ_TIMEOUT_MS)
                 .map(|count| (count, buffer))
                 .map_err(|error| error.to_string())
         };
@@ -1050,6 +1109,10 @@ impl HidRuntime {
             }
             Err(error) => {
                 self.last_error = Some(format!("DualSense-Eingabe fehlgeschlagen: {error}"));
+                // A failed read invalidates the previously enumerated device
+                // snapshot as well as the active handle. Do not report a stale
+                // controller as connected while the immediate rescan is pending.
+                self.devices.clear();
                 self.clear_active_device();
                 self.next_scan = Instant::now();
             }
@@ -1161,8 +1224,11 @@ fn parse_input_report(data: &[u8], bus: hidapi::BusType) -> Option<ControllerInp
 
 #[cfg(test)]
 mod tests {
-    use super::{ControllerService, LatencyAccumulator};
+    use super::{worker_idle_wait, ControllerService, LatencyAccumulator, HID_INPUT_READ_TIMEOUT_MS};
+    use std::collections::HashSet;
+    use std::ffi::CStr;
     use std::thread;
+    use std::time::Duration;
 
     fn completion(delivered: bool, context: Option<crate::haptics::HapticLearningContext>) -> super::HapticOutputCompletion {
         super::HapticOutputCompletion {
@@ -1188,6 +1254,18 @@ mod tests {
             event_type: "player.damage".into(),
             effective_confidence: 0.9,
         }
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn identical_controller_models_on_distinct_hid_paths_are_not_deduplicated() {
+        let mut seen = HashSet::new();
+        let first = CStr::from_bytes_with_nul(b"HID\\VID_054C&PID_0CE6&MI_03\\7&ONE\0").unwrap();
+        let second = CStr::from_bytes_with_nul(b"HID\\VID_054C&PID_0CE6&MI_03\\7&TWO\0").unwrap();
+        assert!(super::remember_device_path(&mut seen, first));
+        assert!(super::remember_device_path(&mut seen, second));
+        assert!(!super::remember_device_path(&mut seen, first));
+        assert_eq!(seen.len(), 2);
     }
 
     #[test]
@@ -1380,6 +1458,13 @@ mod tests {
     }
 
     #[test]
+    fn hid_worker_uses_report_cadence_timeout_and_parks_without_a_device() {
+        assert_eq!(HID_INPUT_READ_TIMEOUT_MS, 4);
+        assert_eq!(worker_idle_wait(false), Some(Duration::from_millis(50)));
+        assert_eq!(worker_idle_wait(true), None);
+    }
+
+    #[test]
     fn one_worker_services_parallel_status_requests() {
         let service = ControllerService::new().expect("worker should start");
 
@@ -1429,6 +1514,30 @@ mod tests {
 
         assert_eq!(metrics.forward_ages_us.len(), LatencyAccumulator::MAX_STAGE_SAMPLES);
         assert_eq!(metrics.pipe_write_durations_us.len(), LatencyAccumulator::MAX_STAGE_SAMPLES);
+    }
+
+    #[test]
+    fn report_waiter_does_not_spin_on_an_expired_cached_report() {
+        use std::time::{Duration, Instant};
+
+        let service = ControllerService::new().expect("worker should start");
+        let stale_report = [0x01; 64];
+        *service.latest_report.0.lock().unwrap() =
+            Some((stale_report, Instant::now() - Duration::from_secs(1)));
+
+        let publisher = service.clone();
+        let waiter = thread::spawn(move || {
+            publisher.wait_for_input_report_with_age(None, Duration::from_secs(1))
+        });
+        thread::sleep(Duration::from_millis(20));
+        let fresh_report = [0x02; 64];
+        let received_at = Instant::now();
+        *service.latest_report.0.lock().unwrap() = Some((fresh_report, received_at));
+        service.latest_report.1.notify_one();
+
+        let received = waiter.join().expect("waiter thread should finish")
+            .expect("fresh report should wake waiter");
+        assert_eq!(received.0, fresh_report);
     }
 
     #[test]

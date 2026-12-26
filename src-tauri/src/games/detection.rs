@@ -2,97 +2,134 @@ use super::profile::GameProfile;
 
 #[cfg(target_os = "windows")]
 pub fn detect_running_profile(profiles: &[GameProfile]) -> Result<Option<GameProfile>, String> {
-    let mut command = std::process::Command::new("tasklist");
-    command.args(["/FO", "CSV", "/NH"]);
-    // A GUI application must not flash a console window every time process
-    // detection runs. CREATE_NO_WINDOW keeps this helper process invisible.
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
-    use std::process::Stdio;
-    use std::time::{Duration, Instant};
-
-    // tasklist is an external Windows process. Never let a stalled process
-    // accumulate indefinitely in Tauri's blocking thread pool.
-    let mut child = command
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| format!("Windows-Prozessliste konnte nicht gestartet werden: {error}"))?;
-    let deadline = Instant::now() + Duration::from_secs(2);
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(25));
-            }
-            Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("Zeitüberschreitung beim Lesen der Windows-Prozessliste (2 Sekunden).".into());
-            }
-            Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!("Windows-Prozessliste konnte nicht überwacht werden: {error}"));
-            }
-        }
-    }
-    let output = child
-        .wait_with_output()
-        .map_err(|error| format!("Windows-Prozessliste konnte nicht gelesen werden: {error}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "Windows-Prozessliste meldet Fehler: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let processes: Vec<String> = stdout
-        .lines()
-        .filter_map(|line| {
-            let row = line.trim().trim_matches('"');
-            let name = row.split("\",\"").next()?.trim();
-            (!name.is_empty()).then(|| name.to_ascii_lowercase())
-        })
-        .collect();
-
-    Ok(find_profile_for_processes(profiles, &processes))
+    let processes = super::process_lifecycle_adapter::enumerate_running_processes()?;
+    let names = processes.into_iter()
+        .map(|process| process.executable.to_ascii_lowercase())
+        .collect::<Vec<_>>();
+    Ok(find_profile_for_processes(profiles, &names))
 }
 
+
 #[cfg(target_os = "windows")]
-pub fn is_fivem_running() -> Result<bool, String> {
-    use std::{os::windows::process::CommandExt, process::Stdio, time::{Duration, Instant}};
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let mut child = std::process::Command::new("tasklist")
-        .args(["/FO", "CSV", "/NH"]).creation_flags(CREATE_NO_WINDOW)
-        .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
-        .map_err(|error| format!("FiveM-Prozess konnte nicht geprüft werden: {error}"))?;
-    let deadline = Instant::now() + Duration::from_secs(2);
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(25)),
-            Ok(None) => { let _ = child.kill(); let _ = child.wait(); return Err("Zeitüberschreitung bei der FiveM-Prozesserkennung.".into()); }
-            Err(error) => { let _ = child.kill(); let _ = child.wait(); return Err(format!("FiveM-Prozessstatus konnte nicht geprüft werden: {error}")); }
+pub fn detect_running_compatibility_target(
+    backend_available: bool,
+    profiles: &[GameProfile],
+) -> Result<Option<super::compatibility::RunningCompatibilityTarget>, String> {
+    let processes = super::process_lifecycle_adapter::enumerate_running_processes()?;
+    let mut executables = processes.into_iter()
+        .map(|process| process.executable.to_ascii_lowercase())
+        .collect::<Vec<_>>();
+    executables.sort_by_key(|name| {
+        if name.eq_ignore_ascii_case("gtaiv.exe") || name.eq_ignore_ascii_case("gtaiv_eflc.exe") { 1 }
+        else { 2 }
+    });
+    Ok(resolve_compatibility_target_for_processes(
+        profiles,
+        &executables,
+        backend_available,
+    ))
+}
+
+
+fn resolve_compatibility_target_for_processes(
+    profiles: &[GameProfile],
+    executables: &[String],
+    backend_available: bool,
+) -> Option<super::compatibility::RunningCompatibilityTarget> {
+    let mut matched = Vec::new();
+    for executable in executables {
+        let support = super::compatibility::native_support_for_executable(executable);
+        if support != super::compatibility::NativeSupport::Unknown {
+            matched.push((
+                executable.clone(),
+                super::compatibility::decide(support, backend_available),
+            ));
+            continue;
+        }
+
+        // Resolve every unknown running executable independently. Looking up
+        // just the first matching profile can miss conflicting routes when
+        // several games are open at once.
+        let matching_profiles = profiles.iter().filter(|profile| {
+            profile.executable_names.iter().any(|pattern| {
+                !pattern.eq_ignore_ascii_case("steam.exe") &&
+                    executable_matches(pattern, executable)
+            })
+        }).collect::<Vec<_>>();
+
+        match matching_profiles.as_slice() {
+            [] => {}
+            [profile] => matched.push((
+                format!("{} ({})", profile.display_name, executable),
+                profile_fallback_decision(profile, backend_available),
+            )),
+            _ => matched.push((
+                executable.clone(),
+                super::compatibility::CompatibilityDecision {
+                    strategy: super::compatibility::InputStrategy::Unsupported,
+                    reason: "Mehrere Spielprofile passen auf denselben Prozess. XInput bleibt zur Vermeidung doppelter Eingaben deaktiviert.".into(),
+                    may_show_playstation_glyphs: false,
+                },
+            )),
         }
     }
-    let output = child.wait_with_output().map_err(|error| format!("FiveM-Prozessliste konnte nicht gelesen werden: {error}"))?;
-    if !output.status.success() { return Err(format!("Windows-Prozessliste meldet einen Fehler: {}", String::from_utf8_lossy(&output.stderr).trim())); }
-    let processes: Vec<String> = String::from_utf8_lossy(&output.stdout).lines().filter_map(|line| {
-        let row = line.trim().trim_matches('"');
-        let name = row.split("\",\"").next()?.trim();
-        (!name.is_empty()).then(|| name.to_ascii_lowercase())
-    }).collect();
-    Ok(processes.iter().any(|name| name.starts_with("fivem_b") && name.ends_with("_gtaprocess.exe")))
+    choose_compatibility_target(matched)
+}
+
+fn profile_fallback_decision(
+    profile: &GameProfile,
+    backend_available: bool,
+) -> super::compatibility::CompatibilityDecision {
+    if profile.preferred_strategy == "compatibility" {
+        super::compatibility::decide(
+            super::compatibility::NativeSupport::VerifiedGenericOnly,
+            backend_available,
+        )
+    } else {
+        super::compatibility::CompatibilityDecision {
+            strategy: super::compatibility::InputStrategy::Unsupported,
+            reason: "Für dieses Spiel gibt es noch keinen verifizierten nativen DualSense-Katalogeintrag. Das Profil bevorzugt native Eingabe; XInput bleibt zur Vermeidung doppelter Controller-Eingaben deaktiviert. Stelle das Profil bei Bedarf ausdrücklich auf Kompatibilitätsmodus.".into(),
+            may_show_playstation_glyphs: false,
+        }
+    }
+}
+
+fn choose_compatibility_target(
+    mut matched: Vec<(String, super::compatibility::CompatibilityDecision)>,
+) -> Option<super::compatibility::RunningCompatibilityTarget> {
+    if matched.is_empty() {
+        return None;
+    }
+
+    // Multiple running games can request different input routes. Choosing the
+    // first tasklist row would make routing dependent on process-list order.
+    // Fail closed instead: the frontend stops virtual XInput for ambiguity.
+    let first_strategy = matched[0].1.strategy.clone();
+    if matched.iter().any(|(_, decision)| decision.strategy != first_strategy) {
+        let names = matched.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", ");
+        return Some(super::compatibility::RunningCompatibilityTarget {
+            executable: names,
+            strategy: super::compatibility::InputStrategy::Unsupported,
+            reason: "Mehrere erkannte Spiele verlangen unterschiedliche Eingabestrategien. XInput wird zur Vermeidung doppelter Eingaben nicht automatisch gestartet.".into(),
+        });
+    }
+
+    matched.sort_by(|left, right| left.0.to_ascii_lowercase().cmp(&right.0.to_ascii_lowercase()));
+    let (executable, decision) = matched.remove(0);
+    Some(super::compatibility::RunningCompatibilityTarget {
+        executable,
+        strategy: decision.strategy,
+        reason: decision.reason,
+    })
 }
 
 #[cfg(not(target_os = "windows"))]
-pub fn is_fivem_running() -> Result<bool, String> { Ok(false) }
+pub fn detect_running_compatibility_target(
+    _backend_available: bool,
+    _profiles: &[GameProfile],
+) -> Result<Option<super::compatibility::RunningCompatibilityTarget>, String> {
+    Ok(None)
+}
 
 #[cfg(not(target_os = "windows"))]
 pub fn detect_running_profile(_profiles: &[GameProfile]) -> Result<Option<GameProfile>, String> {
@@ -100,36 +137,25 @@ pub fn detect_running_profile(_profiles: &[GameProfile]) -> Result<Option<GamePr
 }
 
 fn find_profile_for_processes(profiles: &[GameProfile], processes: &[String]) -> Option<GameProfile> {
-    let mut candidates: Vec<(&GameProfile, &str)> = profiles
-        .iter()
-        .flat_map(|profile| {
-            profile.executable_names.iter().map(move |name| (profile, name.as_str()))
+    // Resolve every running executable, not just the first matching pattern.
+    // If more than one profile claims any active process set, the UI must not
+    // silently display an arbitrary profile based on saved-profile order.
+    let mut matching_profiles = profiles.iter().filter(|profile| {
+        profile.executable_names.iter().any(|pattern| {
+            !pattern.eq_ignore_ascii_case("steam.exe")
+                && processes.iter().any(|process| executable_matches(pattern, process))
         })
-        // Launcher processes are intentionally ignored: Steam remains open
-        // while unrelated games run and must not steal their active profile.
-        .filter(|(_, pattern)| !pattern.eq_ignore_ascii_case("steam.exe"))
-        .collect();
+    });
 
-    candidates.sort_by_key(|(_, pattern)| std::cmp::Reverse(pattern.len()));
-
-    for (profile, pattern) in &candidates {
-        if processes.iter().any(|process| executable_matches(pattern, process)) {
-            return Some((**profile).clone());
-        }
+    let selected = matching_profiles.next()?;
+    if matching_profiles.next().is_some() {
+        return None;
     }
-    None
+    Some(selected.clone())
 }
 
 fn executable_matches(pattern: &str, process: &str) -> bool {
-    let pattern = pattern.to_ascii_lowercase();
-    let process = process.to_ascii_lowercase();
-    if let Some((prefix, suffix)) = pattern.split_once("xxxx") {
-        return process.starts_with(prefix) && process.ends_with(suffix);
-    }
-    if let Some((prefix, suffix)) = pattern.split_once('*') {
-        return process.starts_with(prefix) && process.ends_with(suffix);
-    }
-    pattern == process
+    super::profile::executable_matches(pattern, process)
 }
 
 #[cfg(test)]
@@ -139,26 +165,37 @@ mod tests {
 
     #[test]
     fn matches_exact_executable_names_case_insensitively() {
-        assert!(executable_matches("FiveM.exe", "fivem.EXE"));
-        assert!(!executable_matches("GTA5.exe", "FiveM.exe"));
+        assert!(executable_matches("SAMPLE.exe", "sample.EXE"));
+        assert!(!executable_matches("GTA5.exe", "sample.EXE"));
     }
 
     #[test]
-    fn supports_fivem_build_wildcard_and_ignores_steam_launcher() {
-        let profiles = default_profiles();
-        let detected = find_profile_for_processes(
-            &profiles,
-            &["steam.exe".into(), "FiveM_b3095_GTAProcess.exe".into()],
-        );
-        assert_eq!(detected.map(|profile| profile.id), Some("gta-v".into()));
+    fn overlapping_profiles_for_one_process_do_not_select_an_arbitrary_profile() {
+        let mut first = default_profiles().remove(0);
+        first.id = "first-profile".into();
+        first.executable_names = vec!["custom-game.exe".into()];
+        let mut second = first.clone();
+        second.id = "second-profile".into();
+
+        assert!(find_profile_for_processes(
+            &[first, second],
+            &["custom-game.exe".into()],
+        ).is_none());
     }
 
     #[test]
-    fn recognizes_fivem_game_process_names() {
-        let matches = |name: &str| { let name = name.to_ascii_lowercase(); name.starts_with("fivem_b") && name.ends_with("_gtaprocess.exe") };
-        assert!(matches("FiveM_b3095_GTAProcess.exe"));
-        assert!(!matches("FiveM.exe"));
-        assert!(!matches("GTA5.exe"));
+    fn multiple_running_game_profiles_do_not_select_the_first_profile() {
+        let mut first = default_profiles().remove(0);
+        first.id = "first-profile".into();
+        first.executable_names = vec!["first-game.exe".into()];
+        let mut second = first.clone();
+        second.id = "second-profile".into();
+        second.executable_names = vec!["second-game.exe".into()];
+
+        assert!(find_profile_for_processes(
+            &[first, second],
+            &["first-game.exe".into(), "second-game.exe".into()],
+        ).is_none());
     }
 
     #[test]
@@ -169,59 +206,117 @@ mod tests {
 }
 
 
-/// Returns the PID of the actual FiveM GTA process (not the launcher).
-#[cfg(target_os = "windows")]
-pub fn find_fivem_process_id() -> Result<Option<u32>, String> {
-    use std::{os::windows::process::CommandExt, process::Stdio, time::{Duration, Instant}};
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let mut child = std::process::Command::new("tasklist")
-        .args(["/FO", "CSV", "/NH"]).creation_flags(CREATE_NO_WINDOW)
-        .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
-        .map_err(|e| format!("FiveM-Prozessliste konnte nicht gestartet werden: {e}"))?;
-    let deadline = Instant::now() + Duration::from_secs(2);
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
-            Ok(None) => { let _ = child.kill(); let _ = child.wait(); return Err("Zeitüberschreitung bei der FiveM-Prozesserkennung.".into()); }
-            Err(e) => { let _ = child.kill(); let _ = child.wait(); return Err(format!("FiveM-Prozessstatus konnte nicht geprüft werden: {e}")); }
+#[cfg(test)]
+mod compatibility_route_tests {
+    use super::choose_compatibility_target;
+    use crate::games::compatibility::{CompatibilityDecision, InputStrategy};
+
+    fn decision(strategy: InputStrategy) -> CompatibilityDecision {
+        CompatibilityDecision {
+            strategy,
+            reason: "test".into(),
+            may_show_playstation_glyphs: false,
         }
     }
-    let output = child.wait_with_output().map_err(|e| format!("FiveM-Prozessliste konnte nicht gelesen werden: {e}"))?;
-    if !output.status.success() {
-        return Err(format!("Windows-Prozessliste meldet einen Fehler: {}", String::from_utf8_lossy(&output.stderr).trim()));
+
+    #[test]
+    fn conflicting_running_game_routes_fail_closed() {
+        let selected = choose_compatibility_target(vec![
+            ("native.exe".into(), decision(InputStrategy::NativeDualSense)),
+            ("legacy.exe".into(), decision(InputStrategy::XInputCompatibility)),
+        ]).expect("matched targets");
+        assert_eq!(selected.strategy, InputStrategy::Unsupported);
+        assert!(selected.reason.contains("unterschiedliche Eingabestrategien"));
     }
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    Ok(stdout.lines().filter_map(parse_tasklist_csv_row)
-        .find(|(name, _)| {
-            let name = name.to_ascii_lowercase();
-            name.starts_with("fivem_b") && name.ends_with("_gtaprocess.exe")
-        }).map(|(_, pid)| pid))
+
+    #[test]
+    fn multiple_games_with_same_route_keep_that_route() {
+        let selected = choose_compatibility_target(vec![
+            ("legacy-b.exe".into(), decision(InputStrategy::XInputCompatibility)),
+            ("legacy-a.exe".into(), decision(InputStrategy::XInputCompatibility)),
+        ]).expect("matched targets");
+        assert_eq!(selected.strategy, InputStrategy::XInputCompatibility);
+        assert_eq!(selected.executable, "legacy-a.exe");
+    }
+
+    #[test]
+    fn no_verified_game_returns_no_route() {
+        assert!(choose_compatibility_target(Vec::new()).is_none());
+    }
 }
 
-#[cfg(not(target_os = "windows"))]
-pub fn find_fivem_process_id() -> Result<Option<u32>, String> { Ok(None) }
-
-fn parse_tasklist_csv_row(line: &str) -> Option<(String, u32)> {
-    let mut fields = line.split("\",\"");
-    let name = fields.next()?.trim_start_matches('"').trim().to_owned();
-    let pid = fields.next()?.trim().trim_matches('"').parse::<u32>().ok()?;
-    (!name.is_empty() && pid > 0).then_some((name, pid))
-}
 
 #[cfg(test)]
-mod process_id_tests {
-    use super::parse_tasklist_csv_row;
-    #[test]
-    fn parses_fivem_process_and_pid() {
-        assert_eq!(
-            parse_tasklist_csv_row("\"FiveM_b3095_GTAProcess.exe\",\"1234\",\"Console\",\"1\",\"1,234 K\""),
-            Some(("FiveM_b3095_GTAProcess.exe".into(), 1234))
-        );
+mod profile_route_tests {
+    use super::{profile_fallback_decision, resolve_compatibility_target_for_processes};
+    use crate::games::{compatibility::InputStrategy, profile::GameProfile};
+
+    fn profile(preferred_strategy: &str) -> GameProfile {
+        GameProfile {
+            id: "custom-game".into(),
+            display_name: "Custom Game".into(),
+            executable_names: vec!["custom-game.exe".into()],
+            preferred_strategy: preferred_strategy.into(),
+            deadzone_left: 0.08,
+            deadzone_right: 0.08,
+            invert_x: false,
+            invert_y: false,
+            audio_capture_enabled: false,
+        }
     }
+
     #[test]
-    fn rejects_invalid_or_zero_pid() {
-        assert_eq!(parse_tasklist_csv_row("\"FiveM.exe\",\"abc\""), None);
-        assert_eq!(parse_tasklist_csv_row("\"FiveM.exe\",\"0\""), None);
+    fn multiple_unknown_running_games_resolve_each_profile_before_route_selection() {
+        let profiles = vec![
+            profile("native_first"),
+            GameProfile {
+                id: "other-game".into(),
+                display_name: "Other Game".into(),
+                executable_names: vec!["other-game.exe".into()],
+                preferred_strategy: "compatibility".into(),
+                deadzone_left: 0.08,
+                deadzone_right: 0.08,
+                invert_x: false,
+                invert_y: false,
+                audio_capture_enabled: false,
+            },
+        ];
+        let target = resolve_compatibility_target_for_processes(
+            &profiles,
+            &["custom-game.exe".into(), "other-game.exe".into()],
+            true,
+        ).unwrap();
+        assert_eq!(target.strategy, InputStrategy::Unsupported);
+        assert!(target.reason.contains("unterschiedliche Eingabestrategien"));
+    }
+
+    #[test]
+    fn overlapping_profiles_for_one_process_fail_closed() {
+        let profiles = vec![profile("native_first"), profile("compatibility")];
+        let target = resolve_compatibility_target_for_processes(
+            &profiles,
+            &["custom-game.exe".into()],
+            true,
+        ).unwrap();
+        assert_eq!(target.strategy, InputStrategy::Unsupported);
+        assert!(target.reason.contains("Mehrere Spielprofile"));
+    }
+
+    #[test]
+    fn native_first_profile_blocks_unverified_xinput() {
+        let decision = profile_fallback_decision(&profile("native_first"), true);
+        assert_eq!(decision.strategy, InputStrategy::Unsupported);
+    }
+
+    #[test]
+    fn explicit_compatibility_profile_selects_xinput() {
+        let decision = profile_fallback_decision(&profile("compatibility"), true);
+        assert_eq!(decision.strategy, InputStrategy::XInputCompatibility);
+    }
+
+    #[test]
+    fn compatibility_profile_reports_missing_backend() {
+        let decision = profile_fallback_decision(&profile("compatibility"), false);
+        assert_eq!(decision.strategy, InputStrategy::Unsupported);
     }
 }

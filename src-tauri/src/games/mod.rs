@@ -2,22 +2,37 @@ pub mod compatibility;
 pub mod profile;
 pub mod detection;
 pub mod audio_features;
+#[cfg(feature = "fivem-telemetry")]
 pub mod audio_source_attribution;
 pub mod process_audio;
 pub mod process_audio_adapter;
-pub mod telemetry;
-pub mod vehicle_learning;
 
+// FiveM-only telemetry and vehicle-learning implementation. The universal
+// controller core does not compile or link these modules in stable XInput builds.
+#[cfg(feature = "fivem-telemetry")]
 pub mod telemetry_runtime;
+#[cfg(feature = "fivem-telemetry")]
 pub mod vehicle_reference;
+#[cfg(feature = "fivem-telemetry")]
 pub mod vehicle_meta_import;
+#[cfg(feature = "fivem-telemetry")]
 pub mod vehicle_attribution;
+#[cfg(feature = "fivem-telemetry")]
 pub mod vehicle_scene;
+#[cfg(feature = "fivem-telemetry")]
 pub mod telemetry_fusion;
+#[cfg(feature = "fivem-telemetry")]
 pub mod adaptive_haptics;
+#[cfg(feature = "fivem-telemetry")]
+pub mod telemetry;
+#[cfg(feature = "fivem-telemetry")]
+pub mod vehicle_learning;
 
 pub mod event_core;
 
 pub mod process_lifecycle_adapter;
+
+#[cfg(feature = "fivem-telemetry")]
+pub mod fivem_adapter;
 
 pub mod session_coordinator;

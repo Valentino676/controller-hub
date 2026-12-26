@@ -57,16 +57,19 @@ pub struct ProcessAudioFeatureSession {
 }
 
 impl ProcessAudioFeatureSession {
-    pub fn start(process_id: u32) -> Result<Self, String> {
+    pub fn start(process_id: u32, process_started_at_100ns: u64) -> Result<Self, String> {
         let session_started_at = Instant::now();
         let session_started_unix_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis()
             .min(u64::MAX as u128) as u64;
-        let session_id = format!("audio-{process_id}-{session_started_unix_ms}");
-        let source_id = format!("process-{process_id}");
-        let capture = ProcessAudioCapture::start(process_id, session_started_at)?;
+        let (session_id, source_id) = process_audio_identity(
+            process_id,
+            process_started_at_100ns,
+            session_started_unix_ms,
+        );
+        let capture = ProcessAudioCapture::start(process_id, process_started_at_100ns, session_started_at)?;
         Ok(Self {
             process_id,
             session_id,
@@ -127,6 +130,17 @@ impl ProcessAudioFeatureSession {
     }
 }
 
+fn process_audio_identity(
+    process_id: u32,
+    process_started_at_100ns: u64,
+    session_started_unix_ms: u64,
+) -> (String, String) {
+    (
+        format!("audio-{process_id}-{process_started_at_100ns}-{session_started_unix_ms}"),
+        format!("process-{process_id}-{process_started_at_100ns}"),
+    )
+}
+
 fn make_adapter_input(
     process_id: u32,
     session_id: &str,
@@ -137,7 +151,7 @@ fn make_adapter_input(
 ) -> AdapterInput {
     let features = captured.features;
     AdapterInput {
-        event_id: Some(format!("audio-{process_id}-{sequence}")),
+        event_id: Some(format!("audio-{process_id}-{session_id}-{sequence}")),
         source_id: source_id.into(),
         sequence: Some(sequence),
         occurred_at_unix_ms: Some(session_started_unix_ms.saturating_add(captured.observed_at_ms)),
@@ -183,13 +197,14 @@ pub struct ProcessAudioFeatureMonitor {
 impl ProcessAudioFeatureMonitor {
     pub fn start(
         process_id: u32,
+        process_started_at_100ns: u64,
         runtime: Arc<GameEventRuntime>,
     ) -> Result<Self, String> {
         use std::sync::atomic::{AtomicBool, Ordering};
         use std::thread;
         use std::time::Duration;
 
-        let mut session = ProcessAudioFeatureSession::start(process_id)?;
+        let mut session = ProcessAudioFeatureSession::start(process_id, process_started_at_100ns)?;
         let stop = Arc::new(AtomicBool::new(false));
         let worker_stop = Arc::clone(&stop);
         let terminal_error = Arc::new(std::sync::Mutex::new(None::<String>));
@@ -267,6 +282,14 @@ mod tests {
                 engine_like_confidence: 0.7,
             },
         }
+    }
+
+    #[test]
+    fn reused_pid_gets_distinct_event_and_source_identity() {
+        let first = process_audio_identity(42, 1234, 50_000);
+        let second = process_audio_identity(42, 5678, 50_500);
+        assert_ne!(first.0, second.0);
+        assert_ne!(first.1, second.1);
     }
 
     #[test]

@@ -4,12 +4,11 @@ name: Publish signed Controller Hub development update
 # Installer lifecycle fixes and approved development changes are published through this signed dev channel.
 # Updates are blocked unless the app has confirmed graceful helper shutdown.
 # NSIS never force-terminates an active or unknown helper process.
-# FiveM mapping and helper-shutdown hardening: see the current dev source.
-# FiveM helper startup/resource resolution fix: PR #14 validated on Windows CI.
+# FiveM telemetry is an optional adapter; universal XInput lifecycle is generic.
 # Named-pipe ACL fix: set the medium-integrity SACL without replacing the user DACL.
 # DualSense HID recovery: clear stale connection state after enumeration/open failures.
 # Latency Lab: publish native USB-HID receive timing telemetry and 60 Hz tester refresh.
-# Pipeline breakdown: publish relative delayed-report detection and FiveM XInput forwarding metrics.
+# Pipeline breakdown: publish relative delayed-report detection and universal XInput forwarding metrics.
 
 on:
   push:
@@ -35,6 +34,11 @@ on:
         required: true
         type: string
         default: "0.3.1-dev.1.1"
+      publish:
+        description: "Explicitly publish the signed development release (otherwise do not create a release or tag)"
+        required: true
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -68,7 +72,7 @@ jobs:
           dotnet-version: 10.0.x
 
       - name: Build and verify the pinned HIDMaestro XInput helper
-        uses: ./.github/actions/build-fivem-helper
+        uses: ./.github/actions/build-xinput-helper
       - name: Install locked frontend dependencies
         run: npm ci
 
@@ -108,7 +112,51 @@ jobs:
           Remove-Item "$probe" -ErrorAction SilentlyContinue
           Remove-Item "$probe.sig" -ErrorAction SilentlyContinue
 
+  validate-development-dispatch:
+    # A manual dispatch with publish=false is a real validation run, not a no-op.
+    if: github.event_name == 'workflow_dispatch' && inputs.publish != true
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+          targets: x86_64-pc-windows-msvc
+      - name: Build and verify the pinned HIDMaestro XInput helper
+        uses: ./.github/actions/build-xinput-helper
+      - name: Test development version and workflow preflight scripts
+        run: node --test scripts/prepare-dev-version.test.mjs scripts/workflow-preflight.test.mjs
+      - name: Install locked frontend dependencies
+        run: npm ci
+      - name: Build universal development frontend
+        run: npm run build
+        env:
+          VITE_FIVEM_ENABLED: "false"
+          VITE_XINPUT_ENABLED: "true"
+      - name: Run locked Rust tests for all supported feature sets
+        run: |
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --features xinput-compatibility
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --features fivem-telemetry
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --features "xinput-compatibility fivem-telemetry"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Validate development updater configuration
+        run: node scripts/validate-updater-config.mjs dev
+
   publish-development-update:
+    # Do not publish on every dev push. Publishing requires an explicit
+    # A manual dispatch is validation-only by default. Publishing requires
+    # the explicit publish=true confirmation or the [publish-dev] commit marker.
+    if: (github.event_name == 'workflow_dispatch' && inputs.publish == true) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[publish-dev]'))
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -149,17 +197,23 @@ jobs:
         with:
           dotnet-version: 10.0.x
       - name: Build and verify the pinned HIDMaestro XInput helper
-        uses: ./.github/actions/build-fivem-helper
+        uses: ./.github/actions/build-xinput-helper
       - name: Install locked frontend dependencies
         run: npm ci
-      - name: Build frontend with FiveM development controls
+      - name: Build universal frontend without the optional FiveM adapter
         run: npm run build
         env:
-          VITE_FIVEM_ENABLED: "true"
-      - name: Run locked Rust tests (base and FiveM feature)
+          VITE_FIVEM_ENABLED: "false"
+      - name: Run locked Rust tests for all feature sets
         run: |
           cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features
-          cargo test --locked --manifest-path src-tauri/Cargo.toml --features fivem-xinput
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --features xinput-compatibility
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --features fivem-telemetry
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --features "xinput-compatibility fivem-telemetry"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Validate updater configuration and channel
         run: node scripts/validate-updater-config.mjs dev
       - name: Verify updater signing secrets
@@ -188,7 +242,8 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           VITE_UPDATER_ENABLED: "true"
-          VITE_FIVEM_ENABLED: "true"
+          VITE_FIVEM_ENABLED: "false"
+          VITE_XINPUT_ENABLED: "true"
         with:
           tagName: dev
           releaseName: "Controller Hub Development Channel"
@@ -197,7 +252,7 @@ jobs:
           prerelease: true
           uploadUpdaterJson: true
           updaterJsonPreferNsis: true
-          args: "--config src-tauri/tauri.dev.conf.json --features fivem-xinput --bundles nsis"
+          args: "--config src-tauri/tauri.dev.conf.json --features xinput-compatibility --bundles nsis"
       - name: Record published development version
         shell: pwsh
         env:

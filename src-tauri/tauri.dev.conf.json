@@ -9,6 +9,8 @@
     },
     "resources": [
       "resources/controller-hub-xinput-helper.exe",
+      "resources/HidHide_1.5.230_x64.exe",
+      "resources/HIDHIDE-LICENSE.txt",
       "resources/HIDMAESTRO-LICENSE.txt",
       "resources/HIDMAESTRO-THIRD-PARTY-NOTICES.txt",
       "resources/HIDMaestroUninstall.exe"

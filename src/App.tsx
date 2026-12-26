@@ -12,6 +12,7 @@ import {
 type Device = {
   name: string;
   model: string;
+  connection: "usb" | "bluetooth" | "unknown";
   transport: string;
   vendorId: number;
   productId: number;
@@ -96,6 +97,7 @@ function buildLatencyChartPoints(intervals: number[] | undefined): string {
 
 const UPDATER_ENABLED = import.meta.env.VITE_UPDATER_ENABLED === "true";
 const FIVEM_ENABLED = import.meta.env.VITE_FIVEM_ENABLED === "true";
+const XINPUT_ENABLED = import.meta.env.VITE_XINPUT_ENABLED === "true";
 
 const nav = [
   { id: "overview", label: "Übersicht", Icon: Home },
@@ -172,13 +174,20 @@ export default function App() {
   const [editingProfile, setEditingProfile] = useState<GameProfile | null>(null);
   const [runtimeError, setRuntimeError] = useState("");
   const [hardwareMessage, setHardwareMessage] = useState("");
-  const [fivemRunning, setFivemRunning] = useState(false);
+  const [compatibilityRunning, setCompatibilityRunning] = useState(false);
+  const [universalXInputEnabled, setUniversalXInputEnabled] = useState(false);
+  const [compatibilitySettingsLoading, setCompatibilitySettingsLoading] = useState(true);
+  const [compatibilitySettingsBusy, setCompatibilitySettingsBusy] = useState(false);
+  const [compatibilityGame, setCompatibilityGame] = useState<string | null>(null);
+  const [compatibilityMessage, setCompatibilityMessage] = useState("");
+  const universalXInputEnabledRef = useRef(universalXInputEnabled);
+  universalXInputEnabledRef.current = universalXInputEnabled;
+  const compatibilitySettingsLoadedRef = useRef(false);
   const autoStartBusyRef = useRef(false);
+  const autoStartBlockedRef = useRef(false);
   const autoStartedSessionRef = useRef(false);
   const autoManagedSessionRef = useRef(false);
-  const fivemRunningRef = useRef(fivemRunning);
-  fivemRunningRef.current = fivemRunning;
-  const [fivemMessage, setFivemMessage] = useState("");
+  const lastXInputProfileKeyRef = useRef<string | null>(null);
   const [telemetry, setTelemetry] = useState<FiveMTelemetrySnapshot | null>(null);
   const [telemetryMessage, setTelemetryMessage] = useState("");
   const [referenceEdition, setReferenceEdition] = useState<"legacy" | "enhanced">("legacy");
@@ -201,6 +210,8 @@ export default function App() {
   const [updateProgress, setUpdateProgress] = useState(0);
   const [driverBusy, setDriverBusy] = useState(false);
   const [driverMessage, setDriverMessage] = useState("");
+  const [hidhideBusy, setHidhideBusy] = useState(false);
+  const [hidhideMessage, setHidhideMessage] = useState("");
   const [latencyRunning, setLatencyRunning] = useState(false);
   const latencyRunningRef = useRef(false);
   const [hidLatency, setHidLatency] = useState<HidLatencyMetrics | null>(null);
@@ -386,6 +397,66 @@ export default function App() {
     }
   };
 
+  const persistCompatibilityMode = async (enabled: boolean) => {
+    if (compatibilitySettingsBusy) return;
+    setCompatibilitySettingsBusy(true);
+    setCompatibilityMessage("");
+    try {
+      await invoke("save_controller_compatibility_settings", { settings: { universalXInputEnabled: enabled } });
+      universalXInputEnabledRef.current = enabled;
+      compatibilitySettingsLoadedRef.current = true;
+      setUniversalXInputEnabled(enabled);
+      if (!enabled) {
+        autoStartBlockedRef.current = false;
+        const recoveryStatus = await invoke<string>("stop_xinput_compatibility");
+        autoStartedSessionRef.current = false;
+        autoManagedSessionRef.current = false;
+        setCompatibilityRunning(false);
+        setCompatibilityGame(null);
+        setCompatibilityMessage(recoveryStatus || "Nativer DualSense-Modus aktiv. Der virtuelle Xbox-Controller wurde beendet.");
+      } else {
+        // An explicit off/on cycle is the user's consent to retry the UAC start.
+        autoStartBlockedRef.current = false;
+        autoStartedSessionRef.current = false;
+        setCompatibilityMessage("Universeller XInput-Modus aktiviert. Warte auf den DualSense …");
+      }
+    } catch (error) {
+      setCompatibilityMessage("Kompatibilitätsmodus konnte nicht geändert werden: " + String(error));
+      try {
+        const saved = await invoke<{ universalXInputEnabled: boolean }>("get_controller_compatibility_settings");
+        universalXInputEnabledRef.current = saved.universalXInputEnabled;
+        setUniversalXInputEnabled(saved.universalXInputEnabled);
+      } catch { /* retain the last confirmed UI state */ }
+    } finally {
+      setCompatibilitySettingsBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    let mounted = true;
+    void invoke<string>("get_hidhide_recovery_status")
+      .then((message) => {
+        if (mounted && (message.startsWith("HidHide-Wiederherstellung ausstehend") || message.startsWith("HIDHIDE_RESTORED_"))) {
+          setCompatibilityMessage(message);
+        }
+      })
+      .catch(() => { /* Recovery diagnostics remain available in the native startup log. */ });
+    void invoke<{ universalXInputEnabled: boolean }>("get_controller_compatibility_settings")
+      .then((settings) => {
+        if (!mounted) return;
+        universalXInputEnabledRef.current = settings.universalXInputEnabled;
+        compatibilitySettingsLoadedRef.current = true;
+        setUniversalXInputEnabled(settings.universalXInputEnabled);
+      })
+      .catch((error) => {
+        if (mounted) setCompatibilityMessage("Kompatibilitätseinstellung konnte nicht geladen werden: " + String(error));
+      })
+      .finally(() => {
+        if (mounted) setCompatibilitySettingsLoading(false);
+      });
+    return () => { mounted = false; };
+  }, []);
+
   useEffect(() => {
     let mounted = true;
     const diagnostic = (component: string, message: string) => {
@@ -409,7 +480,6 @@ export default function App() {
 
     void listen<string>("helper-shutdown-blocked", (event) => {
       if (mounted) {
-        setFivemMessage(event.payload);
         setRuntimeError(event.payload);
       }
     }).then((unlisten) => {
@@ -505,68 +575,237 @@ export default function App() {
       });
 
     let gameDetectionBusy = false;
+    let fiveMTelemetryProcessIdentity: string | null = null;
     const refreshActiveGame = async () => {
-      if (gameDetectionBusy) return;
+      if (!compatibilitySettingsLoadedRef.current || gameDetectionBusy) return;
       gameDetectionBusy = true;
       try {
-        const [profile, fiveMDetected] = await Promise.all([
-          invoke<GameProfile | null>("get_running_game_profile"),
-          FIVEM_ENABLED ? invoke<boolean>("is_fivem_running") : Promise.resolve(false),
+        const [profile, fiveMProcessId, controllerState, helperAlive, compatibilityTarget] = await Promise.all([
+          // A profile-store or process-query failure must not abort the routing
+          // decision. The independent compatibility query fails closed below.
+          invoke<GameProfile | null>("get_running_game_profile").catch((error) => {
+            if (mounted) setProfileError("Spielprofil konnte nicht erkannt werden: " + String(error));
+            return null;
+          }),
+          // FiveM telemetry is optional. A transient process-list failure must
+          // not abort universal XInput routing or be mistaken for process exit.
+          FIVEM_ENABLED ? invoke<string | null>("get_fivem_process_id").catch(() => undefined) : Promise.resolve(null),
+          // If the controller snapshot is unavailable, treat the source as
+          // disconnected so a system-wide virtual controller is not left active.
+          invoke<ControllerState>("get_controller_state").catch((error) => ({
+            devices: [],
+            input: null,
+            lastError: "Controller-Status konnte nicht gelesen werden: " + String(error),
+          })),
+          invoke<boolean>("get_xinput_compatibility_status").catch(() => null),
+          invoke<{ executable: string; strategy: "native_dualsense" | "xinput_compatibility" | "unsupported"; reason: string } | null>("get_running_compatibility_target")
+            .catch((error) => ({
+              executable: "Prozessprüfung",
+              strategy: "unsupported" as const,
+              reason: "Die laufenden Spiele konnten nicht zuverlässig erkannt werden: " + String(error),
+            })),
         ]);
-        if (!mounted) return;
-        setActiveGameProfile(profile);
-        if (FIVEM_ENABLED) {
-          if (fiveMDetected && !autoStartedSessionRef.current && !autoStartBusyRef.current) {
-            autoStartBusyRef.current = true;
-            setFivemMessage("FiveM erkannt. XInput-Modus wird gestartet; bitte eine mögliche Windows-UAC-Abfrage bestätigen …");
-            autoStartedSessionRef.current = true;
-            try {
-              const result = await invoke<string>("start_fivem_xinput");
-              autoManagedSessionRef.current = true;
-              if (mounted) { setFivemRunning(true); setFivemMessage("Automatisch gestartet: " + result); }
-              try {
-                const snapshot = await invoke<FiveMTelemetrySnapshot>("start_fivem_telemetry");
-                if (mounted) { setTelemetry(snapshot); setTelemetryMessage(""); }
-              } catch (telemetryError) {
-                if (mounted) setTelemetryMessage("FiveM erkannt, aber Audio-Telemetrie konnte nicht gestartet werden: " + String(telemetryError));
-              }
-            } catch (error) {
-              if (mounted) { setFivemRunning(false); setFivemMessage("Automatischer Start fehlgeschlagen: " + String(error)); }
-            } finally { autoStartBusyRef.current = false; }
-          } else if (!fiveMDetected) {
+        if (mounted) {
+          const previouslyManaged = autoManagedSessionRef.current;
+          // null means the IPC query failed: preserve the last confirmed state
+          // and do not infer process exit or start HidHide recovery.
+          if (helperAlive !== null) setCompatibilityRunning(helperAlive);
+          if (helperAlive === false) {
+            setCompatibilityGame(null);
+            autoManagedSessionRef.current = false;
             autoStartedSessionRef.current = false;
-            if (fivemRunningRef.current && !autoStartBusyRef.current && autoManagedSessionRef.current) {
-              autoStartBusyRef.current = true;
-              try {
-                await invoke("stop_fivem_xinput");
-                let telemetryStopWarning = "";
-                try {
-                  await invoke("stop_fivem_telemetry");
-                } catch (telemetryStopError) {
-                  telemetryStopWarning = String(telemetryStopError);
-                }
-                autoManagedSessionRef.current = false;
-                if (mounted) {
-                  setFivemRunning(false);
-                  setTelemetry(null);
-                  setFivemMessage("FiveM wurde beendet. XInput und lokale Telemetrie wurden gestoppt.");
-                  if (telemetryStopWarning) {
-                    setTelemetryMessage("Warnung beim Trigger-Reset: " + telemetryStopWarning);
-                  }
-                }
-              } catch (error) {
-                if (mounted) setFivemMessage("Automatisches Stoppen fehlgeschlagen: " + String(error));
-              } finally { autoStartBusyRef.current = false; }
+            if (previouslyManaged) {
+              autoStartBlockedRef.current = true;
+              setCompatibilityMessage("Der XInput-Helper wurde unerwartet beendet. Die unabhängige HidHide-Wiederherstellung wird gestartet; automatischer Neustart bleibt bis zur nächsten bewussten Freigabe gesperrt.");
+              void invoke("stop_xinput_compatibility")
+                .catch(() => { /* stop may report pending recovery after confirming the helper exited */ })
+                .then(() => invoke<string>("recover_hidhide_now"))
+                .then((message) => { if (mounted) setCompatibilityMessage(message); })
+                .catch((error) => {
+                  if (mounted) setCompatibilityMessage("HidHide-Wiederherstellung fehlgeschlagen. Der physische Controller kann weiterhin maskiert sein: " + String(error));
+                });
             }
           }
         }
+        if (!mounted) return;
+        setActiveGameProfile(profile);
+
+        // Universal mode is system-wide and deliberately independent of a
+        // curated executable list. It stays ready for any XInput-capable game.
+        const universalMode = XINPUT_ENABLED && universalXInputEnabledRef.current;
+        const usbDualSenseCount = controllerState.devices.filter((device) =>
+          device.vendorId === 0x054c && (device.productId === 0x0ce6 || device.productId === 0x0df2)
+          && device.connection === "usb"
+        ).length;
+        // The current HID backend supports exactly one active DualSense.
+        // Never start system-wide XInput when multiple physical sources exist.
+        const usbDualSenseConnected = usbDualSenseCount === 1;
+        const nativeDualSenseGame = compatibilityTarget?.strategy === "native_dualsense";
+        const targetBlocksXInput = compatibilityTarget !== null &&
+          compatibilityTarget.strategy !== "xinput_compatibility";
+        const shouldRunXInput = universalMode && !targetBlocksXInput && usbDualSenseConnected;
+        if (compatibilitySettingsLoadedRef.current && shouldRunXInput) {
+          if (!autoStartedSessionRef.current && !autoStartBusyRef.current && !autoStartBlockedRef.current) {
+            autoStartBusyRef.current = true;
+            autoStartedSessionRef.current = true;
+            setCompatibilityMessage("DualSense erkannt. Universelle XInput-Ausgabe wird gestartet …");
+            try {
+              const result = await invoke<string>("start_xinput_compatibility", { profile });
+              lastXInputProfileKeyRef.current = JSON.stringify(profile ?? null);
+              autoManagedSessionRef.current = true;
+              if (mounted) {
+                setCompatibilityRunning(true);
+                setCompatibilityGame("Systemweit");
+                setCompatibilityMessage("Universelle XInput-Ausgabe aktiv: " + result);
+              }
+            } catch (error) {
+              autoStartedSessionRef.current = false;
+              // Do not show another UAC prompt every five-second poll after a
+              // denial or startup failure. Retry only after disconnect/reconnect
+              // or an explicit off/on toggle by the user.
+              autoStartBlockedRef.current = true;
+              if (mounted) {
+                setCompatibilityRunning(false);
+                setCompatibilityGame(null);
+                setCompatibilityMessage("XInput-Ausgabe konnte nicht gestartet werden: " + String(error));
+              }
+              // A helper can fail after HidHide was enabled but before the
+              // session handshake completed. Recover only when a journal proves
+              // that masking is still pending; a plain UAC denial stays silent.
+              void invoke<string>("get_hidhide_recovery_status")
+                .then((recoveryStatus) => {
+                  if (!recoveryStatus.startsWith("HidHide-Wiederherstellung ausstehend")) return null;
+                  return invoke("stop_xinput_compatibility")
+                    .catch(() => { /* stop confirms the helper exit before recovery */ })
+                    .then(() => invoke<string>("recover_hidhide_now"));
+                })
+                .then((recoveryResult) => {
+                  if (mounted && recoveryResult?.startsWith("HIDHIDE_RESTORED_")) {
+                    setCompatibilityMessage(recoveryResult);
+                  }
+                })
+                .catch((recoveryError) => {
+                  if (mounted) setCompatibilityMessage("XInput-Start fehlgeschlagen und HidHide-Wiederherstellung nicht bestätigt: " + String(recoveryError));
+                });
+            } finally {
+              autoStartBusyRef.current = false;
+            }
+          }
+          if (helperAlive === true) {
+            const profileKey = JSON.stringify(profile ?? null);
+            if (profileKey !== lastXInputProfileKeyRef.current && !autoStartBusyRef.current) {
+              autoStartBusyRef.current = true;
+              try {
+                await invoke("update_xinput_profile", { profile });
+                lastXInputProfileKeyRef.current = profileKey;
+                if (mounted) setCompatibilityMessage("Aktives Spielprofil wurde auf die laufende XInput-Ausgabe übertragen.");
+              } catch (error) {
+                if (mounted) setCompatibilityMessage("Aktives Spielprofil konnte nicht live übernommen werden: " + String(error));
+              } finally {
+                autoStartBusyRef.current = false;
+              }
+            }
+          }
+        } else if (!universalMode || targetBlocksXInput) {
+          autoStartBlockedRef.current = false;
+          autoStartedSessionRef.current = false;
+          if (targetBlocksXInput && mounted) {
+            const detail = compatibilityTarget?.reason || "Die erkannte Spielkonfiguration ist nicht eindeutig.";
+            setCompatibilityMessage(
+              (nativeDualSenseGame
+                ? "Native DualSense-Unterstützung erkannt (" + compatibilityTarget?.executable + "). "
+                : "Keine eindeutige Eingabestrategie für " + compatibilityTarget?.executable + ". ") +
+              detail + " Virtueller XInput-Controller bleibt deaktiviert."
+            );
+          }
+          if (helperAlive === true && !autoStartBusyRef.current) {
+            autoStartBusyRef.current = true;
+            try {
+              await invoke("stop_xinput_compatibility");
+              autoManagedSessionRef.current = false;
+              if (mounted) {
+                setCompatibilityRunning(false);
+                setCompatibilityGame(null);
+              }
+            } catch (error) {
+              if (mounted) setCompatibilityMessage("Virtueller Controller konnte nicht beendet werden: " + String(error));
+            } finally {
+              autoStartBusyRef.current = false;
+            }
+          }
+        } else if (universalMode && !usbDualSenseConnected) {
+          autoStartBlockedRef.current = false;
+          if (helperAlive === true && autoManagedSessionRef.current && !autoStartBusyRef.current) {
+            // Do not leave a stale virtual gamepad behind after the physical
+            // DualSense disconnects. Only stop sessions that this auto-manager owns.
+            autoStartBusyRef.current = true;
+            try {
+              await invoke("stop_xinput_compatibility");
+              autoStartedSessionRef.current = false;
+              autoManagedSessionRef.current = false;
+              if (mounted) {
+                setCompatibilityRunning(false);
+                setCompatibilityGame(null);
+                setCompatibilityMessage("DualSense getrennt. Die virtuelle XInput-Ausgabe wurde beendet.");
+              }
+            } catch (error) {
+              // Keep ownership flags set so the next poll retries the safe stop.
+              if (mounted) setCompatibilityMessage("DualSense getrennt, aber der virtuelle Controller konnte nicht beendet werden: " + String(error));
+            } finally {
+              autoStartBusyRef.current = false;
+            }
+          } else if (helperAlive === false) {
+            setCompatibilityMessage(usbDualSenseCount > 1
+              ? "Mehrere DualSense-Controller erkannt. Bitte bis zur Unterstützung mehrerer Geräte nur einen per USB anschließen."
+              : "Warte auf einen verbundenen DualSense per USB …");
+          }
+        }
+
+        // FiveM telemetry follows the actual GTA process identity, not only a
+        // boolean. A fast FiveM restart can replace the PID between two polls
+        // without ever producing a false "not running" sample.
+        if (FIVEM_ENABLED && fiveMProcessId !== undefined && fiveMProcessId !== null && fiveMTelemetryProcessIdentity !== fiveMProcessId) {
+          try {
+            if (fiveMTelemetryProcessIdentity !== null) {
+              await invoke("stop_fivem_telemetry");
+              fiveMTelemetryProcessIdentity = null;
+            }
+            const snapshot = await invoke<FiveMTelemetrySnapshot>("start_fivem_telemetry");
+            fiveMTelemetryProcessIdentity = fiveMProcessId;
+            if (mounted) { setTelemetry(snapshot); setTelemetryMessage(""); }
+          } catch (telemetryError) {
+            if (mounted) setTelemetryMessage("FiveM erkannt, aber Telemetrie konnte nicht gestartet werden: " + String(telemetryError));
+          }
+        } else if (FIVEM_ENABLED && fiveMProcessId === null && fiveMTelemetryProcessIdentity !== null) {
+          try {
+            await invoke("stop_fivem_telemetry");
+            fiveMTelemetryProcessIdentity = null;
+            if (mounted) setTelemetry(null);
+          } catch (telemetryStopError) {
+            if (mounted) setTelemetryMessage("FiveM-Telemetrie konnte nicht beendet werden: " + String(telemetryStopError));
+          }
+        }
       } catch {
-        // A failed process-list read must not be interpreted as FiveM closing.
-      } finally { gameDetectionBusy = false; }
+        // A failed process-list read must not be interpreted as a game closing.
+      } finally {
+        gameDetectionBusy = false;
+      }
     };
-    // Check often enough to attach the virtual controller shortly after FiveM starts.
+    // Start system-wide XInput shortly after app startup when the saved mode and USB controller allow it.
     const gameDetectionStartup = window.setTimeout(() => { void refreshActiveGame(); }, 3000);
-    const gameDetectionTimer = window.setInterval(() => { void refreshActiveGame(); }, 5000);
+    // Re-evaluate native-vs-XInput routing promptly when a game starts or exits.
+    const gameDetectionTimer = window.setInterval(() => { void refreshActiveGame(); }, 1000);
+    // Keep the visible helper state fresh without rerunning process/game detection.
+    const compatibilityStatusTimer = window.setInterval(() => {
+      void invoke<boolean>("get_xinput_compatibility_status")
+        .then((helperAlive) => {
+          if (mounted) {
+            setCompatibilityRunning(helperAlive);
+            if (!helperAlive) setCompatibilityGame(null);
+          }
+        })
+        .catch(() => { /* Preserve the last confirmed state when IPC is unavailable. */ });
+    }, 1000);
 
 
     return () => {
@@ -578,6 +817,7 @@ export default function App() {
       window.clearInterval(timer);
       window.clearTimeout(gameDetectionStartup);
       window.clearInterval(gameDetectionTimer);
+      window.clearInterval(compatibilityStatusTimer);
     };
   }, []);
 
@@ -627,56 +867,16 @@ export default function App() {
   };
 
 
-  const startFiveM = async () => {
-    const accepted = window.confirm(
-      "FiveM-XInput-Modus starten?\n\nDafür muss der HIDMaestro-Treiber bereits über Updates geprüft und bei Bedarf installiert worden sein. Windows zeigt für den erhöhten XInput-Helfer eine UAC-Abfrage an. Der Helfer ist in dieser Entwicklungsversion nicht Authenticode-signiert und kann als unbekannter Herausgeber angezeigt werden. Secure Boot und die Windows-Treibersignaturprüfung bleiben aktiviert.\n\nNur fortfahren, wenn du den Start des Helfers ausdrücklich erlaubst."
-    );
-    if (!accepted) return;
-    setFivemMessage("FiveM-XInput wird gestartet. Bitte eine mögliche Windows-UAC-Abfrage prüfen …");
-    try {
-      const result = await invoke<string>("start_fivem_xinput");
-      setFivemRunning(true);
-      setFivemMessage(result);
-      try {
-        const snapshot = await invoke<FiveMTelemetrySnapshot>("start_fivem_telemetry");
-        setTelemetry(snapshot);
-        setTelemetryMessage("");
-      } catch (telemetryError) {
-        setTelemetryMessage("XInput läuft. Die zusätzliche Audio-Telemetrie konnte nicht gestartet werden: " + String(telemetryError));
-      }
-    } catch (e) {
-      setFivemRunning(false);
-      setFivemMessage(String(e));
-    }
-  };
-
-  const stopFiveM = async () => {
-    try {
-      if (FIVEM_ENABLED) {
-        await invoke("stop_fivem_xinput");
-        await invoke("stop_fivem_telemetry").catch(() => undefined);
-      }
-      setTelemetry(null);
-      autoStartedSessionRef.current = false;
-      autoManagedSessionRef.current = false;
-      setFivemRunning(false);
-      setFivemMessage("FiveM-XInput wurde gestoppt.");
-    } catch (e) {
-      setFivemMessage(String(e));
-    }
-  };
-
-  const removeFiveMDriver = async () => {
+  const removeXInputDriver = async () => {
     const accepted = window.confirm(
       "HIDMaestro-Treiber entfernen? Das kann auch andere Programme beeinträchtigen, die HIDMaestro verwenden. Der offizielle Uninstaller zeigt vor dem Entfernen eine Vorschau. Fortfahren?"
     );
     if (!accepted) return;
     try {
-      await invoke("remove_fivem_driver");
-      setFivemRunning(false);
-      setFivemMessage("Der HIDMaestro-Uninstaller wurde mit Windows-UAC geöffnet. Bitte seine Vorschau prüfen.");
+      await invoke("remove_xinput_driver");
+      setDriverMessage("Der HIDMaestro-Uninstaller wurde mit Windows-UAC geöffnet. Bitte seine Vorschau prüfen.");
     } catch (e) {
-      setFivemMessage(String(e));
+      setDriverMessage(String(e));
     }
   };
 
@@ -686,11 +886,28 @@ export default function App() {
     setDriverBusy(true);
     setDriverMessage("Treiberinstallation wird gestartet. Bitte die Windows-UAC-Abfrage bestätigen …");
     try {
-      const result = await invoke<string>("install_fivem_driver");
+      const result = await invoke<string>("install_xinput_driver");
       setDriverMessage(result);
     } catch (e) {
       setDriverMessage("Treiberinstallation fehlgeschlagen: " + String(e));
     } finally { setDriverBusy(false); }
+  };
+
+  const installHidHide = async () => {
+    const accepted = window.confirm(
+      "HidHide für die universelle Controller-Kompatibilität installieren?\n\nController Hub installiert den offiziellen, digital signierten Nefarius-HidHide-Treiber systemweit. Windows fragt dafür nach Administratorrechten. Der Treiber filtert Controller-Geräte auf Kernel-Ebene. Ein Windows-Neustart kann erforderlich sein. Fortfahren?"
+    );
+    if (!accepted) return;
+    setHidhideBusy(true);
+    setHidhideMessage("Prüfe den mitgelieferten Installer-Hash. Bitte die Windows-UAC-Abfrage bestätigen …");
+    try {
+      const result = await invoke<string>("install_hidhide_driver");
+      setHidhideMessage(result);
+    } catch (error) {
+      setHidhideMessage("HidHide-Installation fehlgeschlagen: " + String(error));
+    } finally {
+      setHidhideBusy(false);
+    }
   };
 
   const checkForUpdates = async () => {
@@ -719,12 +936,10 @@ export default function App() {
 
   const installAvailableUpdate = async () => {
     if (!availableUpdate) return;
-    // Never interrupt a running FiveM session just because an update is available.
-    // The user must explicitly stop the bridge first; NSIS independently blocks
-    // installation if the elevated helper process is still present.
-    if (FIVEM_ENABLED && fivemRunning) {
+    // Never interrupt a virtual controller session during an update.
+    if (compatibilityRunning) {
       setUpdateState("error");
-      setUpdateMessage("Update blockiert: Beende zuerst FiveM und stoppe den FiveM-Modus. Eine aktive Sitzung wird nicht unterbrochen.");
+      setUpdateMessage("Update blockiert: Stoppe zuerst die aktive Controller-Kompatibilität. Eine laufende Sitzung wird nicht unterbrochen.");
       return;
     }
     setUpdateState("installing");
@@ -735,8 +950,8 @@ export default function App() {
     try {
       // Close the XInput pipe and wait for the elevated helper to release
       // HIDMaestro and its executable before NSIS replaces bundled files.
-      if (FIVEM_ENABLED) {
-        await invoke("stop_fivem_xinput");
+      if (compatibilityRunning) {
+        await invoke("stop_xinput_compatibility");
       }
       await availableUpdate.downloadAndInstall((event) => {
         if (event.event === "Started") {
@@ -813,14 +1028,17 @@ export default function App() {
             className="window-close"
             onClick={async (event) => {
               event.stopPropagation();
-              if (FIVEM_ENABLED && fivemRunning) {
-                const accepted = window.confirm("Der FiveM-XInput-Modus ist noch aktiv. Vor dem Schließen wird versucht, ihn sauber zu stoppen. Fortfahren?");
+              if (compatibilityRunning) {
+                const accepted = window.confirm("Die Controller-Kompatibilität ist noch aktiv. Vor dem Schließen wird versucht, den virtuellen Controller sauber zu stoppen. Fortfahren?");
                 if (!accepted) return;
                 try {
-                  await invoke("stop_fivem_xinput");
-                  setFivemRunning(false);
+                  if (compatibilityRunning) {
+                    await invoke("stop_xinput_compatibility");
+                    setCompatibilityRunning(false);
+                    setCompatibilityGame(null);
+                  }
                 } catch (error) {
-                  setFivemMessage("Controller Hub bleibt geöffnet, weil der XInput-Helfer nicht sauber gestoppt werden konnte: " + String(error));
+                  setRuntimeError("Controller Hub bleibt geöffnet, weil der XInput-Helfer nicht sauber gestoppt werden konnte: " + String(error));
                   return;
                 }
               }
@@ -1056,7 +1274,7 @@ export default function App() {
                 <article className="latency-metric-card"><span>LETZTER REPORT</span><strong>{hidLatency?.lastReportAgeUs != null ? (hidLatency.lastReportAgeUs / 1000).toFixed(2) : "—"} <small>ms alt</small></strong><em>{hidLatency?.reportCount.toLocaleString("de-DE") ?? "0"} Reports empfangen</em></article>
                 <article className="latency-metric-card"><span>VERSPÄTETE REPORT-ABSTÄNDE</span><strong>{hidLatency?.delayedReportIntervals.toLocaleString("de-DE") ?? "—"}</strong><em>Abstände über dem 1,5-fachen des beobachteten Medians</em></article>
                 <article className="latency-metric-card"><span>USB-REPORT-INTERVALLE</span><strong>{hidLatency?.intervalSamples.toLocaleString("de-DE") ?? "—"}</strong><em>Bis zu 4.096 letzte Intervalle in der Statistik</em></article>
-                <article className="latency-metric-card"><span>REPORT-ALTER BEIM WEITERLEITEN</span><strong>{hidLatency?.averageForwardAgeUs != null ? (hidLatency.averageForwardAgeUs / 1000).toFixed(2) : "—"} <small>ms Ø</small></strong><em>{hidLatency?.forwardCount.toLocaleString("de-DE") ?? "0"} Reports im FiveM-XInput-Pfad weitergeleitet</em></article>
+                <article className="latency-metric-card"><span>REPORT-ALTER BEIM WEITERLEITEN</span><strong>{hidLatency?.averageForwardAgeUs != null ? (hidLatency.averageForwardAgeUs / 1000).toFixed(2) : "—"} <small>ms Ø</small></strong><em>{hidLatency?.forwardCount.toLocaleString("de-DE") ?? "0"} Reports im universellen XInput-Pfad weitergeleitet</em></article>
                 <article className="latency-metric-card"><span>PIPE-SCHREIBDAUER</span><strong>{hidLatency?.averagePipeWriteUs != null ? (hidLatency.averagePipeWriteUs / 1000).toFixed(3) : "—"} <small>ms Ø</small></strong><em>Gemessene Dauer von write_all zum XInput-Helfer</em></article>
                 <article className="latency-metric-card"><span>LETZTES INTERVALL</span><strong>{hidLatency?.lastIntervalUs != null ? (hidLatency.lastIntervalUs / 1000).toFixed(2) : "—"} <small>ms</small></strong><em>Abstand zwischen den zwei letzten Reports</em></article>
               </div>
@@ -1066,7 +1284,7 @@ export default function App() {
               <article className="latency-metric-card"><span>P95 APP-ABFRAGE</span><strong>{latencyStats.p95.toFixed(2)} <small>ms</small></strong><em>95 % der UI-Abfrageabstände liegen darunter</em></article>
               <article className="latency-metric-card"><span>ERKANNTE ZUSTANDSÄNDERUNGEN</span><strong>{latencyStats.changes.toLocaleString("de-DE")}</strong><em>In der Oberfläche beobachtete Eingabeänderungen</em></article>
             </div>
-            <section className="tester-card latency-explainer"><div className="tester-card-heading"><div><div className="console-eyebrow">MESSGRENZEN</div><h2>Was diese Messung aussagt</h2></div><span className="tester-output-tag">SOFTWAREMESSUNG</span></div><p>Die nativen Werte werden direkt nach dem erfolgreichen USB-HID-Report-Empfang mit einer monotonen Hochleistungsuhr erfasst. Angezeigt werden die Abstände zwischen empfangenen Reports – nicht die elektrische Bus-Pollingrate und nicht die physische Taste-zu-Report-Latenz. Die App-Abfragewerte sind davon getrennt.</p><p>Die Report-Statistik wertet ein rollierendes Fenster der letzten 4.096 Intervalle aus. Verspätete Report-Abstände werden relativ zum beobachteten Median (über 1,5×) gezählt. Im FiveM-XInput-Pfad messen wir zusätzlich das Alter des Reports beim Weiterleiten und die Dauer des Named-Pipe-Schreibvorgangs. Windows-Treiber, virtuelle Geräteverarbeitung und die Reaktion des Spiels liegen außerhalb dieser Messgrenze.</p></section>
+            <section className="tester-card latency-explainer"><div className="tester-card-heading"><div><div className="console-eyebrow">MESSGRENZEN</div><h2>Was diese Messung aussagt</h2></div><span className="tester-output-tag">SOFTWAREMESSUNG</span></div><p>Die nativen Werte werden direkt nach dem erfolgreichen USB-HID-Report-Empfang mit einer monotonen Hochleistungsuhr erfasst. Angezeigt werden die Abstände zwischen empfangenen Reports – nicht die elektrische Bus-Pollingrate und nicht die physische Taste-zu-Report-Latenz. Die App-Abfragewerte sind davon getrennt.</p><p>Die Report-Statistik wertet ein rollierendes Fenster der letzten 4.096 Intervalle aus. Verspätete Report-Abstände werden relativ zum beobachteten Median (über 1,5×) gezählt. Im universellen XInput-Pfad messen wir zusätzlich das Alter des Reports beim Weiterleiten und die Dauer des Named-Pipe-Schreibvorgangs. Windows-Treiber, virtuelle Geräteverarbeitung und die Reaktion des Spiels liegen außerhalb dieser Messgrenze.</p></section>
             <section className="tester-card latency-history-card"><div className="tester-card-heading"><div><div className="console-eyebrow">VERLAUF</div><h2>Gespeicherte Messsitzungen</h2></div><button className="profile-cancel-button" onClick={() => { setLatencySessions([]); try { localStorage.removeItem("controllerHubLatencySessions"); } catch { /* Storage is optional. */ } }}>Verlauf löschen</button></div>{latencySessions.length ? <div className="latency-history-list">{latencySessions.map((session, index) => <div className="latency-history-row" key={session.date + index}><div><strong>{session.date}</strong><small>{session.samples.toLocaleString("de-DE")} Intervalle · {session.changes.toLocaleString("de-DE")} Änderungen</small></div><span>Ø {session.average.toFixed(2)} ms</span><span>P95 {session.p95.toFixed(2)} ms</span><span>Jitter {session.jitter.toFixed(2)} ms</span>{session.usbAverage != null && <span>USB Ø {session.usbAverage.toFixed(2)} ms</span>}{session.usbP95 != null && <span>USB P95 {session.usbP95.toFixed(2)} ms</span>}{session.usbP99 != null && <span>USB P99 {session.usbP99.toFixed(2)} ms</span>}{session.usbDelayed != null && <span>Verspätete Abstände {session.usbDelayed}</span>}{session.forwardCount != null && <span>Weiterleitungen {session.forwardCount}</span>}{session.forwardAge != null && <span>Weiterleitungsalter Ø {session.forwardAge.toFixed(2)} ms</span>}{session.pipeWrite != null && <span>Pipe Ø {session.pipeWrite.toFixed(3)} ms</span>}</div>)}</div> : <p className="tester-footnote">Noch keine gespeicherten Messungen. Starte eine Messung und beende sie, um eine Sitzung abzulegen.</p>}</section>
           </div>
         ) : active === "haptics" ? (
@@ -1139,20 +1357,23 @@ export default function App() {
           <div className="console-page">
             <div className="console-page-heading"><div className="console-eyebrow">CONTROLLER HUB / PROFILE</div><h1>Profile</h1><p>Deine gespeicherten Controller-Konfigurationen.</p></div>
             {profileError && <p className="profile-error">{profileError}</p>}
-            {FIVEM_ENABLED && <section className="tester-card tester-output-card profile-fivem-card">
+            {XINPUT_ENABLED && <section className="tester-card tester-output-card">
               <div className="tester-card-heading">
-                <div><div className="console-eyebrow">KOMPATIBILITÄTSPROFIL</div><h2>FiveM · XInput</h2></div>
-                <span className={"tester-output-tag " + (fivemRunning ? "channel-state" : "")}>{fivemRunning ? "AKTIV" : "GESTOPPT"}</span>
+                <div><div className="console-eyebrow">UNIVERSAL CONTROLLER COMPATIBILITY</div><h2>Controller-Kompatibilitätsmodus</h2></div>
+                <span className={"tester-output-tag " + (compatibilityRunning ? "channel-state" : "")}>{compatibilityRunning ? "XINPUT AKTIV" : universalXInputEnabled ? "BEREIT" : "NATIV"}</span>
               </div>
-              <p className="tester-footnote tester-output-warning">
-                Stellt deinen DualSense als virtuellen Xbox-Controller für FiveM bereit. Verbinde den Controller per USB und prüfe den HIDMaestro-Treiber zuvor unter Updates. Beim Start wird der erhöhte XInput-Helfer per Windows-UAC freigegeben.
+              <p className="tester-footnote">
+                Aktiviert die systemweite virtuelle Xbox-Steuerung für Spiele mit XInput-Unterstützung. HidHide maskiert dabei den physischen DualSense für Spiele, während Controller Hub weiter darauf zugreifen kann. Deaktiviert beendet die virtuelle Ausgabe und gibt den physischen Controller für native Unterstützung frei. Raw-Input-Spiele können den physischen Controller trotz Maskierung unter Umständen weiterhin erkennen.
               </p>
-              <div className="output-actions">
-                <button className="test-action" disabled={!connected || fivemRunning} onClick={() => void startFiveM()}>FiveM-Modus starten</button>
-                <button className="test-action" disabled={!fivemRunning} onClick={() => void stopFiveM()}>FiveM-Modus stoppen</button>
-                <button className="test-action" onClick={() => void removeFiveMDriver()}>Treiber entfernen …</button>
+              <div className="tester-card-heading">
+                <div><strong>{universalXInputEnabled ? "Universeller XInput-Modus" : "Native DualSense-Unterstützung"}</strong><p className="tester-footnote">{universalXInputEnabled ? "Der virtuelle Xbox-Controller wird bei verbundenem DualSense automatisch gestartet." : "Die virtuelle Xbox-Ausgabe bleibt aus. Native Controller-Unterstützung des Spiels kann verwendet werden."}</p></div>
+                <button className={"haptic-v2-switch " + (universalXInputEnabled ? "on" : "")} role="switch" aria-checked={universalXInputEnabled} aria-label="Universelle XInput-Kompatibilität aktivieren oder deaktivieren" disabled={compatibilitySettingsLoading || compatibilitySettingsBusy} onClick={() => void persistCompatibilityMode(!universalXInputEnabled)}>
+                  <span />
+                </button>
               </div>
-              {fivemMessage && <p className="output-feedback">{fivemMessage}</p>}
+              {compatibilityGame && compatibilityRunning && <p className="output-feedback">Ausgabe: {compatibilityGame}</p>}
+              {compatibilityMessage && <p className="output-feedback">{compatibilityMessage}</p>}
+              <p className="tester-footnote">Haptic Intelligence bleibt in beiden Modi aktiv und gibt eigene Effekte über den separaten HID-Ausgabepfad aus. Die konfliktfreie Mischung mit gleichzeitig gesendeten nativen Spiel-Haptikreports wird noch separat validiert.</p>
             </section>}
             {FIVEM_ENABLED && <section className="tester-card tester-output-card profile-fivem-card">
               <div className="tester-card-heading">
@@ -1167,7 +1388,7 @@ export default function App() {
                 <article className="latency-metric-card"><span>ANALYSE-KONFIDENZ</span><strong>{telemetry ? Math.round(telemetry.estimate.confidence * 100) + " %" : "—"}</strong><em>Konfidenz der aktuellen Audio-Inferenz</em></article>
                 <article className="latency-metric-card"><span>MOTORAKTIVITÄT</span><strong>{telemetry ? Math.round(telemetry.estimate.engineActivity * 100) + " %" : "—"}</strong><em>Signalstärke, keine Drehzahl</em></article>
                 <article className="latency-metric-card"><span>DATENALTER</span><strong>{telemetry && telemetry.estimate.sampleAgeMs < Number.MAX_SAFE_INTEGER ? telemetry.estimate.sampleAgeMs + " ms" : "—"}</strong><em>{telemetry?.processId ? "FiveM PID " + telemetry.processId : "Kein aktiver Capture-Prozess"}</em></article>
-                <article className="latency-metric-card"><span>GTA-LEGACY-REFERENZ</span><strong>{telemetry?.vehicleModel || "—"}</strong><em>{telemetry?.vehicleReferenceFound ? "In Legacy-Datenbank gefunden" : "Keine bestätigte Referenzzuordnung"}</em></article>
+                <article className="latency-metric-card"><span>GTA-{referenceEdition.toUpperCase()}-REFERENZ</span><strong>{telemetry?.vehicleModel || "—"}</strong><em>{telemetry?.vehicleReferenceFound ? "In " + (referenceEdition === "legacy" ? "Legacy" : "Enhanced") + "-Datenbank gefunden" : "Keine bestätigte Referenzzuordnung"}</em></article>
                 <article className="latency-metric-card"><span>SELF-LEARNING</span><strong>{telemetry?.selfLearningAuthorized ? "FREIGEGEBEN" : "GESPERRT"}</strong><em>{telemetry?.scene?.tracks?.length ?? 0} getrennte Szenenquelle(n) · {telemetry?.scene?.droppedObservations ?? 0} verworfen</em></article>
                 <article className="latency-metric-card"><span>DUALSENSE R2 / L2</span><strong>{telemetry?.adaptiveTriggers ? Math.round(telemetry.adaptiveTriggers.throttleResistance * 100) + " % / " + Math.round(telemetry.adaptiveTriggers.brakeResistance * 100) + " %" : "GESPERRT"}</strong><em>{telemetry?.adaptiveTriggers ? "Adaptive Triggerwerte · Gas / Bremse" : "Warten auf frische Self-Telemetrie"}</em></article>
               </div>
@@ -1181,7 +1402,12 @@ export default function App() {
                 </div>
                 <p className="tester-footnote">Importiert die originalen vehicles.meta und handling.meta aus deiner lokalen GTA-Installation. Legacy und Enhanced bleiben getrennt; Referenzwerte werden niemals als Live-Telemetrie behandelt.</p>
                 <label className="profile-field">GTA-Version
-                  <select value={referenceEdition} onChange={(event) => setReferenceEdition(event.target.value as "legacy" | "enhanced")}>
+                  <select value={referenceEdition} onChange={(event) => {
+                    const edition = event.target.value as "legacy" | "enhanced";
+                    setReferenceEdition(edition);
+                    void invoke("set_gta_vehicle_reference_edition", { edition })
+                      .catch((error) => setTelemetryMessage("GTA-Referenzedition konnte nicht umgestellt werden: " + String(error)));
+                  }}>
                     <option value="legacy">GTA V Legacy (FiveM Legacy – primär)</option>
                     <option value="enhanced">GTA V Enhanced (separate Referenz)</option>
                   </select>
@@ -1300,16 +1526,30 @@ export default function App() {
               </button>
               {updateState === "available" && <button className="console-install-button" onClick={() => void installAvailableUpdate()}>Jetzt installieren</button>}
             </section>
-            {FIVEM_ENABLED && <section className="update-console-card driver-console-card">
+            {XINPUT_ENABLED && <section className="update-console-card driver-console-card">
+              <div className="update-console-icon"><ShieldCheck size={30}/></div>
+              <div className="update-console-copy">
+                <div className="console-eyebrow">CONTROLLER DEVICE FILTER</div>
+                <h2>HidHide</h2>
+                <p>{hidhideMessage || "Installiert den offiziellen Nefarius-HidHide-Treiber direkt aus Controller Hub. Er blendet den physischen DualSense für Spiele aus, während Controller Hub weiter auf ihn zugreifen kann. Systemweite Installation mit Windows-Administratorfreigabe."}</p>
+              </div>
+              <button className="console-primary-button" onClick={() => void installHidHide()} disabled={hidhideBusy || compatibilityRunning}>
+                <ShieldCheck size={17}/>{hidhideBusy ? "Installiere …" : "HidHide installieren"}
+              </button>
+            </section>}
+            {XINPUT_ENABLED && <section className="update-console-card driver-console-card">
               <div className="update-console-icon"><ShieldCheck size={30}/></div>
               <div className="update-console-copy">
                 <div className="console-eyebrow">VIRTUAL-CONTROLLER-TREIBER</div>
                 <h2>HIDMaestro</h2>
-                <p>{driverMessage || "Prüft den installierten HIDMaestro-Treiber und vergleicht seine Version mit dem mitgelieferten SDK. Installiert, aktualisiert oder behält eine neuere Version; Windows-Administratorrechte sind erforderlich."}</p>
+                <p>{driverMessage || "Stellt den virtuellen Xbox-Controller für den universellen XInput-Modus bereit. Prüft die installierte Version und installiert, aktualisiert oder behält eine neuere Version. Windows-Administratorrechte sind erforderlich."}</p>
               </div>
-              <button className="console-primary-button" onClick={() => void installDriver()} disabled={driverBusy || fivemRunning}>
-                <ShieldCheck size={17}/>{driverBusy ? "Prüfe / aktualisiere …" : "Treiber prüfen / aktualisieren"}
-              </button>
+              <div className="output-actions">
+                <button className="console-primary-button" onClick={() => void installDriver()} disabled={driverBusy || compatibilityRunning}>
+                  <ShieldCheck size={17}/>{driverBusy ? "Prüfe / aktualisiere …" : "Treiber prüfen / aktualisieren"}
+                </button>
+                <button className="test-action" onClick={() => void removeXInputDriver()} disabled={driverBusy || compatibilityRunning}>Treiber entfernen …</button>
+              </div>
             </section>}
             <section className="update-channel-card"><div><strong>Development Channel</strong><span>Signierte Entwicklungsversionen und neue Funktionen vor dem öffentlichen Release.</span></div><span className="channel-state">AKTIV</span></section>
           </div>
@@ -1324,7 +1564,7 @@ export default function App() {
               {learningStatus?.state === "enabled" && pendingHapticFeedback && <div className="settings-row"><div><strong>Letzte Haptik bewerten</strong><span>{pendingHapticFeedback.eventType} · noch {Math.max(1, Math.ceil(pendingHapticFeedback.expiresInMs / 1000))} s verfügbar</span></div><div className="haptic-feedback-actions"><button type="button" className="console-primary-button" disabled={hapticFeedbackBusy} onClick={() => void submitHapticFeedback("positive")}>Passt</button><button type="button" className="console-primary-button" disabled={hapticFeedbackBusy} onClick={() => void submitHapticFeedback("neutral")}>Neutral</button><button type="button" className="console-primary-button" disabled={hapticFeedbackBusy} onClick={() => void submitHapticFeedback("negative")}>Nicht gut</button></div></div>}
               {hapticFeedbackMessage && <p className="output-feedback">{hapticFeedbackMessage}</p>}
               <div className="settings-row"><div><strong>Automatische Updates</strong><span>Signierte Development-Updates</span></div><b>Aktiviert</b></div>
-              {FIVEM_ENABLED && <div className="settings-row"><div><strong>FiveM-Automatik</strong><span>FiveM wird automatisch erkannt. Der XInput-Modus startet im Hintergrund und wird beim Beenden von FiveM wieder gestoppt. Windows kann beim Start eine UAC-Bestätigung anzeigen.</span></div><b>Aktiviert</b></div>}
+              {FIVEM_ENABLED && <div className="settings-row"><div><strong>FiveM-Telemetrie</strong><span>FiveM wird unabhängig vom universellen Controller-Modus erkannt. Fahrzeug- und Audio-Telemetrie wird separat gestartet und beendet; FiveM steuert den universellen XInput-Modus nicht.</span></div><b>Optional</b></div>}
               <div className="settings-row"><div><strong>Version</strong><span>Installierter Entwicklungsstand</span></div><b>{status?.appVersion ?? "0.1.2"}</b></div>
             </div>
           </div>
