@@ -8,7 +8,7 @@ on:
     branches: [dev, main, feature/universal-learning-engine, feature/learning-host-lifecycle, feature/hid-output-completion, feature/fivem-enhanced-telemetry-haptics, feature/gta-legacy-vehicle-reference]
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: validation-${{ github.ref }}-${{ github.event_name }}
@@ -19,8 +19,6 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.head.ref || github.ref }}
 
       - uses: actions/setup-node@v4
         with:
@@ -57,31 +55,6 @@ jobs:
         env:
           VITE_FIVEM_ENABLED: ${{ (github.ref_name == 'dev' || github.base_ref == 'dev' || github.ref_name == 'feature/universal-controller-compatibility' || github.head_ref == 'feature/universal-controller-compatibility' || github.base_ref == 'feature/fivem-enhanced-telemetry-haptics' || github.ref_name == 'feature/fivem-audio-telemetry-prototype' || github.ref_name == 'feature/gta-legacy-vehicle-reference') && 'true' || 'false' }}
           VITE_XINPUT_ENABLED: ${{ (github.ref_name == 'dev' || github.base_ref == 'dev' || github.ref_name == 'feature/universal-controller-compatibility' || github.head_ref == 'feature/universal-controller-compatibility' || github.base_ref == 'feature/fivem-enhanced-telemetry-haptics' || github.ref_name == 'feature/fivem-audio-telemetry-prototype' || github.ref_name == 'feature/gta-legacy-vehicle-reference') && 'true' || 'false' }}
-
-      - name: Regenerate Cargo lockfile for dependency changes
-        run: cargo generate-lockfile --manifest-path src-tauri/Cargo.toml
-
-      - name: Upload regenerated Cargo lockfile
-        uses: actions/upload-artifact@v4
-        with:
-          name: regenerated-cargo-lockfile
-          path: src-tauri/Cargo.lock
-          if-no-files-found: error
-          retention-days: 1
-
-      - name: Commit regenerated Cargo lockfile
-        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-        shell: pwsh
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add src-tauri/Cargo.lock
-          if (git diff --cached --quiet) {
-            Write-Host "Cargo.lock is already up to date."
-          } else {
-            git commit -m "fix(deps): update Cargo.lock for FiveM HUD capture"
-            git push origin "HEAD:$env:GITHUB_HEAD_REF"
-          }
 
       - name: Run Rust tests for all supported feature sets
         run: |
