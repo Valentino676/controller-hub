@@ -36,8 +36,8 @@ jobs:
           toolchain: stable
           targets: x86_64-pc-windows-msvc
 
-      - name: Test updater and version preflight scripts
-        run: node --test scripts/prepare-dev-version.test.mjs scripts/workflow-preflight.test.mjs
+      - name: Test updater, version, and controller regression guards
+        run: node --test scripts/prepare-dev-version.test.mjs scripts/workflow-preflight.test.mjs scripts/controller-compatibility-regression.test.mjs
 
       - name: Validate stable updater configuration
         if: github.ref_name == 'main' || github.base_ref == 'main'
