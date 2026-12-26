@@ -584,6 +584,7 @@ fn get_fivem_hud_capture_consent(
 async fn set_fivem_hud_capture_consent(
     app: tauri::AppHandle,
     consent: State<'_, games::hud_capture_consent::RuntimeConsent>,
+    runtime: State<'_, games::telemetry_runtime::FiveMTelemetryRuntime>,
     granted: bool,
 ) -> Result<games::hud_capture_consent::HudCaptureConsent, String> {
     let dir = app.path().app_config_dir().map_err(|error| error.to_string())?;
@@ -591,6 +592,9 @@ async fn set_fivem_hud_capture_consent(
         games::hud_capture_consent::save(&dir, granted)
     ).await.map_err(|error| format!("HUD-Freigabe-Speicherung fehlgeschlagen: {error}"))??;
     consent.set_granted(saved.granted);
+    if !saved.granted {
+        runtime.clear_hud_telemetry();
+    }
     Ok(saved)
 }
 
