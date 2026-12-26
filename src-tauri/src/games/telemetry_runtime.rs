@@ -544,6 +544,16 @@ impl FiveMTelemetryRuntime {
         }
     }
 
+    /// Clear cached OCR context immediately when the user revokes capture consent.
+    pub fn clear_hud_telemetry(&self) {
+        if let Ok(mut slot) = self.session.lock() {
+            if let Some(session) = slot.as_mut() {
+                session.hud_sample = None;
+                session.hud_capture_in_flight = false;
+            }
+        }
+    }
+
     /// Accept read-only dashboard context from OCR. OCR never supplies pedals,
     /// never authorizes driver identity, and is intentionally below the
     /// confidence threshold used for self-haptics and persistent learning.
@@ -688,4 +698,34 @@ mod tests {
         assert_eq!(snapshot.attribution.role, VehicleEntityRole::Unattributed);
         assert!(snapshot.scene.tracks.is_empty());
     }
+    #[test]
+    fn hud_ocr_is_context_only_and_never_authorizes_self_haptics_or_learning() {
+        let runtime = FiveMTelemetryRuntime::default();
+        runtime.start(42, 1234, false).unwrap();
+        let identity = runtime.begin_hud_ocr_frame().expect("active session should reserve capture");
+        assert_eq!(identity, (42, 1234));
+        assert!(runtime.begin_hud_ocr_frame().is_none(), "parallel capture must be blocked");
+        runtime.ingest_hud_vehicle_state(42, 1234, Some(88.0), Some(3_200.0), Some(4)).unwrap();
+        let snapshot = runtime.snapshot().unwrap();
+        assert_eq!(snapshot.fused_telemetry.speed_kmh, Some(88.0));
+        assert_eq!(snapshot.fused_telemetry.rpm, Some(3_200.0));
+        assert_eq!(snapshot.fused_telemetry.gear, Some(4));
+        assert!(!snapshot.fused_telemetry.may_drive_self_haptics);
+        assert!(!snapshot.self_learning_authorized);
+        runtime.clear_hud_telemetry();
+        let cleared = runtime.snapshot().unwrap();
+        assert!(!cleared.fused_telemetry.may_drive_self_haptics);
+        runtime.stop().unwrap();
+    }
+
+    #[test]
+    fn hud_ocr_rejects_invalid_values_and_old_process_identity() {
+        let runtime = FiveMTelemetryRuntime::default();
+        runtime.start(42, 1234, false).unwrap();
+        assert!(runtime.ingest_hud_vehicle_state(42, 1234, Some(f32::NAN), None, None).is_err());
+        assert!(runtime.ingest_hud_vehicle_state(42, 9999, Some(60.0), None, None).is_err());
+        assert!(runtime.ingest_hud_vehicle_state(42, 1234, None, None, None).is_err());
+        runtime.stop().unwrap();
+    }
+
 }
