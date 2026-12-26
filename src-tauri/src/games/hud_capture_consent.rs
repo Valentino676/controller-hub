@@ -44,17 +44,38 @@ pub fn save(config_dir: &Path, granted: bool) -> Result<HudCaptureConsent, Strin
 /// Atomic in-memory gate. It defaults to deny and is checked before any frame
 /// capture starts; changing it requires no I/O on the capture callback path.
 #[derive(Debug, Default, Clone)]
-pub struct RuntimeConsent(std::sync::Arc<std::sync::atomic::AtomicBool>);
+pub struct RuntimeConsent {
+    granted: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    generation: std::sync::Arc<std::sync::atomic::AtomicU64>,
+}
 
 impl RuntimeConsent {
     pub fn new(granted: bool) -> Self {
-        Self(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(granted)))
+        Self {
+            granted: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(granted)),
+            generation: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        }
     }
     pub fn is_granted(&self) -> bool {
-        self.0.load(std::sync::atomic::Ordering::Acquire)
+        self.granted.load(std::sync::atomic::Ordering::Acquire)
+    }
+    pub fn generation_if_granted(&self) -> Option<u64> {
+        if !self.is_granted() {
+            return None;
+        }
+        let generation = self.generation.load(std::sync::atomic::Ordering::Acquire);
+        self.is_granted_for_generation(generation).then_some(generation)
+    }
+    pub fn is_granted_for_generation(&self, generation: u64) -> bool {
+        self.generation.load(std::sync::atomic::Ordering::Acquire) == generation
+            && self.is_granted()
     }
     pub fn set_granted(&self, granted: bool) {
-        self.0.store(granted, std::sync::atomic::Ordering::Release);
+        // Invalidate every in-flight OCR request before publishing the new
+        // permission state. A revoke followed by a quick re-grant must not
+        // allow a frame captured under the previous grant to be ingested.
+        self.generation.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        self.granted.store(granted, std::sync::atomic::Ordering::Release);
     }
 }
 
