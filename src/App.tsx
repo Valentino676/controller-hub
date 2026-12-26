@@ -232,7 +232,7 @@ export default function App() {
       if (busy) return;
       busy = true;
       try {
-        const [status, pending] = await Promise.all([
+        const [status, pending, diagnostics] = await Promise.all([
           invoke<LearningHostStatus>("get_learning_status"),
           invoke<PendingHapticFeedback | null>("get_pending_haptic_feedback"),
           invoke<HapticLearningDiagnostics>("get_haptic_learning_diagnostics"),
