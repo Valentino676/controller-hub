@@ -1329,7 +1329,7 @@ pub fn run() {
         install_xinput_driver,
         install_hidhide_driver,
         #[cfg(feature = "fivem-telemetry")]
-        remove_fivem_driver,
+        remove_xinput_driver,
         get_game_profiles,
         set_game_audio_capture_consent,
         get_running_game_profile,
