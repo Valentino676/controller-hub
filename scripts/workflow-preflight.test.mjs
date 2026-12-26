@@ -312,3 +312,26 @@ test('game process detection uses native snapshots and titlebar supports explici
   const app = readFileSync(resolve('src/App.tsx'), 'utf8');
   assert.match(app, /appWindow\.startDragging\(\)/);
 });
+
+test('every Rust feature-matrix command fails immediately when its test run fails', () => {
+  const workflows = [
+    '.github/workflows/build-windows.yml',
+    '.github/workflows/dev-update.yml',
+    '.github/workflows/release.yml',
+  ];
+  for (const relativePath of workflows) {
+    const lines = readFileSync(resolve(relativePath), 'utf8').split(/\\r?\\n/);
+    const commands = lines
+      .map((line, index) => ({ line: line.trim(), index }))
+      .filter(({ line }) => line.startsWith('cargo test --locked --manifest-path src-tauri/Cargo.toml'));
+    assert.ok(commands.length > 0, relativePath + ' must contain a Rust feature matrix');
+    for (const command of commands) {
+      const next = lines[command.index + 1] ?? '';
+      assert.match(
+        next,
+        /^\\s+if \\(\\$LASTEXITCODE -ne 0\\) \\{ exit \\$LASTEXITCODE \\}$/,
+        relativePath + ' must stop after a failed cargo test at line ' + (command.index + 1),
+      );
+    }
+  }
+});
