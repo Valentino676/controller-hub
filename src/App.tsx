@@ -225,7 +225,7 @@ export default function App() {
   const latencyRef = useRef({ lastAt: 0, intervals: [] as number[], lastInput: "", changes: 0 });
 
   useEffect(() => {
-    if (active !== "settings" || learningStatus?.state !== "enabled") return;
+    if (active !== "settings") return;
     let mounted = true;
     let busy = false;
     const refreshLearningStatus = async () => {
