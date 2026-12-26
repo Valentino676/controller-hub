@@ -667,7 +667,12 @@ async fn process_fivem_hud_frame(
         result
     })
     .await
-    .map_err(|error| format!("HUD-Aufnahme/OCR-Arbeiter ist fehlgeschlagen: {error}"))?
+    .unwrap_or_else(|error| {
+        // A panic in the blocking worker skips its normal finish callback.
+        // Release the reservation here so a later manual capture can recover.
+        runtime.finish_hud_ocr_frame(process_id, process_started_at_100ns);
+        Err(format!("HUD-Aufnahme/OCR-Arbeiter ist fehlgeschlagen: {error}"))
+    })
 }
 
 #[cfg(all(target_os = "windows", feature = "fivem-telemetry"))]
