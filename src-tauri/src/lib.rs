@@ -757,6 +757,23 @@ fn replace_file_atomically(source: &std::path::Path, destination: &std::path::Pa
     }
 }
 
+fn rollback_after_persist_failure(
+    context: &str,
+    persist_result: Result<(), String>,
+    rollback: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    match persist_result {
+        Ok(()) => Ok(()),
+        Err(persist_error) => {
+            let rollback = rollback();
+            Err(format!(
+                "{context}: {persist_error}. Runtime-Rollback: {}",
+                rollback.err().unwrap_or_else(|| "OK".into()),
+            ))
+        }
+    }
+}
+
 #[cfg(all(target_os = "windows", feature = "fivem-telemetry"))]
 #[tauri::command]
 async fn label_fivem_vehicle(
@@ -769,25 +786,27 @@ async fn label_fivem_vehicle(
     // telemetry lifecycle first, then the learning-store mutation lock.
     let _telemetry_guard = GTA_TELEMETRY_LIFECYCLE_LOCK.lock().await;
     let _learning_guard = GTA_LEARNING_STORE_LOCK.lock().await;
+    // Resolve the persistence destination before mutating the in-memory model.
+    let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
     let previous_store = runtime.learning_store()?;
     let runtime_for_learning = runtime.inner().clone();
     let store = tauri::async_runtime::spawn_blocking(move || runtime_for_learning.label_current_vehicle(&label))
         .await.map_err(|e| e.to_string())??;
     let profile_count = store.self_store.profiles.len() + store.ambient_store.profiles.len();
-    let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
     let persist_result = tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let target = dir.join("fivem_vehicle_profiles.json");
         let raw = serde_json::to_vec_pretty(&store).map_err(|e| e.to_string())?;
         write_file_atomically(&target, &raw)
-    }).await.map_err(|e| e.to_string())?;
-    if let Err(persist_error) = persist_result {
-        let rollback = runtime.set_learning_store(previous_store);
-        return Err(format!(
-            "Fahrzeug-Lernprofil konnte nicht gespeichert werden: {persist_error}. Runtime-Rollback: {}",
-            rollback.err().unwrap_or_else(|| "OK".into()),
-        ));
-    }
+    })
+    .await
+    .map_err(|error| format!("Fahrzeug-Lernpersistenz-Task fehlgeschlagen: {error}"))
+    .and_then(|result| result);
+    rollback_after_persist_failure(
+        "Fahrzeug-Lernprofil konnte nicht gespeichert werden",
+        persist_result,
+        || runtime.set_learning_store(previous_store),
+    )?;
     Ok(profile_count)
 }
 
@@ -1137,14 +1156,15 @@ async fn save_haptic_settings(
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let raw = serde_json::to_vec_pretty(&settings).map_err(|e| e.to_string())?;
         write_file_atomically(&dir.join("haptics.json"), &raw)
-    }).await.map_err(|error| error.to_string())?;
-    if let Err(persist_error) = write_result {
-        let rollback = service.set_haptic_profile(previous.enabled, previous.intensity);
-        return Err(format!(
-            "Haptik-Einstellungen konnten nicht gespeichert werden: {persist_error}. Runtime-Rollback: {}",
-            rollback.err().unwrap_or_else(|| "OK".into()),
-        ));
-    }
+    })
+    .await
+    .map_err(|error| format!("Haptik-Persistenz-Task fehlgeschlagen: {error}"))
+    .and_then(|result| result);
+    rollback_after_persist_failure(
+        "Haptik-Einstellungen konnten nicht gespeichert werden",
+        write_result,
+        || service.set_haptic_profile(previous.enabled, previous.intensity),
+    )?;
     Ok(())
 }
 
@@ -1503,6 +1523,36 @@ mod user_data_persistence_tests {
         std::fs::create_dir_all(&directory).unwrap();
         let file = directory.join("profiles.json");
         (directory, file)
+    }
+
+    #[test]
+    fn runtime_state_is_rolled_back_when_persistence_task_fails() {
+        let mut rollback_called = false;
+        let error = super::rollback_after_persist_failure(
+            "simulated persistence failure",
+            Err("worker task failed".into()),
+            || {
+                rollback_called = true;
+                Ok(())
+            },
+        )
+        .unwrap_err();
+
+        assert!(rollback_called);
+        assert!(error.contains("worker task failed"));
+        assert!(error.contains("Runtime-Rollback: OK"));
+    }
+
+    #[test]
+    fn successful_persistence_does_not_run_runtime_rollback() {
+        let mut rollback_called = false;
+        super::rollback_after_persist_failure("unused", Ok(()), || {
+            rollback_called = true;
+            Ok(())
+        })
+        .unwrap();
+
+        assert!(!rollback_called);
     }
 
     #[test]
