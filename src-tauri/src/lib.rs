@@ -587,13 +587,18 @@ async fn set_fivem_hud_capture_consent(
     runtime: State<'_, games::telemetry_runtime::FiveMTelemetryRuntime>,
     granted: bool,
 ) -> Result<games::hud_capture_consent::HudCaptureConsent, String> {
+    // Revoke in memory before disk I/O so an in-flight OCR task cannot
+    // repopulate telemetry while the preference write is still pending.
+    if !granted {
+        consent.set_granted(false);
+        runtime.clear_hud_telemetry();
+    }
     let dir = app.path().app_config_dir().map_err(|error| error.to_string())?;
     let saved = tauri::async_runtime::spawn_blocking(move ||
         games::hud_capture_consent::save(&dir, granted)
     ).await.map_err(|error| format!("HUD-Freigabe-Speicherung fehlgeschlagen: {error}"))??;
-    consent.set_granted(saved.granted);
-    if !saved.granted {
-        runtime.clear_hud_telemetry();
+    if saved.granted {
+        consent.set_granted(true);
     }
     Ok(saved)
 }
@@ -604,9 +609,8 @@ async fn process_fivem_hud_frame(
     runtime: State<'_, games::telemetry_runtime::FiveMTelemetryRuntime>,
     consent: State<'_, games::hud_capture_consent::RuntimeConsent>,
 ) -> Result<Option<games::hud_ocr::HudReading>, String> {
-    if !consent.is_granted() {
-        return Err("HUD-Aufnahme ist nicht freigegeben. Bitte erteile zuerst die ausdrückliche Freigabe.".into());
-    }
+    let consent_generation = consent.generation_if_granted()
+        .ok_or("HUD-Aufnahme ist nicht freigegeben. Bitte erteile zuerst die ausdrückliche Freigabe.")?;
     let runtime = runtime.inner().clone();
     let capture_consent = consent.inner().clone();
     let (process_id, process_started_at_100ns) = runtime.begin_hud_ocr_frame()
@@ -616,8 +620,8 @@ async fn process_fivem_hud_frame(
     tauri::async_runtime::spawn_blocking(move || {
         let worker_consent = capture_consent;
         let result = (|| -> Result<Option<games::hud_ocr::HudReading>, String> {
-            if !worker_consent.is_granted() {
-                return Err("HUD-Aufnahme wurde während des Starts widerrufen.".into());
+            if !worker_consent.is_granted_for_generation(consent_generation) {
+                return Err("HUD-Aufnahme wurde während des Starts widerrufen oder neu freigegeben.".into());
             }
             // Revalidate the full process identity immediately before capture;
             // PID reuse or a replaced FiveM session must fail closed.
@@ -633,8 +637,8 @@ async fn process_fivem_hud_frame(
             };
             // Recheck after capture and OCR so a concurrent consent revocation
             // cannot repopulate cached telemetry after the user cleared it.
-            if !worker_consent.is_granted() {
-                return Err("HUD-Aufnahme wurde während der Auswertung widerrufen.".into());
+            if !worker_consent.is_granted_for_generation(consent_generation) {
+                return Err("HUD-Aufnahme wurde während der Auswertung widerrufen oder neu freigegeben.".into());
             }
             worker_runtime.ingest_hud_vehicle_state(
                 process_id,
