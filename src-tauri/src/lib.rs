@@ -653,6 +653,8 @@ async fn process_fivem_hud_frame(
                 return Err("FiveM-Prozessidentität hat sich während der OCR-Auswertung geändert.".into());
             }
             worker_runtime.ingest_hud_vehicle_state(
+                &worker_consent,
+                consent_generation,
                 process_id,
                 process_started_at_100ns,
                 reading.speed_kmh,
