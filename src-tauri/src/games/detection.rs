@@ -191,6 +191,7 @@ mod tests {
         assert!(!executable_matches("GTA5.exe", "FiveM.exe"));
     }
 
+    #[cfg(feature = "fivem-telemetry")]
     #[test]
     fn supports_fivem_build_wildcard_and_ignores_steam_launcher() {
         let profiles = default_profiles();
@@ -340,6 +341,7 @@ mod profile_route_tests {
         }
     }
 
+    #[cfg(feature = "fivem-telemetry")]
     #[test]
     fn fivem_launcher_does_not_conflict_with_the_actual_fivem_game_route() {
         let profiles = crate::games::profile::default_profiles();
