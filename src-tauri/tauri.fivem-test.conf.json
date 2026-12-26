@@ -2,14 +2,6 @@
   "$schema": "https://schema.tauri.app/config/2",
   "bundle": {
     "createUpdaterArtifacts": false,
-    "resources": [
-      "resources/controller-hub-xinput-helper.exe",
-      "resources/HidHide_1.5.230_x64.exe",
-      "resources/HIDHIDE-LICENSE.txt",
-      "resources/HIDMAESTRO-LICENSE.txt",
-      "resources/HIDMAESTRO-THIRD-PARTY-NOTICES.txt",
-      "resources/HIDMaestroUninstall.exe"
-    ],
     "windows": {
       "nsis": {
         "installerHooks": "./windows/installer-hooks.nsh"
