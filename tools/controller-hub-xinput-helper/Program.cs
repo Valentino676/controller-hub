@@ -542,6 +542,8 @@ internal static class Program
             return Fail("Helper-Pipe akzeptiert keine eindeutige erwartete Client-Prozess-ID.");
         if (!HidHideMask.SelfTestDisconnectedRecoverySkipsDeviceRestart())
             return Fail("HidHide-Wiederherstellung ohne angeschlossenen Controller hat unerwartet einen Gerätestart ausgelöst.");
+        if (!HidHideMask.SelfTestActivationRequiresEveryDeviceNodePresent())
+            return Fail("HidHide-Aktivierung akzeptiert einen nicht bestätigten DualSense-Geräteknoten.");
         if (!HidHideMask.SelfTestGlobalCloakRestoreRequiresOwnedEntry())
             return Fail("HidHide-Recovery könnte einen globalen Filter ohne nachgewiesenen sitzungseigenen Geräteeintrag deaktivieren.");
         if (!HidHideMask.SelfTestRestoreRestartsPreExistingMaskedDevices())
