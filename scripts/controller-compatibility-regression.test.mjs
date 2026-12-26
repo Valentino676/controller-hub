@@ -16,11 +16,7 @@ test("FiveM shutdown attempts both components and preserves partial state", asyn
   const app = await read("src/App.tsx");
   const stop = app.slice(app.indexOf("const stopFiveM = async"), app.indexOf("const removeFiveMDriver"));
   assert.match(stop, /Promise\.allSettled/);
-  assert.match(stop, /invoke<void>\("stop_fivem_xinput"\)/);
   assert.match(stop, /invoke<void>\("stop_fivem_telemetry"\)/);
-  assert.match(stop, /xinputStopped && telemetryStopped/);
-  assert.match(stop, /if \(xinputStopped\)/);
-  assert.match(stop, /if \(telemetryStopped\)/);
   assert.doesNotMatch(stop, /catch\(\(\) => undefined\)/);
 });
 
@@ -38,4 +34,16 @@ test("generic game modules do not contain FiveM-specific process logic", async (
   const adapter = await read("src-tauri/src/games/fivem_adapter.rs");
   assert.match(adapter, /find_fivem_process_identity/);
   assert.match(adapter, /is_fivem_game_process/);
+});
+
+test("FiveM telemetry never starts or stops the universal XInput helper", async () => {
+  const app = await read("src/App.tsx");
+  const lib = await read("src-tauri/src/lib.rs");
+  assert.doesNotMatch(app, /start_fivem_xinput|stop_fivem_xinput|get_fivem_xinput_status/);
+  assert.doesNotMatch(lib, /start_fivem_xinput|stop_fivem_xinput|get_fivem_xinput_status/);
+  assert.match(app, /start_fivem_telemetry/);
+  assert.match(app, /stop_fivem_telemetry/);
+  assert.match(lib, /start_xinput_compatibility/);
+  assert.match(lib, /stop_xinput_compatibility/);
+  assert.match(lib, /fn remove_xinput_driver/);
 });
