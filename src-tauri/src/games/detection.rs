@@ -20,8 +20,6 @@ pub fn detect_running_compatibility_target(
         .map(|process| process.executable.to_ascii_lowercase())
         .collect::<Vec<_>>();
     executables.sort_by_key(|name| {
-        #[cfg(feature = "fivem-telemetry")]
-        if is_fivem_game_process(name) { return 0; }
         if name.eq_ignore_ascii_case("gtaiv.exe") || name.eq_ignore_ascii_case("gtaiv_eflc.exe") { 1 }
         else { 2 }
     });
@@ -46,12 +44,6 @@ fn resolve_compatibility_target_for_processes(
                 executable.clone(),
                 super::compatibility::decide(support, backend_available),
             ));
-            continue;
-        }
-
-        // The optional FiveM adapter owns launcher/process exclusions.
-        #[cfg(feature = "fivem-telemetry")]
-        if executable.eq_ignore_ascii_case("fivem.exe") {
             continue;
         }
 
@@ -139,16 +131,6 @@ pub fn detect_running_compatibility_target(
     Ok(None)
 }
 
-#[cfg(all(target_os = "windows", feature = "fivem-telemetry"))]
-pub fn is_fivem_running() -> Result<bool, String> {
-    Ok(super::process_lifecycle_adapter::enumerate_running_processes()?
-        .iter()
-        .any(|process| is_fivem_game_process(&process.executable)))
-}
-
-#[cfg(all(not(target_os = "windows"), feature = "fivem-telemetry"))]
-pub fn is_fivem_running() -> Result<bool, String> { Ok(false) }
-
 #[cfg(not(target_os = "windows"))]
 pub fn detect_running_profile(_profiles: &[GameProfile]) -> Result<Option<GameProfile>, String> {
     Ok(None)
@@ -161,11 +143,7 @@ fn find_profile_for_processes(profiles: &[GameProfile], processes: &[String]) ->
     let mut matching_profiles = profiles.iter().filter(|profile| {
         profile.executable_names.iter().any(|pattern| {
             !pattern.eq_ignore_ascii_case("steam.exe")
-                && {
-                    #[cfg(feature = "fivem-telemetry")]
-                    if pattern.eq_ignore_ascii_case("fivem.exe") { return false; }
-                    processes.iter().any(|process| executable_matches(pattern, process))
-                }
+                && processes.iter().any(|process| executable_matches(pattern, process))
         })
     });
 
@@ -187,39 +165,8 @@ mod tests {
 
     #[test]
     fn matches_exact_executable_names_case_insensitively() {
-        assert!(executable_matches("FiveM.exe", "fivem.EXE"));
-        assert!(!executable_matches("GTA5.exe", "FiveM.exe"));
-    }
-
-    #[cfg(feature = "fivem-telemetry")]
-    #[test]
-    fn supports_fivem_build_wildcard_and_ignores_steam_launcher() {
-        let profiles = default_profiles();
-        let detected = find_profile_for_processes(
-            &profiles,
-            &["steam.exe".into(), "FiveM_b3095_GTAProcess.exe".into()],
-        );
-        assert_eq!(detected.map(|profile| profile.id), Some("gta-v".into()));
-    }
-
-    #[cfg(feature = "fivem-telemetry")]
-    #[test]
-    fn recognizes_fivem_game_process_names() {
-        assert!(super::is_fivem_game_process("FiveM_b3095_GTAProcess.exe"));
-        assert!(!super::is_fivem_game_process("FiveM.exe"));
-        assert!(!super::is_fivem_game_process("GTA5.exe"));
-    }
-
-    #[cfg(feature = "fivem-telemetry")]
-    #[test]
-    fn ignores_fivem_launcher_when_selecting_active_game_profile() {
-        let profiles = default_profiles();
-        assert!(find_profile_for_processes(&profiles, &["FiveM.exe".into()]).is_none());
-        let detected = find_profile_for_processes(
-            &profiles,
-            &["FiveM.exe".into(), "FiveM_b3095_GTAProcess.exe".into()],
-        );
-        assert_eq!(detected.map(|profile| profile.id), Some("gta-v".into()));
+        assert!(executable_matches("SAMPLE.exe", "sample.EXE"));
+        assert!(!executable_matches("GTA5.exe", "sample.EXE"));
     }
 
     #[test]
@@ -258,29 +205,6 @@ mod tests {
     }
 }
 
-
-/// Returns the verified process identity of the actual FiveM GTA process.
-#[cfg(all(target_os = "windows", feature = "fivem-telemetry"))]
-pub fn find_fivem_process_identity() -> Result<Option<super::process_lifecycle_adapter::ProcessIdentity>, String> {
-    Ok(super::process_lifecycle_adapter::enumerate_running_processes()?
-        .into_iter()
-        .find(|process| is_fivem_game_process(&process.executable)))
-}
-
-#[cfg(all(not(target_os = "windows"), feature = "fivem-telemetry"))]
-pub fn find_fivem_process_identity() -> Result<Option<super::process_lifecycle_adapter::ProcessIdentity>, String> { Ok(None) }
-
-/// Returns the PID of the actual FiveM GTA process (not the launcher).
-#[cfg(feature = "fivem-telemetry")]
-pub fn find_fivem_process_id() -> Result<Option<u32>, String> {
-    Ok(find_fivem_process_identity()?.map(|process| process.pid))
-}
-
-#[cfg(feature = "fivem-telemetry")]
-fn is_fivem_game_process(name: &str) -> bool {
-    let name = name.to_ascii_lowercase();
-    name.starts_with("fivem_b") && name.ends_with("_gtaprocess.exe")
-}
 
 #[cfg(test)]
 mod compatibility_route_tests {
@@ -339,18 +263,6 @@ mod profile_route_tests {
             invert_y: false,
             audio_capture_enabled: false,
         }
-    }
-
-    #[cfg(feature = "fivem-telemetry")]
-    #[test]
-    fn fivem_launcher_does_not_conflict_with_the_actual_fivem_game_route() {
-        let profiles = crate::games::profile::default_profiles();
-        let target = resolve_compatibility_target_for_processes(
-            &profiles,
-            &["fivem.exe".into(), "fivem_b3095_gtaprocess.exe".into()],
-            true,
-        ).unwrap();
-        assert_eq!(target.strategy, InputStrategy::XInputCompatibility);
     }
 
     #[test]
