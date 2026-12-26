@@ -32,4 +32,7 @@ pub mod event_core;
 
 pub mod process_lifecycle_adapter;
 
+#[cfg(feature = "fivem-telemetry")]
+pub mod fivem_adapter;
+
 pub mod session_coordinator;
