@@ -406,6 +406,7 @@ async fn recover_hidhide_now(app: tauri::AppHandle) -> Result<String, String> {
     }
 }
 
+#[cfg(feature = "xinput-compatibility")]
 #[tauri::command]
 async fn get_hidhide_recovery_status(app: tauri::AppHandle) -> Result<String, String> {
     #[cfg(target_os = "windows")]
