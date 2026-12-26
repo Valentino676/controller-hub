@@ -60,7 +60,9 @@ jobs:
       - name: Run locked Rust tests for native and universal compatibility builds
         run: |
           cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --manifest-path src-tauri/Cargo.toml --features xinput-compatibility
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Validate updater configuration and channel
         run: node scripts/validate-updater-config.mjs release
