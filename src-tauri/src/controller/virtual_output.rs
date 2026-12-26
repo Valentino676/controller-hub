@@ -211,10 +211,30 @@ impl ProfileMapping {
     }
 }
 
+/// Profile changes are state, not events: only the newest configuration matters.
+/// A one-slot mailbox prevents rapid UI edits from building an unbounded queue of
+/// stale settings while the elevated helper is busy writing to its pipe.
+#[derive(Clone, Default)]
+struct ProfileMappingMailbox(Arc<Mutex<Option<ProfileMapping>>>);
+
+impl ProfileMappingMailbox {
+    fn publish(&self, mapping: ProfileMapping) {
+        let mut pending = self.0.lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *pending = Some(mapping);
+    }
+
+    fn take_latest(&self) -> Option<ProfileMapping> {
+        self.0.lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+    }
+}
+
 struct Session {
     stop: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
-    mapping_updates: Option<std::sync::mpsc::Sender<ProfileMapping>>,
+    mapping_updates: Option<ProfileMappingMailbox>,
     helper_pid: u32,
     mask_state_path: std::path::PathBuf,
 }
@@ -239,10 +259,10 @@ impl VirtualOutputState {
         if session.worker.as_ref().is_none_or(|worker| worker.is_finished()) {
             return Err("Die XInput-Sitzung ist nicht mehr aktiv; Profiländerung wurde nicht übertragen.".into());
         }
-        let sender = session.mapping_updates.as_ref()
+        let mailbox = session.mapping_updates.as_ref()
             .ok_or_else(|| "Die laufende XInput-Sitzung unterstützt keine Profilaktualisierung.".to_string())?;
-        sender.send(ProfileMapping::from(profile))
-            .map_err(|_| "Der XInput-Datenstream hat Profilaktualisierungen nicht mehr angenommen.".to_string())
+        mailbox.publish(ProfileMapping::from(profile));
+        Ok(())
     }
 
     pub fn stop(&self) -> Result<(), String> {
@@ -817,9 +837,10 @@ Protect-File $pidFile
     let worker_stop = Arc::clone(&stop);
     let controller = controller.clone();
     let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(), String>>(1);
-    let (mapping_tx, mapping_rx) = std::sync::mpsc::channel();
+    let mapping_mailbox = ProfileMappingMailbox::default();
+    let worker_mapping_mailbox = mapping_mailbox.clone();
     let worker = std::thread::spawn(move || {
-        stream_dualsense(pipe, controller, worker_stop, mapping_rx, ready_tx);
+        stream_dualsense(pipe, controller, worker_stop, worker_mapping_mailbox, ready_tx);
     });
 
     match ready_rx.recv_timeout(Duration::from_secs(5)) {
@@ -831,7 +852,7 @@ Protect-File $pidFile
             *current = Some(Session {
                 stop,
                 worker: Some(worker),
-                mapping_updates: Some(mapping_tx),
+                mapping_updates: Some(mapping_mailbox),
                 helper_pid,
                 mask_state_path: mask_state.clone(),
             });
@@ -1258,7 +1279,7 @@ fn stream_dualsense(
     mut pipe: std::fs::File,
     controller: ControllerService,
     stop: Arc<AtomicBool>,
-    mapping_updates: std::sync::mpsc::Receiver<ProfileMapping>,
+    mapping_updates: ProfileMappingMailbox,
     ready: std::sync::mpsc::SyncSender<Result<(), String>>,
 ) {
     use std::{io::Write, time::Duration};
@@ -1271,19 +1292,13 @@ fn stream_dualsense(
     let first_report_deadline = std::time::Instant::now() + Duration::from_secs(4);
 
     'stream: while !stop.load(Ordering::SeqCst) {
-        loop {
-            match mapping_updates.try_recv() {
-                Ok(mapping) => {
-                    if let Err(error) = pipe.write_all(&mapping.control_frame()) {
-                        crate::diagnostics::record_async("xinput_bridge", &format!("profile_update_pipe_failed: {error}"));
-                        if let Some(sender) = ready_sender.take() {
-                            let _ = sender.send(Err(format!("Profilaktualisierung konnte nicht an den XInput-Helper übertragen werden: {error}")));
-                        }
-                        break 'stream;
-                    }
+        if let Some(mapping) = mapping_updates.take_latest() {
+            if let Err(error) = pipe.write_all(&mapping.control_frame()) {
+                crate::diagnostics::record_async("xinput_bridge", &format!("profile_update_pipe_failed: {error}"));
+                if let Some(sender) = ready_sender.take() {
+                    let _ = sender.send(Err(format!("Profilaktualisierung konnte nicht an den XInput-Helper übertragen werden: {error}")));
                 }
-                Err(std::sync::mpsc::TryRecvError::Empty) => break,
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
+                break 'stream;
             }
         }
         if let Err(error) = poll_helper_rumble(&mut pipe, &controller) {
@@ -1707,3 +1722,29 @@ mod powershell_path_tests {
         assert!(normalized.contains(r"\system32\") || normalized.contains(r"\syswow64\"));
     }
 }
+#[cfg(test)]
+mod profile_mapping_mailbox_tests {
+    use super::{ProfileMapping, ProfileMappingMailbox};
+
+    #[test]
+    fn rapid_profile_updates_coalesce_to_the_latest_configuration() {
+        let mailbox = ProfileMappingMailbox::default();
+        mailbox.publish(ProfileMapping {
+            left_deadzone: 0.10,
+            right_deadzone: 0.20,
+            invert_x: false,
+            invert_y: false,
+        });
+        let latest = ProfileMapping {
+            left_deadzone: 0.31,
+            right_deadzone: 0.42,
+            invert_x: true,
+            invert_y: false,
+        };
+        mailbox.publish(latest);
+
+        assert_eq!(mailbox.take_latest(), Some(latest));
+        assert_eq!(mailbox.take_latest(), None);
+    }
+}
+
