@@ -156,27 +156,22 @@ pub fn detect_running_profile(_profiles: &[GameProfile]) -> Result<Option<GamePr
 }
 
 fn find_profile_for_processes(profiles: &[GameProfile], processes: &[String]) -> Option<GameProfile> {
-    let mut candidates: Vec<(&GameProfile, &str)> = profiles
-        .iter()
-        .flat_map(|profile| {
-            profile.executable_names.iter().map(move |name| (profile, name.as_str()))
-        })
-        // Launcher processes are intentionally ignored: Steam remains open
-        // while unrelated games run and must not steal their active profile.
-        .filter(|(_, pattern)| {
+    // Resolve every running executable, not just the first matching pattern.
+    // If more than one profile claims any active process set, the UI must not
+    // silently display an arbitrary profile based on saved-profile order.
+    let mut matching_profiles = profiles.iter().filter(|profile| {
+        profile.executable_names.iter().any(|pattern| {
             !pattern.eq_ignore_ascii_case("steam.exe")
                 && !pattern.eq_ignore_ascii_case("fivem.exe")
+                && processes.iter().any(|process| executable_matches(pattern, process))
         })
-        .collect();
+    });
 
-    candidates.sort_by_key(|(_, pattern)| std::cmp::Reverse(pattern.len()));
-
-    for (profile, pattern) in &candidates {
-        if processes.iter().any(|process| executable_matches(pattern, process)) {
-            return Some((**profile).clone());
-        }
+    let selected = matching_profiles.next()?;
+    if matching_profiles.next().is_some() {
+        return None;
     }
-    None
+    Some(selected.clone())
 }
 
 fn executable_matches(pattern: &str, process: &str) -> bool {
@@ -220,6 +215,35 @@ mod tests {
             &["FiveM.exe".into(), "FiveM_b3095_GTAProcess.exe".into()],
         );
         assert_eq!(detected.map(|profile| profile.id), Some("gta-v".into()));
+    }
+
+    #[test]
+    fn overlapping_profiles_for_one_process_do_not_select_an_arbitrary_profile() {
+        let mut first = default_profiles().remove(0);
+        first.id = "first-profile".into();
+        first.executable_names = vec!["custom-game.exe".into()];
+        let mut second = first.clone();
+        second.id = "second-profile".into();
+
+        assert!(find_profile_for_processes(
+            &[first, second],
+            &["custom-game.exe".into()],
+        ).is_none());
+    }
+
+    #[test]
+    fn multiple_running_game_profiles_do_not_select_the_first_profile() {
+        let mut first = default_profiles().remove(0);
+        first.id = "first-profile".into();
+        first.executable_names = vec!["first-game.exe".into()];
+        let mut second = first.clone();
+        second.id = "second-profile".into();
+        second.executable_names = vec!["second-game.exe".into()];
+
+        assert!(find_profile_for_processes(
+            &[first, second],
+            &["first-game.exe".into(), "second-game.exe".into()],
+        ).is_none());
     }
 
     #[test]
