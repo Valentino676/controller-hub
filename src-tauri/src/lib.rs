@@ -136,6 +136,26 @@ fn get_learning_status(
     }
 }
 
+#[tauri::command]
+async fn reset_learning_model(
+    app: tauri::AppHandle,
+    host: State<'_, learning_host::LearningHost>,
+    service: State<'_, controller::ControllerService>,
+) -> Result<(), String> {
+    let _lifecycle_guard = LEARNING_LIFECYCLE_LOCK.lock().await;
+    let host = host.inner().clone();
+    let service = service.inner().clone();
+    let store_path = app.path().app_config_dir()
+        .map_err(|error| error.to_string())?
+        .join("learning_engine_v2.json");
+    tauri::async_runtime::spawn_blocking(move || {
+        service.set_learning_ingress(None)?;
+        host.reset_model(store_path)
+    })
+    .await
+    .map_err(|error| format!("Learning reset task failed: {error}"))?
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct RuntimeStatus {
@@ -1304,6 +1324,7 @@ pub fn run() {
         write_startup_diagnostic,
         set_learning_enabled,
         get_learning_status,
+        reset_learning_model,
         get_haptic_learning_diagnostics,
         get_pending_haptic_feedback,
         submit_haptic_feedback,
