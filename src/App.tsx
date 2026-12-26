@@ -581,11 +581,22 @@ export default function App() {
       gameDetectionBusy = true;
       try {
         const [profile, fiveMProcessId, controllerState, helperAlive, compatibilityTarget] = await Promise.all([
-          invoke<GameProfile | null>("get_running_game_profile"),
+          // A profile-store or process-query failure must not abort the routing
+          // decision. The independent compatibility query fails closed below.
+          invoke<GameProfile | null>("get_running_game_profile").catch((error) => {
+            if (mounted) setProfileError("Spielprofil konnte nicht erkannt werden: " + String(error));
+            return null;
+          }),
           // FiveM telemetry is optional. A transient process-list failure must
           // not abort universal XInput routing or be mistaken for process exit.
           FIVEM_ENABLED ? invoke<string | null>("get_fivem_process_id").catch(() => undefined) : Promise.resolve(null),
-          invoke<ControllerState>("get_controller_state"),
+          // If the controller snapshot is unavailable, treat the source as
+          // disconnected so a system-wide virtual controller is not left active.
+          invoke<ControllerState>("get_controller_state").catch((error) => ({
+            devices: [],
+            input: null,
+            lastError: "Controller-Status konnte nicht gelesen werden: " + String(error),
+          })),
           invoke<boolean>("get_xinput_compatibility_status").catch(() => null),
           invoke<{ executable: string; strategy: "native_dualsense" | "xinput_compatibility" | "unsupported"; reason: string } | null>("get_running_compatibility_target")
             .catch((error) => ({
