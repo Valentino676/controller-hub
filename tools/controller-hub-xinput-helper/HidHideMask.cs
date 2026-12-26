@@ -681,8 +681,8 @@ internal static class HidHideMask
 
     public static bool SelfTestActivationRequiresEveryDeviceNodePresent()
     {
-        var hid = @"HID\\VID_054C&PID_0CE6&MI_03\\7&TEST";
-        var usb = @"USB\\VID_054C&PID_0CE6\\7&BASE";
+        var hid = @"HID\VID_054C&PID_0CE6&MI_03\7&TEST";
+        var usb = @"USB\VID_054C&PID_0CE6\7&BASE";
         var missing = FindMissingDevicePaths(new[] { hid, usb },
             path => string.Equals(path, hid, StringComparison.OrdinalIgnoreCase));
         return missing.Length == 1 &&
