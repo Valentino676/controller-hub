@@ -215,11 +215,20 @@ mod tests {
 
 
 pub fn default_profiles() -> Vec<GameProfile> {
+    let mut gta_executables = vec!["GTA5.exe".into(), "GTA5_Enhanced.exe".into()];
+    // FiveM executable matching belongs to the optional FiveM adapter build.
+    #[cfg(feature = "fivem-telemetry")]
+    gta_executables.extend(["FiveM.exe".into(), "FiveM_bXXXX_GTAProcess.exe".into()]);
+    let gta_display_name = if cfg!(feature = "fivem-telemetry") {
+        "Grand Theft Auto V / FiveM"
+    } else {
+        "Grand Theft Auto V"
+    };
     vec![
         GameProfile {
             id: "gta-v".into(),
-            display_name: "Grand Theft Auto V / FiveM".into(),
-            executable_names: vec!["GTA5.exe".into(), "GTA5_Enhanced.exe".into(), "FiveM.exe".into(), "FiveM_bXXXX_GTAProcess.exe".into()],
+            display_name: gta_display_name.into(),
+            executable_names: gta_executables,
             preferred_strategy: "native_first".into(),
             deadzone_left: 0.08, deadzone_right: 0.08,
             invert_x: false, invert_y: false,
