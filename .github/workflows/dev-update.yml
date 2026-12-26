@@ -138,7 +138,7 @@ jobs:
       - name: Build development frontend with FiveM controls
         run: npm run build
         env:
-          VITE_FIVEM_ENABLED: "true"
+          VITE_FIVEM_ENABLED: "false"
           VITE_XINPUT_ENABLED: "true"
       - name: Run locked Rust tests for all supported feature sets
         run: |
@@ -199,10 +199,10 @@ jobs:
         uses: ./.github/actions/build-xinput-helper
       - name: Install locked frontend dependencies
         run: npm ci
-      - name: Build frontend with FiveM development controls
+      - name: Build universal frontend without the optional FiveM adapter
         run: npm run build
         env:
-          VITE_FIVEM_ENABLED: "true"
+          VITE_FIVEM_ENABLED: "false"
       - name: Run locked Rust tests for all feature sets
         run: |
           cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features
@@ -239,7 +239,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           VITE_UPDATER_ENABLED: "true"
-          VITE_FIVEM_ENABLED: "true"
+          VITE_FIVEM_ENABLED: "false"
           VITE_XINPUT_ENABLED: "true"
         with:
           tagName: dev
@@ -249,7 +249,7 @@ jobs:
           prerelease: true
           uploadUpdaterJson: true
           updaterJsonPreferNsis: true
-          args: "--config src-tauri/tauri.dev.conf.json --features fivem-xinput --bundles nsis"
+          args: "--config src-tauri/tauri.dev.conf.json --features xinput-compatibility --bundles nsis"
       - name: Record published development version
         shell: pwsh
         env:
