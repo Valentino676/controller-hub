@@ -561,7 +561,7 @@ internal static class Program
 
         var mapping = new MappingConfiguration(0.20f, 0.30f, true, true);
         if (ParseMappingConfiguration("CONFIG:0.20:0.30:1:1") != mapping ||
-            Math.Abs(NormalizeStick(128, 0.20f) - 0.5f) > 0.001f ||
+            Math.Abs(NormalizeStick(128, 0.20f, false) - 0.5f) > 0.001f ||
             Math.Abs(NormalizeStick(0, 0.20f, true) - 1.0f) > 0.001f ||
             Math.Abs(NormalizeStick(255, 0.20f, true) - 0.0f) > 0.001f)
             return Fail("Profil-Deadzone oder X/Y-Invertierung wird falsch dekodiert bzw. angewendet.");
