@@ -23,8 +23,7 @@ pub struct GameProfile {
 }
 
 /// Match an executable against a profile pattern. The legacy XXXX token and
-/// a single '*' wildcard both match the variable build segment used by games
-/// such as FiveM.
+/// a single '*' wildcard both match a variable executable segment.
 pub fn executable_matches(pattern: &str, process: &str) -> bool {
     let pattern = pattern.to_ascii_lowercase();
     let process = process.to_ascii_lowercase();
@@ -142,19 +141,6 @@ mod tests {
     }
 
     #[test]
-    fn default_profile_contains_fivem_processes_only_with_the_optional_adapter() {
-        let profile = default_profiles().remove(0);
-        let has_fivem = profile.executable_names.iter().any(|name| {
-            name.eq_ignore_ascii_case("FiveM.exe")
-                || name.eq_ignore_ascii_case("FiveM_bXXXX_GTAProcess.exe")
-        });
-        #[cfg(feature = "fivem-telemetry")]
-        assert!(has_fivem);
-        #[cfg(not(feature = "fivem-telemetry"))]
-        assert!(!has_fivem);
-    }
-
-    #[test]
     fn rejects_oversized_executable_patterns() {
         let mut profile = default_profiles().remove(0);
         profile.executable_names = vec![format!("{}.exe", "x".repeat(MAX_PROFILE_FIELD_BYTES))];
@@ -196,14 +182,14 @@ mod tests {
     }
 
     #[test]
-    fn matches_fivem_build_wildcards_case_insensitively() {
+    fn matches_generic_build_wildcards_case_insensitively() {
         assert!(super::executable_matches(
-            "FiveM_bXXXX_GTAProcess.exe",
-            "fivem_b3095_gtaprocess.exe",
+            "Game_bXXXX_Process.exe",
+            "game_b3095_process.exe",
         ));
         assert!(!super::executable_matches(
-            "FiveM_bXXXX_GTAProcess.exe",
-            "fivem_b3095_launcher.exe",
+            "Game_bXXXX_Process.exe",
+            "game_b3095_launcher.exe",
         ));
     }
 
@@ -228,15 +214,8 @@ mod tests {
 
 
 pub fn default_profiles() -> Vec<GameProfile> {
-    let mut gta_executables = vec!["GTA5.exe".into(), "GTA5_Enhanced.exe".into()];
-    // FiveM executable matching belongs to the optional FiveM adapter build.
-    #[cfg(feature = "fivem-telemetry")]
-    gta_executables.extend(["FiveM.exe".into(), "FiveM_bXXXX_GTAProcess.exe".into()]);
-    let gta_display_name = if cfg!(feature = "fivem-telemetry") {
-        "Grand Theft Auto V / FiveM"
-    } else {
-        "Grand Theft Auto V"
-    };
+    let gta_executables = vec!["GTA5.exe".into(), "GTA5_Enhanced.exe".into()];
+    let gta_display_name = "Grand Theft Auto V";
     vec![
         GameProfile {
             id: "gta-v".into(),
