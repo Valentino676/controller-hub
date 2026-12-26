@@ -43,8 +43,8 @@ pub fn save(config_dir: &Path, granted: bool) -> Result<HudCaptureConsent, Strin
 
 /// Atomic in-memory gate. It defaults to deny and is checked before any frame
 /// capture starts; changing it requires no I/O on the capture callback path.
-#[derive(Debug, Default)]
-pub struct RuntimeConsent(std::sync::atomic::AtomicBool);
+#[derive(Debug, Default, Clone)]
+pub struct RuntimeConsent(std::sync::Arc<std::sync::atomic::AtomicBool>);
 
 impl RuntimeConsent {
     pub fn new(granted: bool) -> Self {
