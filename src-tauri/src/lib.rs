@@ -304,26 +304,6 @@ async fn test_controller_rumble(
 #[cfg(feature = "xinput-compatibility")]
 use controller::virtual_output::VirtualOutputState;
 
-#[cfg(feature = "fivem-telemetry")]
-#[tauri::command]
-// Run helper/driver initialization away from Tauri's main UI thread.
-async fn start_fivem_xinput(
-    app: tauri::AppHandle,
-    controller: State<'_, controller::ControllerService>,
-    output: State<'_, VirtualOutputState>,
-    profile: Option<games::profile::GameProfile>,
-) -> Result<String, String> {
-    let controller = controller.inner().clone();
-    let output = output.inner().clone();
-    let profile = profile.unwrap_or_else(|| games::profile::default_profiles().remove(0));
-    profile.validate().map_err(str::to_string)?;
-    tauri::async_runtime::spawn_blocking(move || {
-        controller::virtual_output::start(app, &controller, &output, &profile)
-    })
-    .await
-    .map_err(|error| format!("FiveM-XInput-Start konnte nicht ausgeführt werden: {error}"))?
-}
-
 #[cfg(feature = "xinput-compatibility")]
 #[tauri::command]
 async fn start_xinput_compatibility(
@@ -465,26 +445,16 @@ async fn install_xinput_driver(app: tauri::AppHandle) -> Result<String, String> 
         .map_err(|error| format!("Treiberinstallation konnte nicht ausgeführt werden: {error}"))?
 }
 
-#[cfg(feature = "fivem-telemetry")]
-#[tauri::command]
-fn stop_fivem_xinput(output: State<'_, VirtualOutputState>) -> Result<(), String> {
-    output.stop()
-}
 
-#[cfg(feature = "fivem-telemetry")]
+#[cfg(feature = "xinput-compatibility")]
 #[tauri::command]
-fn remove_fivem_driver(
+fn remove_xinput_driver(
     app: tauri::AppHandle,
     output: State<'_, VirtualOutputState>,
 ) -> Result<(), String> {
     controller::virtual_output::uninstall(app, output.inner())
 }
 
-#[cfg(feature = "fivem-telemetry")]
-#[tauri::command]
-fn get_fivem_xinput_status(output: State<'_, VirtualOutputState>) -> bool {
-    output.is_running()
-}
 
 
 #[cfg(all(target_os = "windows", feature = "fivem-telemetry"))]
@@ -1356,16 +1326,10 @@ pub fn run() {
         update_xinput_profile,
         get_hidhide_recovery_status,
         recover_hidhide_now,
-        #[cfg(feature = "fivem-telemetry")]
-        start_fivem_xinput,
         install_xinput_driver,
         install_hidhide_driver,
         #[cfg(feature = "fivem-telemetry")]
-        stop_fivem_xinput,
-        #[cfg(feature = "fivem-telemetry")]
         remove_fivem_driver,
-        #[cfg(feature = "fivem-telemetry")]
-        get_fivem_xinput_status,
         get_game_profiles,
         set_game_audio_capture_consent,
         get_running_game_profile,
