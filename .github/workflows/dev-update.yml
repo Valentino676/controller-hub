@@ -135,7 +135,7 @@ jobs:
         run: node --test scripts/prepare-dev-version.test.mjs scripts/workflow-preflight.test.mjs
       - name: Install locked frontend dependencies
         run: npm ci
-      - name: Build development frontend with FiveM controls
+      - name: Build universal development frontend
         run: npm run build
         env:
           VITE_FIVEM_ENABLED: "false"
