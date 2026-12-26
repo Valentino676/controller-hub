@@ -98,8 +98,14 @@ pub fn capture_one_frame_for_process(process_id: u32) -> Result<CapturedHudFrame
     let control = FirstFrameHandler::start_free_threaded(settings)
         .map_err(|error| format!("Windows Graphics Capture konnte nicht gestartet werden: {error}"))?;
 
-    let received = receiver.recv_timeout(CAPTURE_TIMEOUT)
-        .map_err(|error| format!("Kein HUD-Bild innerhalb des Zeitlimits empfangen: {error}"))?;
+    let received = match receiver.recv_timeout(CAPTURE_TIMEOUT) {
+        Ok(frame) => frame,
+        Err(error) => {
+            // Do not detach a native capture worker when no frame arrives.
+            let _ = control.stop();
+            return Err(format!("Kein HUD-Bild innerhalb des Zeitlimits empfangen: {error}"));
+        }
+    };
     // The callback stops after its first frame. Joining here ensures the
     // capture session and its native resources are released before returning.
     control.wait()
