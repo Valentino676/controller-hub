@@ -20,7 +20,7 @@ Controller Hub is a Windows desktop application focused on USB-first DualSense s
 | Battery and controller state | Implemented; hardware validation ongoing |
 | Rumble and adaptive-trigger commands | Experimental; physical behavior not yet fully verified |
 | FiveM telemetry adapter | Optional; physical/gameplay validation ongoing |
-| Bluetooth FiveM support | Not implemented |
+| Bluetooth controller support | Not implemented |
 | Profile editing and persistence | Implemented; end-to-end profile application still under validation |
 | Automatic game detection and active profile selection | Implemented for configured Windows process names; hardware/input effects require validation |
 
