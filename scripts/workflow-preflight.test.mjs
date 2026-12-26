@@ -189,14 +189,15 @@ test('FiveM telemetry is excluded from stable XInput builds', () => {
   const gameModules = readFileSync(resolve('src-tauri/src/games/mod.rs'), 'utf8');
   const devWorkflow = readFileSync(resolve('.github/workflows/dev-update.yml'), 'utf8');
   const releaseWorkflow = readFileSync(resolve('.github/workflows/release.yml'), 'utf8');
-  assert.match(cargo, /fivem-telemetry\s*=\s*\["xinput-compatibility"\]/);
-  assert.match(cargo, /fivem-xinput\s*=\s*\["fivem-telemetry"\]/);
+  assert.match(cargo, /^fivem-telemetry\s*=\s*\[\]$/m);
+  assert.doesNotMatch(cargo, /^fivem-xinput\s*=/m);
   assert.match(lib, /#\[cfg\(feature = "fivem-telemetry"\)\]\s*mod fivem_bridge/);
   assert.match(gameModules, /#\[cfg\(feature = "fivem-telemetry"\)\]\s*pub mod telemetry_runtime/);
   assert.match(gameModules, /#\[cfg\(feature = "fivem-telemetry"\)\]\s*pub mod vehicle_reference/);
   assert.match(lib, /#\[cfg\(feature = "fivem-telemetry"\)\]\s*let telemetry_runtime/);
   assert.match(lib, /#\[cfg\(feature = "fivem-telemetry"\)\]\s*let builder = builder\.manage\(telemetry_runtime/);
-  assert.match(devWorkflow, /--features fivem-xinput/);
+  assert.match(devWorkflow, /--features fivem-telemetry/);
+  assert.match(devWorkflow, /--features "xinput-compatibility fivem-telemetry"/);
   assert.match(devWorkflow, /--features xinput-compatibility/);
   assert.match(devWorkflow, /publish:\r?\n\s+description:[^\r\n]+\r?\n\s+required: true\r?\n\s+type: boolean\r?\n\s+default: false/);
   assert.match(devWorkflow, /inputs\.publish == true/);
@@ -234,7 +235,8 @@ test('Windows validation runs tests for universal XInput and FiveM feature sets'
   const workflow = readFileSync(resolve('.github/workflows/build-windows.yml'), 'utf8');
   assert.match(workflow, /cargo test --locked --manifest-path src-tauri\/Cargo\.toml --no-default-features/);
   assert.match(workflow, /cargo test --locked --manifest-path src-tauri\/Cargo\.toml --features xinput-compatibility/);
-  assert.match(workflow, /cargo test --locked --manifest-path src-tauri\/Cargo\.toml --features fivem-xinput/);
+  assert.match(workflow, /cargo test --locked --manifest-path src-tauri\/Cargo\.toml --features fivem-telemetry/);
+  assert.match(workflow, /cargo test --locked --manifest-path src-tauri\/Cargo\.toml --features "xinput-compatibility fivem-telemetry"/);
 });
 
 test('elevated operations require a protected per-machine installation', () => {
@@ -276,7 +278,7 @@ test('manual development dispatch validates without publishing by default', () =
     workflow,
     /validate-development-dispatch:\s*\r?\n[\s\S]*?if: github\.event_name == 'workflow_dispatch' && inputs\.publish != true/,
   );
-  assert.match(workflow, /validate-development-dispatch:[\s\S]*?cargo test --locked --manifest-path src-tauri\/Cargo\.toml --features fivem-xinput/);
+  assert.match(workflow, /validate-development-dispatch:[\s\S]*?cargo test --locked --manifest-path src-tauri\/Cargo\.toml --features fivem-telemetry/);
   assert.match(workflow, /publish-development-update:[\s\S]*?inputs\.publish == true/);
 });
 
@@ -291,7 +293,7 @@ test('stable updater build cannot invoke the FiveM-only shutdown command', () =>
   const updaterEnd = app.indexOf('const connected =', updaterStart);
   assert.ok(updaterStart >= 0 && updaterEnd > updaterStart, 'updater handler must exist');
   const updater = app.slice(updaterStart, updaterEnd);
-  assert.match(updater, /else if \(FIVEM_ENABLED && fivemRunning\)\s*\{\s*await invoke\("stop_fivem_xinput"\);\s*\}/);
+  assert.doesNotMatch(updater, /start_fivem_xinput|stop_fivem_xinput/);
   assert.match(updater, /if \(compatibilityRunning\)\s*\{\s*await invoke\("stop_xinput_compatibility"\);\s*\}/);
   const release = readFileSync(resolve('.github/workflows/release.yml'), 'utf8');
   assert.match(release, /VITE_FIVEM_ENABLED:\s*"false"/);
