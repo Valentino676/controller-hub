@@ -4,12 +4,11 @@ name: Publish signed Controller Hub development update
 # Installer lifecycle fixes and approved development changes are published through this signed dev channel.
 # Updates are blocked unless the app has confirmed graceful helper shutdown.
 # NSIS never force-terminates an active or unknown helper process.
-# FiveM mapping and helper-shutdown hardening: see the current dev source.
-# FiveM helper startup/resource resolution fix: PR #14 validated on Windows CI.
+# FiveM telemetry is an optional adapter; universal XInput lifecycle is generic.
 # Named-pipe ACL fix: set the medium-integrity SACL without replacing the user DACL.
 # DualSense HID recovery: clear stale connection state after enumeration/open failures.
 # Latency Lab: publish native USB-HID receive timing telemetry and 60 Hz tester refresh.
-# Pipeline breakdown: publish relative delayed-report detection and FiveM XInput forwarding metrics.
+# Pipeline breakdown: publish relative delayed-report detection and universal XInput forwarding metrics.
 
 on:
   push:
@@ -146,7 +145,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --manifest-path src-tauri/Cargo.toml --features xinput-compatibility
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --manifest-path src-tauri/Cargo.toml --features fivem-xinput
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --features fivem-telemetry
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --features "xinput-compatibility fivem-telemetry"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Validate development updater configuration
         run: node scripts/validate-updater-config.mjs dev
@@ -209,7 +210,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --manifest-path src-tauri/Cargo.toml --features xinput-compatibility
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --manifest-path src-tauri/Cargo.toml --features fivem-xinput
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --features fivem-telemetry
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --features "xinput-compatibility fivem-telemetry"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Validate updater configuration and channel
         run: node scripts/validate-updater-config.mjs dev
