@@ -908,8 +908,8 @@ export default function App() {
     }
 
     const failures = [
-      ...(!xinputStopped ? ["FiveM-XInput: " + String(xinputResult.reason)] : []),
-      ...(!telemetryStopped ? ["FiveM-Telemetrie: " + String(telemetryResult.reason)] : []),
+      ...(xinputResult.status === "rejected" ? ["FiveM-XInput: " + String(xinputResult.reason)] : []),
+      ...(telemetryResult.status === "rejected" ? ["FiveM-Telemetrie: " + String(telemetryResult.reason)] : []),
     ];
     const stopped = [
       ...(xinputStopped ? ["FiveM-XInput"] : []),
