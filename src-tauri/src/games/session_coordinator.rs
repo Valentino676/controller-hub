@@ -113,12 +113,13 @@ impl Drop for GameSessionCoordinator {
 }
 
 fn profile_for_process<'a>(profiles: &'a [GameProfile], process: &ProcessIdentity) -> Option<&'a GameProfile> {
-    // Steam and FiveM launchers are not the gameplay process. In particular,
-    // the GTA profile's FiveM_bXXXX pattern must bind to the actual GTA process
-    // rather than starting an audio capture on FiveM.exe.
-    if process.executable.eq_ignore_ascii_case("steam.exe")
-        || process.executable.eq_ignore_ascii_case("fivem.exe")
-    {
+    // Steam is a launcher rather than a game process.
+    if process.executable.eq_ignore_ascii_case("steam.exe") {
+        return None;
+    }
+    // FiveM-specific launcher handling is compiled only with its optional adapter.
+    #[cfg(feature = "fivem-telemetry")]
+    if process.executable.eq_ignore_ascii_case("fivem.exe") {
         return None;
     }
     let mut matching_profiles = profiles.iter().filter(|profile| {
@@ -227,6 +228,7 @@ mod tests {
         }).is_none());
     }
 
+    #[cfg(feature = "fivem-telemetry")]
     #[test]
     fn fivem_audio_consent_matches_the_game_process_not_the_launcher() {
         let profiles = crate::games::profile::default_profiles();
