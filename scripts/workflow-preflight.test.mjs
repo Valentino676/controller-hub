@@ -221,14 +221,14 @@ test('XInput UI is only enabled when the matching backend feature is compiled', 
 test('FiveM telemetry follows the full GTA process identity across PID reuse', () => {
   const app = readFileSync(resolve('src/App.tsx'), 'utf8');
   const lib = readFileSync(resolve('src-tauri/src/lib.rs'), 'utf8');
-  const detection = readFileSync(resolve('src-tauri/src/games/detection.rs'), 'utf8');
+  const adapter = readFileSync(resolve('src-tauri/src/games/fivem_adapter.rs'), 'utf8');
   assert.match(app, /invoke<string \| null>\("get_fivem_process_id"\)/);
   assert.match(app, /fiveMTelemetryProcessIdentity !== fiveMProcessId/);
   assert.match(app, /fiveMProcessId === null && fiveMTelemetryProcessIdentity !== null/);
   assert.doesNotMatch(app, /fiveMTelemetryStarted/);
   assert.match(lib, /async fn get_fivem_process_id\(\) -> Result<Option<String>, String>/);
   assert.match(lib, /runtime\.start\(pid, process_started_at_100ns, audio_capture_allowed\)/);
-  assert.match(detection, /find_fivem_process_identity/);
+  assert.match(adapter, /find_fivem_process_identity/);
 });
 
 test('Windows validation runs tests for universal XInput and FiveM feature sets', () => {
