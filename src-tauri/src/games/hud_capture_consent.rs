@@ -108,4 +108,18 @@ mod tests {
         gate.set_granted(true);
         assert!(gate.is_granted());
     }
+
+    #[test]
+    fn revoke_and_regrant_invalidates_an_in_flight_capture_generation() {
+        let gate = RuntimeConsent::new(true);
+        let old_generation = gate.generation_if_granted().unwrap();
+        gate.set_granted(false);
+        assert!(!gate.is_granted_for_generation(old_generation));
+        gate.set_granted(true);
+        assert!(gate.is_granted());
+        assert!(!gate.is_granted_for_generation(old_generation));
+        let new_generation = gate.generation_if_granted().unwrap();
+        assert_ne!(old_generation, new_generation);
+        assert!(gate.is_granted_for_generation(new_generation));
+    }
 }
