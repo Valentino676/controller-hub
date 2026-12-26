@@ -44,7 +44,8 @@ test("FiveM telemetry never starts or stops the universal XInput helper", async 
   assert.match(app, /stop_fivem_telemetry/);
   assert.match(lib, /start_xinput_compatibility/);
   assert.match(lib, /stop_xinput_compatibility/);
-  assert.match(lib, /fn remove_xinput_driver/);
+  assert.match(lib, /#\[cfg\(feature = "xinput-compatibility"\)\][\s\S]*fn remove_xinput_driver/);
+  assert.match(lib, /#\[cfg\(feature = "xinput-compatibility"\)\][\s\S]*remove_xinput_driver,/);
 });
 
 test("FiveM telemetry feature is independent from universal XInput", async () => {
