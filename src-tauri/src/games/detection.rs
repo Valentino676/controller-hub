@@ -20,8 +20,9 @@ pub fn detect_running_compatibility_target(
         .map(|process| process.executable.to_ascii_lowercase())
         .collect::<Vec<_>>();
     executables.sort_by_key(|name| {
-        if is_fivem_game_process(name) { 0 }
-        else if name.eq_ignore_ascii_case("gtaiv.exe") || name.eq_ignore_ascii_case("gtaiv_eflc.exe") { 1 }
+        #[cfg(feature = "fivem-telemetry")]
+        if is_fivem_game_process(name) { return 0; }
+        if name.eq_ignore_ascii_case("gtaiv.exe") || name.eq_ignore_ascii_case("gtaiv_eflc.exe") { 1 }
         else { 2 }
     });
     Ok(resolve_compatibility_target_for_processes(
@@ -48,10 +49,8 @@ fn resolve_compatibility_target_for_processes(
             continue;
         }
 
-        // FiveM.exe is the launcher, not the game input process. It remains
-        // running alongside FiveM_b*_GTAProcess.exe and must not be resolved
-        // through the GTA profile's native-first fallback, or it would conflict
-        // with the verified XInput route of the actual game process.
+        // The optional FiveM adapter owns launcher/process exclusions.
+        #[cfg(feature = "fivem-telemetry")]
         if executable.eq_ignore_ascii_case("fivem.exe") {
             continue;
         }
@@ -140,14 +139,14 @@ pub fn detect_running_compatibility_target(
     Ok(None)
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(all(target_os = "windows", feature = "fivem-telemetry"))]
 pub fn is_fivem_running() -> Result<bool, String> {
     Ok(super::process_lifecycle_adapter::enumerate_running_processes()?
         .iter()
         .any(|process| is_fivem_game_process(&process.executable)))
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(all(not(target_os = "windows"), feature = "fivem-telemetry"))]
 pub fn is_fivem_running() -> Result<bool, String> { Ok(false) }
 
 #[cfg(not(target_os = "windows"))]
@@ -162,8 +161,11 @@ fn find_profile_for_processes(profiles: &[GameProfile], processes: &[String]) ->
     let mut matching_profiles = profiles.iter().filter(|profile| {
         profile.executable_names.iter().any(|pattern| {
             !pattern.eq_ignore_ascii_case("steam.exe")
-                && !pattern.eq_ignore_ascii_case("fivem.exe")
-                && processes.iter().any(|process| executable_matches(pattern, process))
+                && {
+                    #[cfg(feature = "fivem-telemetry")]
+                    if pattern.eq_ignore_ascii_case("fivem.exe") { return false; }
+                    processes.iter().any(|process| executable_matches(pattern, process))
+                }
         })
     });
 
@@ -199,6 +201,7 @@ mod tests {
         assert_eq!(detected.map(|profile| profile.id), Some("gta-v".into()));
     }
 
+    #[cfg(feature = "fivem-telemetry")]
     #[test]
     fn recognizes_fivem_game_process_names() {
         assert!(super::is_fivem_game_process("FiveM_b3095_GTAProcess.exe"));
@@ -206,6 +209,7 @@ mod tests {
         assert!(!super::is_fivem_game_process("GTA5.exe"));
     }
 
+    #[cfg(feature = "fivem-telemetry")]
     #[test]
     fn ignores_fivem_launcher_when_selecting_active_game_profile() {
         let profiles = default_profiles();
@@ -255,21 +259,23 @@ mod tests {
 
 
 /// Returns the verified process identity of the actual FiveM GTA process.
-#[cfg(target_os = "windows")]
+#[cfg(all(target_os = "windows", feature = "fivem-telemetry"))]
 pub fn find_fivem_process_identity() -> Result<Option<super::process_lifecycle_adapter::ProcessIdentity>, String> {
     Ok(super::process_lifecycle_adapter::enumerate_running_processes()?
         .into_iter()
         .find(|process| is_fivem_game_process(&process.executable)))
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(all(not(target_os = "windows"), feature = "fivem-telemetry"))]
 pub fn find_fivem_process_identity() -> Result<Option<super::process_lifecycle_adapter::ProcessIdentity>, String> { Ok(None) }
 
 /// Returns the PID of the actual FiveM GTA process (not the launcher).
+#[cfg(feature = "fivem-telemetry")]
 pub fn find_fivem_process_id() -> Result<Option<u32>, String> {
     Ok(find_fivem_process_identity()?.map(|process| process.pid))
 }
 
+#[cfg(feature = "fivem-telemetry")]
 fn is_fivem_game_process(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     name.starts_with("fivem_b") && name.ends_with("_gtaprocess.exe")
