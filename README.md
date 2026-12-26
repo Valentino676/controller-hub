@@ -19,7 +19,7 @@ Controller Hub is a Windows desktop application focused on USB-first DualSense s
 | Input-report handling | Implemented; device testing ongoing |
 | Battery and controller state | Implemented; hardware validation ongoing |
 | Rumble and adaptive-trigger commands | Experimental; physical behavior not yet fully verified |
-| FiveM XInput compatibility | Experimental; requires real FiveM testing |
+| FiveM telemetry adapter | Optional; physical/gameplay validation ongoing |
 | Bluetooth FiveM support | Not implemented |
 | Profile editing and persistence | Implemented; end-to-end profile application still under validation |
 | Automatic game detection and active profile selection | Implemented for configured Windows process names; hardware/input effects require validation |
@@ -34,7 +34,7 @@ Controller Hub is a Windows desktop application focused on USB-first DualSense s
 - **Editable game profiles** — process names, input strategy, deadzones and axis inversion can be saved.
 - **Automatic process detection** — the matching saved profile is selected and highlighted while a configured game process is running.
 - **Experimental output support** — rumble and adaptive-trigger commands remain under hardware validation.
-- **Optional FiveM compatibility path** — a separate development-only XInput bridge for testing with FiveM.
+- **Optional FiveM telemetry adapter** — process-aware telemetry and vehicle-analysis features, independent of the universal controller mode.
 - **Separate update channels** — development builds and public builds use different application identities and update feeds.
 
 ## Download
@@ -47,7 +47,7 @@ Do not install experimental development builds unless you understand that they m
 
 The project maintains two separate application channels:
 
-| Channel | Purpose | FiveM integration |
+| Channel | Purpose | FiveM telemetry |
 | --- | --- | --- |
 | **Public** | Alpha builds intended for general testing | Disabled |
 | **Dev** | Internal development and hardware validation | Enabled in designated development builds |
@@ -61,14 +61,14 @@ Version numbers for public Alpha releases and development builds are maintained 
 The current development target is:
 
 - Windows 11, 64-bit
-- A USB connection for the current DualSense and FiveM development path
+- A USB connection for the current universal DualSense XInput path
 - A Sony DualSense or DualSense Edge controller for device testing
 
 The development toolchain requires:
 
 - Node.js
 - Rust stable with the MSVC toolchain
-- .NET 10 SDK for the bundled FiveM helper
+- .NET 10 SDK for the bundled universal XInput helper
 - Tauri 2 Windows prerequisites
 
 Exact runtime compatibility remains subject to testing on physical Windows systems.
@@ -102,17 +102,17 @@ For the separate FiveM development adapter, use its dedicated test installer:
 
 ```powershell
 $env:VITE_FIVEM_ENABLED = "true"
-$env:VITE_XINPUT_ENABLED = "true"
-npm run tauri build -- --config src-tauri/tauri.fivem-test.conf.json --features fivem-xinput --bundles nsis
+$env:VITE_XINPUT_ENABLED = "false"
+npm run tauri build -- --config src-tauri/tauri.fivem-test.conf.json --features fivem-telemetry --bundles nsis
 ```
 
-The dedicated development build workflows configure the backend features and matching frontend visibility explicitly.
+The FiveM test installer contains the telemetry adapter only. Universal XInput is built and packaged separately; CI also compiles both features together to validate coexistence.
 
 ## Safety and driver handling
 
 Controller Hub does not disable Secure Boot or Windows driver-signature enforcement.
 
-The experimental FiveM integration may require an elevated, system-wide driver installation. Driver checking and installation are an explicit action in Controller Hub > Updates; starting the FiveM bridge checks the installed driver and reports its active version without initiating a separate driver deployment. It must only proceed after the user has been informed and has explicitly approved the operation. Do not interrupt or forcibly terminate the helper while a FiveM session may be active. If the helper's state is uncertain, updates and shutdown actions must be blocked rather than forced.
+Universal XInput may require elevated, system-wide driver installation. Driver checking and installation are explicit actions in Controller Hub > Updates. FiveM telemetry does not start, stop, install, or remove the universal XInput helper or its drivers. Do not interrupt or forcibly terminate the universal helper while a controller session may be active. If the helper's state is uncertain, updates and shutdown actions must be blocked rather than forced.
 
 **Elevated helper requirement:** Windows driver, HidHide, recovery, and virtual-controller operations are permitted only from a per-machine installation under `Program Files`. The NSIS installer therefore uses per-machine installation and requires administrator approval. Running from `npm run tauri dev` or from an older per-user installation is deliberately blocked before the UAC prompt. Existing per-user installations must be uninstalled and reinstalled with the per-machine installer; the application does not silently migrate them.
 
@@ -122,7 +122,7 @@ Read the [Driver Strategy](docs/DRIVER-STRATEGY.md) before enabling the experime
 
 ## Documentation
 
-- [FiveM XInput integration](docs/FIVEM-XINPUT.md)
+- [FiveM telemetry adapter](docs/FIVEM-XINPUT.md)
 - [Driver strategy and safety](docs/DRIVER-STRATEGY.md)
 - [Secure updates and release channels](docs/SECURE-UPDATES.md)
 - [Windows test plan](docs/TEST-PLAN.md)
