@@ -174,7 +174,6 @@ export default function App() {
   const [editingProfile, setEditingProfile] = useState<GameProfile | null>(null);
   const [runtimeError, setRuntimeError] = useState("");
   const [hardwareMessage, setHardwareMessage] = useState("");
-  const [fivemRunning, setFivemRunning] = useState(false);
   const [compatibilityRunning, setCompatibilityRunning] = useState(false);
   const [universalXInputEnabled, setUniversalXInputEnabled] = useState(false);
   const [compatibilitySettingsLoading, setCompatibilitySettingsLoading] = useState(true);
@@ -189,9 +188,6 @@ export default function App() {
   const autoStartedSessionRef = useRef(false);
   const autoManagedSessionRef = useRef(false);
   const lastXInputProfileKeyRef = useRef<string | null>(null);
-  const fivemRunningRef = useRef(fivemRunning);
-  fivemRunningRef.current = fivemRunning;
-  const [fivemMessage, setFivemMessage] = useState("");
   const [telemetry, setTelemetry] = useState<FiveMTelemetrySnapshot | null>(null);
   const [telemetryMessage, setTelemetryMessage] = useState("");
   const [referenceEdition, setReferenceEdition] = useState<"legacy" | "enhanced">("legacy");
@@ -484,7 +480,6 @@ export default function App() {
 
     void listen<string>("helper-shutdown-blocked", (event) => {
       if (mounted) {
-        setFivemMessage(event.payload);
         setRuntimeError(event.payload);
       }
     }).then((unlisten) => {
@@ -855,83 +850,16 @@ export default function App() {
   };
 
 
-  const startFiveM = async () => {
-    const accepted = window.confirm(
-      "FiveM-XInput-Modus starten?\n\nDafür müssen HIDMaestro (virtueller Xbox-Controller) und HidHide (Maskierung des physischen DualSense) unter Updates installiert sein. Windows zeigt für den erhöhten XInput-Helfer eine UAC-Abfrage an. Der Helfer ist in dieser Entwicklungsversion nicht Authenticode-signiert und kann als unbekannter Herausgeber angezeigt werden. Secure Boot und die Windows-Treibersignaturprüfung bleiben aktiviert.\n\nNur fortfahren, wenn du den Start des Helfers ausdrücklich erlaubst."
-    );
-    if (!accepted) return;
-    setFivemMessage("FiveM-XInput wird gestartet. Bitte eine mögliche Windows-UAC-Abfrage prüfen …");
-    try {
-      const profile = await invoke<GameProfile | null>("get_running_game_profile").catch(() => activeGameProfile);
-      const result = await invoke<string>("start_fivem_xinput", { profile: profile ?? activeGameProfile });
-      setFivemRunning(true);
-      setFivemMessage(result);
-      try {
-        const snapshot = await invoke<FiveMTelemetrySnapshot>("start_fivem_telemetry");
-        setTelemetry(snapshot);
-        setTelemetryMessage("");
-      } catch (telemetryError) {
-        setTelemetryMessage("XInput läuft. Die zusätzliche Audio-Telemetrie konnte nicht gestartet werden: " + String(telemetryError));
-      }
-    } catch (e) {
-      setFivemRunning(false);
-      setFivemMessage(String(e));
-    }
-  };
-
-  const stopFiveM = async () => {
-    if (!FIVEM_ENABLED) {
-      setFivemMessage("FiveM-Funktionen sind in diesem Build nicht aktiviert.");
-      return;
-    }
-
-    // Stop both independent components even when one of the IPC calls fails.
-    const [xinputResult, telemetryResult] = await Promise.allSettled([
-      invoke<void>("stop_fivem_xinput"),
-      invoke<void>("stop_fivem_telemetry"),
-    ]);
-    const xinputStopped = xinputResult.status === "fulfilled";
-    const telemetryStopped = telemetryResult.status === "fulfilled";
-
-    // Update only the component whose shutdown was confirmed. A failed stop
-    // must retain its last confirmed frontend state rather than claim success.
-    if (xinputStopped) {
-      setFivemRunning(false);
-      autoStartedSessionRef.current = false;
-      autoManagedSessionRef.current = false;
-    }
-    if (telemetryStopped) setTelemetry(null);
-
-    if (xinputStopped && telemetryStopped) {
-      setFivemMessage("FiveM-XInput und FiveM-Telemetrie wurden erfolgreich gestoppt.");
-      return;
-    }
-
-    const failures = [
-      ...(xinputResult.status === "rejected" ? ["FiveM-XInput: " + String(xinputResult.reason)] : []),
-      ...(telemetryResult.status === "rejected" ? ["FiveM-Telemetrie: " + String(telemetryResult.reason)] : []),
-    ];
-    const stopped = [
-      ...(xinputStopped ? ["FiveM-XInput"] : []),
-      ...(telemetryStopped ? ["FiveM-Telemetrie"] : []),
-    ];
-    setFivemMessage(
-      (stopped.length ? "Teilweise abgeschaltet (" + stopped.join(", ") + "). " : "Keine Komponente konnte als gestoppt bestätigt werden. ") +
-      "Fehler: " + failures.join(" | ")
-    );
-  };
-
-  const removeFiveMDriver = async () => {
+  const removeXInputDriver = async () => {
     const accepted = window.confirm(
       "HIDMaestro-Treiber entfernen? Das kann auch andere Programme beeinträchtigen, die HIDMaestro verwenden. Der offizielle Uninstaller zeigt vor dem Entfernen eine Vorschau. Fortfahren?"
     );
     if (!accepted) return;
     try {
-      await invoke("remove_fivem_driver");
-      setFivemRunning(false);
-      setFivemMessage("Der HIDMaestro-Uninstaller wurde mit Windows-UAC geöffnet. Bitte seine Vorschau prüfen.");
+      await invoke("remove_xinput_driver");
+      setDriverMessage("Der HIDMaestro-Uninstaller wurde mit Windows-UAC geöffnet. Bitte seine Vorschau prüfen.");
     } catch (e) {
-      setFivemMessage(String(e));
+      setDriverMessage(String(e));
     }
   };
 
@@ -992,7 +920,7 @@ export default function App() {
   const installAvailableUpdate = async () => {
     if (!availableUpdate) return;
     // Never interrupt a virtual controller session during an update.
-    if (compatibilityRunning || (FIVEM_ENABLED && fivemRunning)) {
+    if (compatibilityRunning) {
       setUpdateState("error");
       setUpdateMessage("Update blockiert: Stoppe zuerst die aktive Controller-Kompatibilität. Eine laufende Sitzung wird nicht unterbrochen.");
       return;
@@ -1007,8 +935,6 @@ export default function App() {
       // HIDMaestro and its executable before NSIS replaces bundled files.
       if (compatibilityRunning) {
         await invoke("stop_xinput_compatibility");
-      } else if (FIVEM_ENABLED && fivemRunning) {
-        await invoke("stop_fivem_xinput");
       }
       await availableUpdate.downloadAndInstall((event) => {
         if (event.event === "Started") {
@@ -1085,7 +1011,7 @@ export default function App() {
             className="window-close"
             onClick={async (event) => {
               event.stopPropagation();
-              if (compatibilityRunning || (FIVEM_ENABLED && fivemRunning)) {
+              if (compatibilityRunning) {
                 const accepted = window.confirm("Die Controller-Kompatibilität ist noch aktiv. Vor dem Schließen wird versucht, den virtuellen Controller sauber zu stoppen. Fortfahren?");
                 if (!accepted) return;
                 try {
@@ -1093,12 +1019,9 @@ export default function App() {
                     await invoke("stop_xinput_compatibility");
                     setCompatibilityRunning(false);
                     setCompatibilityGame(null);
-                  } else {
-                    await invoke("stop_fivem_xinput");
-                    setFivemRunning(false);
                   }
                 } catch (error) {
-                  setFivemMessage("Controller Hub bleibt geöffnet, weil der XInput-Helfer nicht sauber gestoppt werden konnte: " + String(error));
+                  setRuntimeError("Controller Hub bleibt geöffnet, weil der XInput-Helfer nicht sauber gestoppt werden konnte: " + String(error));
                   return;
                 }
               }
@@ -1437,21 +1360,6 @@ export default function App() {
             </section>}
             {FIVEM_ENABLED && <section className="tester-card tester-output-card profile-fivem-card">
               <div className="tester-card-heading">
-                <div><div className="console-eyebrow">KOMPATIBILITÄTSPROFIL</div><h2>FiveM · XInput</h2></div>
-                <span className={"tester-output-tag " + (fivemRunning ? "channel-state" : "")}>{fivemRunning ? "AKTIV" : "GESTOPPT"}</span>
-              </div>
-              <p className="tester-footnote tester-output-warning">
-                Stellt deinen DualSense als virtuellen Xbox-Controller für FiveM bereit. Verbinde den Controller per USB und prüfe den HIDMaestro-Treiber zuvor unter Updates. Beim Start wird der erhöhte XInput-Helfer per Windows-UAC freigegeben.
-              </p>
-              <div className="output-actions">
-                <button className="test-action" disabled={!connected || fivemRunning} onClick={() => void startFiveM()}>FiveM-Modus starten</button>
-                <button className="test-action" disabled={!fivemRunning} onClick={() => void stopFiveM()}>FiveM-Modus stoppen</button>
-                <button className="test-action" onClick={() => void removeFiveMDriver()}>Treiber entfernen …</button>
-              </div>
-              {fivemMessage && <p className="output-feedback">{fivemMessage}</p>}
-            </section>}
-            {FIVEM_ENABLED && <section className="tester-card tester-output-card profile-fivem-card">
-              <div className="tester-card-heading">
                 <div><div className="console-eyebrow">FIVEM / LOKALE TELEMETRIE</div><h2>Fahrzeug- und Motoranalyse</h2></div>
                 <span className={"tester-output-tag " + (telemetry?.running ? "channel-state" : "")}>{telemetry?.running ? "CAPTURE LIVE" : "WARTET"}</span>
               </div>
@@ -1608,7 +1516,7 @@ export default function App() {
                 <h2>HidHide</h2>
                 <p>{hidhideMessage || "Installiert den offiziellen Nefarius-HidHide-Treiber direkt aus Controller Hub. Er blendet den physischen DualSense für Spiele aus, während Controller Hub weiter auf ihn zugreifen kann. Systemweite Installation mit Windows-Administratorfreigabe."}</p>
               </div>
-              <button className="console-primary-button" onClick={() => void installHidHide()} disabled={hidhideBusy || compatibilityRunning || fivemRunning}>
+              <button className="console-primary-button" onClick={() => void installHidHide()} disabled={hidhideBusy || compatibilityRunning}>
                 <ShieldCheck size={17}/>{hidhideBusy ? "Installiere …" : "HidHide installieren"}
               </button>
             </section>}
@@ -1619,9 +1527,12 @@ export default function App() {
                 <h2>HIDMaestro</h2>
                 <p>{driverMessage || "Stellt den virtuellen Xbox-Controller für den universellen XInput-Modus bereit. Prüft die installierte Version und installiert, aktualisiert oder behält eine neuere Version. Windows-Administratorrechte sind erforderlich."}</p>
               </div>
-              <button className="console-primary-button" onClick={() => void installDriver()} disabled={driverBusy || compatibilityRunning || fivemRunning}>
-                <ShieldCheck size={17}/>{driverBusy ? "Prüfe / aktualisiere …" : "Treiber prüfen / aktualisieren"}
-              </button>
+              <div className="output-actions">
+                <button className="console-primary-button" onClick={() => void installDriver()} disabled={driverBusy || compatibilityRunning}>
+                  <ShieldCheck size={17}/>{driverBusy ? "Prüfe / aktualisiere …" : "Treiber prüfen / aktualisieren"}
+                </button>
+                <button className="test-action" onClick={() => void removeXInputDriver()} disabled={driverBusy || compatibilityRunning}>Treiber entfernen …</button>
+              </div>
             </section>}
             <section className="update-channel-card"><div><strong>Development Channel</strong><span>Signierte Entwicklungsversionen und neue Funktionen vor dem öffentlichen Release.</span></div><span className="channel-state">AKTIV</span></section>
           </div>
@@ -1636,7 +1547,7 @@ export default function App() {
               {learningStatus?.state === "enabled" && pendingHapticFeedback && <div className="settings-row"><div><strong>Letzte Haptik bewerten</strong><span>{pendingHapticFeedback.eventType} · noch {Math.max(1, Math.ceil(pendingHapticFeedback.expiresInMs / 1000))} s verfügbar</span></div><div className="haptic-feedback-actions"><button type="button" className="console-primary-button" disabled={hapticFeedbackBusy} onClick={() => void submitHapticFeedback("positive")}>Passt</button><button type="button" className="console-primary-button" disabled={hapticFeedbackBusy} onClick={() => void submitHapticFeedback("neutral")}>Neutral</button><button type="button" className="console-primary-button" disabled={hapticFeedbackBusy} onClick={() => void submitHapticFeedback("negative")}>Nicht gut</button></div></div>}
               {hapticFeedbackMessage && <p className="output-feedback">{hapticFeedbackMessage}</p>}
               <div className="settings-row"><div><strong>Automatische Updates</strong><span>Signierte Development-Updates</span></div><b>Aktiviert</b></div>
-              {FIVEM_ENABLED && <div className="settings-row"><div><strong>FiveM-Automatik</strong><span>FiveM wird automatisch erkannt. Der XInput-Modus startet im Hintergrund und wird beim Beenden von FiveM wieder gestoppt. Windows kann beim Start eine UAC-Bestätigung anzeigen.</span></div><b>Aktiviert</b></div>}
+              {FIVEM_ENABLED && <div className="settings-row"><div><strong>FiveM-Telemetrie</strong><span>FiveM wird unabhängig vom universellen Controller-Modus erkannt. Fahrzeug- und Audio-Telemetrie wird separat gestartet und beendet; FiveM steuert den universellen XInput-Modus nicht.</span></div><b>Optional</b></div>}
               <div className="settings-row"><div><strong>Version</strong><span>Installierter Entwicklungsstand</span></div><b>{status?.appVersion ?? "0.1.2"}</b></div>
             </div>
           </div>
