@@ -143,8 +143,11 @@ jobs:
       - name: Run locked Rust tests for all supported feature sets
         run: |
           cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --manifest-path src-tauri/Cargo.toml --features xinput-compatibility
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --manifest-path src-tauri/Cargo.toml --features fivem-xinput
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Validate development updater configuration
         run: node scripts/validate-updater-config.mjs dev
 
@@ -203,7 +206,9 @@ jobs:
       - name: Run locked Rust tests for all feature sets
         run: |
           cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --manifest-path src-tauri/Cargo.toml --features xinput-compatibility
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --manifest-path src-tauri/Cargo.toml --features fivem-xinput
       - name: Validate updater configuration and channel
         run: node scripts/validate-updater-config.mjs dev
