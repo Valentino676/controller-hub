@@ -117,11 +117,6 @@ fn profile_for_process<'a>(profiles: &'a [GameProfile], process: &ProcessIdentit
     if process.executable.eq_ignore_ascii_case("steam.exe") {
         return None;
     }
-    // FiveM-specific launcher handling is compiled only with its optional adapter.
-    #[cfg(feature = "fivem-telemetry")]
-    if process.executable.eq_ignore_ascii_case("fivem.exe") {
-        return None;
-    }
     let mut matching_profiles = profiles.iter().filter(|profile| {
         profile.executable_names.iter().any(|name|
             super::profile::executable_matches(name, &process.executable))
@@ -225,27 +220,6 @@ mod tests {
         }).is_some());
         assert!(profile_for_process(&profiles, &ProcessIdentity {
             pid: 44, executable: "sample-helper.exe".into(), started_at_100ns: 1,
-        }).is_none());
-    }
-
-    #[cfg(feature = "fivem-telemetry")]
-    #[test]
-    fn fivem_audio_consent_matches_the_game_process_not_the_launcher() {
-        let profiles = crate::games::profile::default_profiles();
-        assert!(profile_for_process(&profiles, &ProcessIdentity {
-            pid: 44,
-            executable: "FiveM_b3095_GTAProcess.exe".into(),
-            started_at_100ns: 1,
-        }).is_some());
-        assert!(profile_for_process(&profiles, &ProcessIdentity {
-            pid: 45,
-            executable: "FiveM.exe".into(),
-            started_at_100ns: 1,
-        }).is_none());
-        assert!(profile_for_process(&profiles, &ProcessIdentity {
-            pid: 46,
-            executable: "steam.exe".into(),
-            started_at_100ns: 1,
         }).is_none());
     }
 
