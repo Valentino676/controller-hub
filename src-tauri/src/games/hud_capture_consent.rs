@@ -22,11 +22,8 @@ impl Default for HudCaptureConsent {
 pub fn load(config_dir: &Path) -> Result<HudCaptureConsent, String> {
     let path = config_dir.join(FILE_NAME);
     if !path.exists() { return Ok(HudCaptureConsent::default()); }
-    let metadata = std::fs::metadata(&path).map_err(|error| format!("HUD-Freigabe konnte nicht geprüft werden: {error}"))?;
-    if metadata.len() > 4 * 1024 {
-        return Err("Gespeicherte HUD-Freigabe überschreitet das Größenlimit.".into());
-    }
-    let raw = std::fs::read_to_string(&path).map_err(|error| format!("HUD-Freigabe konnte nicht gelesen werden: {error}"))?;
+    let raw = crate::read_bounded_text(&path, 4 * 1024)
+        .map_err(|error| format!("HUD-Freigabe konnte nicht sicher gelesen werden: {error}"))?;
     let consent: HudCaptureConsent = serde_json::from_str(&raw)
         .map_err(|error| format!("Gespeicherte HUD-Freigabe ist beschädigt: {error}"))?;
     if consent.schema_version != SCHEMA_VERSION {
