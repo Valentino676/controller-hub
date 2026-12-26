@@ -12,12 +12,11 @@ test("helper IPC failure remains unknown and cannot trigger exit recovery", asyn
   assert.doesNotMatch(app, /get_xinput_compatibility_status"\)\.catch\(\(\) => false\)/);
 });
 
-test("FiveM shutdown attempts both components and preserves partial state", async () => {
+test("FiveM telemetry is stopped independently when its process exits", async () => {
   const app = await read("src/App.tsx");
-  const stop = app.slice(app.indexOf("const stopFiveM = async"), app.indexOf("const removeFiveMDriver"));
-  assert.match(stop, /Promise\.allSettled/);
-  assert.match(stop, /invoke<void>\("stop_fivem_telemetry"\)/);
-  assert.doesNotMatch(stop, /catch\(\(\) => undefined\)/);
+  assert.match(app, /invoke\("stop_fivem_telemetry"\)/);
+  assert.match(app, /FiveM-Telemetrie konnte nicht beendet werden/);
+  assert.doesNotMatch(app, /stop_fivem_xinput|start_fivem_xinput/);
 });
 
 test("generic game modules do not contain FiveM-specific process logic", async () => {
