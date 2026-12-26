@@ -549,7 +549,9 @@ impl FiveMTelemetryRuntime {
         if let Ok(mut slot) = self.session.lock() {
             if let Some(session) = slot.as_mut() {
                 session.hud_sample = None;
-                session.hud_capture_in_flight = false;
+                // Keep the reservation until the worker exits. Otherwise a
+                // revoke/re-grant could start a second worker, and the older
+                // worker's finish callback could clear the newer reservation.
             }
         }
     }
