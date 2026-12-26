@@ -542,6 +542,8 @@ internal static class Program
             return Fail("HidHide-Wiederherstellung ohne angeschlossenen Controller hat unerwartet einen Gerätestart ausgelöst.");
         if (!HidHideMask.SelfTestGlobalCloakRestoreRequiresOwnedEntry())
             return Fail("HidHide-Recovery könnte einen globalen Filter ohne nachgewiesenen sitzungseigenen Geräteeintrag deaktivieren.");
+        if (!HidHideMask.SelfTestRestoreRestartsPreExistingMaskedDevices())
+            return Fail("HidHide-Recovery stellt eine vorbestehende Benutzermaskierung nicht durch Neustart aller betroffenen DualSense-Geräteknoten wieder her.");
         if (!HidHideMask.SelfTestAppListUsesExactPathMatching())
             return Fail("HidHide-App-Ausnahmen werden nicht anhand exakter Programmdateipfade geprüft.");
         if (!HidHideMask.SelfTestFindDualSensePathsIncludesUsbAndExcludesBluetooth())
