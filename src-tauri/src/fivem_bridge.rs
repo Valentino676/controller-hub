@@ -279,8 +279,15 @@ mod peer_auth {
         Some(processes)
     }
 
-    fn row_remote_addr_is_loopback(address: u32) -> bool {
-        address == u32::from_ne_bytes(Ipv4Addr::LOCALHOST.octets())
+    fn is_peer_tcp_row(row: &MibTcpRowOwnerPid, peer_port: u16) -> bool {
+        let local_port = u16::from_be(row.local_port as u16);
+        let remote_port = u16::from_be(row.remote_port as u16);
+        let loopback = u32::from_ne_bytes(Ipv4Addr::LOCALHOST.octets());
+        row.state == MIB_TCP_STATE_ESTAB
+            && row.local_addr == loopback
+            && row.remote_addr == loopback
+            && local_port == peer_port
+            && remote_port == BRIDGE_LOCAL_PORT
     }
 
     fn tcp_owner_pid(remote_port: u16) -> Option<u32> {
@@ -326,16 +333,10 @@ mod peer_auth {
                 std::ptr::read_unaligned(base.add(4 + index * row_size).cast::<MibTcpRowOwnerPid>())
             };
             let row_remote_port = u16::from_be(row.remote_port as u16);
-            let row_local_port = u16::from_be(row.local_port as u16);
             // The peer is the TCP client: its ephemeral local port connects
             // to Controller Hub's fixed listener port. Matching the inverse
             // orientation would return Controller Hub's own PID instead.
-            if row.state == MIB_TCP_STATE_ESTAB
-                && row.local_addr == loopback
-                && row_remote_addr_is_loopback(row.remote_addr)
-                && row_local_port == remote_port
-                && row_remote_port == BRIDGE_LOCAL_PORT
-            {
+            if is_peer_tcp_row(&row, remote_port) {
                 return Some(row.owning_pid);
             }
         }
@@ -423,21 +424,31 @@ mod peer_auth {
         }
 
         #[test]
-        fn tcp_peer_lookup_matches_client_ephemeral_port_to_bridge_listener_port() {
+        fn tcp_peer_lookup_matches_client_row_not_server_row() {
+            use super::{is_peer_tcp_row, MibTcpRowOwnerPid, MIB_TCP_STATE_ESTAB};
             let loopback = u32::from_ne_bytes(std::net::Ipv4Addr::LOCALHOST.octets());
             let peer_port = 51_234u16;
-            let row_local_port = u16::from_be(peer_port.to_be()) as u32;
-            let row_remote_port = u16::from_be(47_831u16.to_be()) as u32;
+            let encode_port = |port: u16| u32::from(port.to_be());
 
-            // Client-side row: FiveM owns the ephemeral local port and connects
-            // to Controller Hub's fixed remote listener port.
-            assert_eq!(row_local_port as u16, peer_port);
-            assert_eq!(row_remote_port as u16, 47_831);
+            let client_row = MibTcpRowOwnerPid {
+                state: MIB_TCP_STATE_ESTAB,
+                local_addr: loopback,
+                local_port: encode_port(peer_port),
+                remote_addr: loopback,
+                remote_port: encode_port(47_831),
+                owning_pid: 4242,
+            };
+            assert!(is_peer_tcp_row(&client_row, peer_port));
 
-            // The accepted server-side row has the opposite port orientation
-            // and must not be mistaken for the FiveM peer.
-            assert_ne!(47_831u16, peer_port);
-            assert_eq!(loopback, u32::from_ne_bytes(std::net::Ipv4Addr::LOCALHOST.octets()));
+            let accepted_server_row = MibTcpRowOwnerPid {
+                state: MIB_TCP_STATE_ESTAB,
+                local_addr: loopback,
+                local_port: encode_port(47_831),
+                remote_addr: loopback,
+                remote_port: encode_port(peer_port),
+                owning_pid: 1000,
+            };
+            assert!(!is_peer_tcp_row(&accepted_server_row, peer_port));
         }
     }
 }
