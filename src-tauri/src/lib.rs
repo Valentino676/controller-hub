@@ -190,8 +190,7 @@ fn write_startup_diagnostic(component: String, message: String) {
     diagnostics::record(&component, &message);
 }
 
-#[tauri::command]
-async fn get_runtime_status() -> RuntimeStatus {
+fn runtime_status_for_device_count(device_count: usize) -> RuntimeStatus {
     RuntimeStatus {
         app_version: env!("CARGO_PKG_VERSION"),
         platform: if cfg!(target_os = "windows") {
@@ -204,13 +203,23 @@ async fn get_runtime_status() -> RuntimeStatus {
         } else {
             "unsupported_platform".into()
         },
-        controller_connected: false,
+        controller_connected: device_count > 0,
         implementation_stage: if cfg!(target_os = "windows") {
             "Single-worker USB HID input/output service"
         } else {
             "Windows required for controller access"
         },
     }
+}
+
+#[tauri::command]
+async fn get_runtime_status(
+    service: State<'_, controller::ControllerService>,
+) -> RuntimeStatus {
+    let device_count = service.state()
+        .map(|state| state.devices.len())
+        .unwrap_or(0);
+    runtime_status_for_device_count(device_count)
 }
 
 #[tauri::command]
@@ -1662,6 +1671,12 @@ mod startup_profile_loading_tests {
 #[cfg(test)]
 mod haptic_settings_validation_tests {
     use super::{validate_haptic_settings, HapticSettings};
+
+    #[test]
+    fn runtime_status_reflects_the_current_controller_device_count() {
+        assert!(!super::runtime_status_for_device_count(0).controller_connected);
+        assert!(super::runtime_status_for_device_count(1).controller_connected);
+    }
 
     #[test]
     fn rejects_persisted_haptic_intensity_above_one_hundred() {
