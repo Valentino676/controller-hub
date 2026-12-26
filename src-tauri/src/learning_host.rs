@@ -455,6 +455,30 @@ mod tests {
     }
 
     #[test]
+    fn reset_model_stops_active_worker_before_removing_store() {
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let directory = std::env::temp_dir().join(format!(
+            "controller-hub-learning-active-reset-{}-{nonce}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("learning_engine_v2.json");
+
+        let host = LearningHost::default();
+        host.set_enabled(true, path.clone()).unwrap();
+        assert_eq!(host.state_label(), "enabled");
+
+        host.reset_model(path.clone()).unwrap();
+
+        assert!(!path.exists());
+        assert_eq!(host.state_label(), "disabled");
+        assert!(host.ingress().is_none());
+        assert!(host.last_error().is_none());
+
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
     fn corrupt_store_reports_host_error_without_starting_a_worker() {
         let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
         let directory = std::env::temp_dir().join(format!(
