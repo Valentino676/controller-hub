@@ -1379,7 +1379,9 @@ pub fn run() {
     let builder = builder.invoke_handler(tauri::generate_handler![
         write_startup_diagnostic,
         set_learning_enabled,
-        get_learning_status,        get_haptic_learning_diagnostics,
+        get_learning_status,
+        reset_learning_model,
+        get_haptic_learning_diagnostics,
         get_pending_haptic_feedback,
         submit_haptic_feedback,
         get_haptic_settings,
