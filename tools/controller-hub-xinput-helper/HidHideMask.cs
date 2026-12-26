@@ -25,7 +25,13 @@ internal static class HidHideMask
 
     private const int MaxRecoveryStateBytes = 64 * 1024;
     private const int MaxRecoveryDevicePaths = 16;
-    private sealed record MaskState(string[] AddedDevicePaths, string AppPath, bool AddedApp, bool EnabledCloak);
+    private sealed record MaskState(string[] AddedDevicePaths, string AppPath, bool AddedApp, bool EnabledCloak)
+    {
+        // Persist every affected device node, not only entries newly added to
+        // HidHide. A pre-existing user mask still needs a PnP refresh when the
+        // temporary Controller Hub application exception is removed.
+        public string[] RestartDevicePaths { get; init; } = Array.Empty<string>();
+    }
 
     private static string ExpectedRecoveryStatePath() =>
         Path.Combine(
@@ -364,7 +370,10 @@ internal static class HidHideMask
 
         var addedPaths = paths.Where(path => !existingDevices.Contains(path, StringComparer.OrdinalIgnoreCase))
             .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        var state = new MaskState(addedPaths, appPath, !appAlreadyAllowed, !cloakEnabled);
+        var state = new MaskState(addedPaths, appPath, !appAlreadyAllowed, !cloakEnabled)
+        {
+            RestartDevicePaths = paths.ToArray()
+        };
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(statePath))!);
         // Persist ownership atomically before touching the global HidHide
         // configuration. A crash must never leave hidden devices without a
@@ -444,6 +453,10 @@ internal static class HidHideMask
         if (state.AddedDevicePaths is null ||
             state.AddedDevicePaths.Length > MaxRecoveryDevicePaths ||
             state.AddedDevicePaths.Any(path =>
+                path.Length > 512 || !IsSupportedDualSenseInstancePath(path)) ||
+            state.RestartDevicePaths is null ||
+            state.RestartDevicePaths.Length > MaxRecoveryDevicePaths ||
+            state.RestartDevicePaths.Any(path =>
                 path.Length > 512 || !IsSupportedDualSenseInstancePath(path)) ||
             string.IsNullOrWhiteSpace(state.AppPath) ||
             state.AppPath.Length > 1024 ||
@@ -525,7 +538,20 @@ internal static class HidHideMask
             args.Add("--cloak-off");
 
         if (args.Count > 0) Run(cli, args.ToArray());
-        RestartDeviceStacks(state.AddedDevicePaths);
+
+        var restartPaths = GetRecoveryRestartPaths(state);
+        if (state.RestartDevicePaths.Length == 0 && state.AddedApp)
+        {
+            // Backward compatibility for recovery journals written before
+            // RestartDevicePaths existed. Re-enumerate the currently attached
+            // DualSense nodes so a pre-existing user mask is re-applied too.
+            using var inventory = JsonDocument.Parse(Run(cli, "--dev-gaming"));
+            restartPaths = restartPaths
+                .Concat(FindDualSensePaths(inventory.RootElement))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+        }
+        RestartDeviceStacks(restartPaths);
 
         var remainingDevicesAfter = ParseCommandList(Run(cli, "--dev-list"), "--dev-hide");
         if (state.AddedDevicePaths.Any(path => remainingDevicesAfter.Contains(path, StringComparer.OrdinalIgnoreCase)))
@@ -554,6 +580,29 @@ internal static class HidHideMask
         return status;
     }
 
+
+    private static string[] GetRecoveryRestartPaths(MaskState state) =>
+        state.RestartDevicePaths.Length > 0
+            ? state.RestartDevicePaths
+            : state.AddedDevicePaths;
+
+    public static bool SelfTestRestoreRestartsPreExistingMaskedDevices()
+    {
+        var preExistingHid = @"HID\VID_054C&PID_0CE6&MI_03\7&USER-MASKED";
+        var preExistingUsb = @"USB\VID_054C&PID_0CE6\7&USER-BASE";
+        var state = new MaskState(
+            Array.Empty<string>(),
+            @"C:\Program Files\Controller Hub\Controller Hub.exe",
+            AddedApp: true,
+            EnabledCloak: false)
+        {
+            RestartDevicePaths = new[] { preExistingHid, preExistingUsb }
+        };
+        var restartPaths = GetRecoveryRestartPaths(state);
+        return restartPaths.Contains(preExistingHid, StringComparer.OrdinalIgnoreCase) &&
+            restartPaths.Contains(preExistingUsb, StringComparer.OrdinalIgnoreCase) &&
+            state.AddedDevicePaths.Length == 0;
+    }
 
     private static bool ShouldDisableGlobalCloak(
         bool enabledBySession,
