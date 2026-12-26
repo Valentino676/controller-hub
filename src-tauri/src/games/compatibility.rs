@@ -91,13 +91,6 @@ pub fn native_support_for_executable(executable: &str) -> NativeSupport {
     if executable.eq_ignore_ascii_case("GTAIV.exe")
         || executable.eq_ignore_ascii_case("GTAIV_EFLC.exe")
         || executable.eq_ignore_ascii_case("GTA5.exe")
-        || {
-            #[cfg(feature = "fivem-telemetry")]
-            { executable.to_ascii_lowercase().starts_with("fivem_b")
-                && executable.to_ascii_lowercase().ends_with("_gtaprocess.exe") }
-            #[cfg(not(feature = "fivem-telemetry"))]
-            { false }
-        }
     {
         return NativeSupport::VerifiedGenericOnly;
     }
@@ -139,13 +132,6 @@ mod tests {
         assert_eq!(native_support_for_executable("GTAIV.exe"), NativeSupport::VerifiedGenericOnly);
         assert_eq!(native_support_for_executable("GTA5.exe"), NativeSupport::VerifiedGenericOnly);
         assert_eq!(native_support_for_executable("GTA5_Enhanced.exe"), NativeSupport::VerifiedDualSense);
-    }
-
-    #[cfg(feature = "fivem-telemetry")]
-    #[test]
-    fn optional_fivem_adapter_adds_its_game_process_to_the_catalogue() {
-        assert_eq!(native_support_for_executable("FiveM_b3095_GTAProcess.exe"), NativeSupport::VerifiedGenericOnly);
-        assert_eq!(native_support_for_executable("FiveM.exe"), NativeSupport::Unknown);
     }
 
     #[test]
