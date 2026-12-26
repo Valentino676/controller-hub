@@ -327,12 +327,10 @@ mod peer_auth {
         if count > max_rows {
             return None;
         }
-        let loopback = u32::from_ne_bytes(Ipv4Addr::LOCALHOST.octets());
         for index in 0..count {
             let row = unsafe {
                 std::ptr::read_unaligned(base.add(4 + index * row_size).cast::<MibTcpRowOwnerPid>())
             };
-            let row_remote_port = u16::from_be(row.remote_port as u16);
             // The peer is the TCP client: its ephemeral local port connects
             // to Controller Hub's fixed listener port. Matching the inverse
             // orientation would return Controller Hub's own PID instead.
