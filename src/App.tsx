@@ -793,7 +793,8 @@ export default function App() {
     };
     // Start system-wide XInput shortly after app startup when the saved mode and USB controller allow it.
     const gameDetectionStartup = window.setTimeout(() => { void refreshActiveGame(); }, 3000);
-    const gameDetectionTimer = window.setInterval(() => { void refreshActiveGame(); }, 5000);
+    // Re-evaluate native-vs-XInput routing promptly when a game starts or exits.
+    const gameDetectionTimer = window.setInterval(() => { void refreshActiveGame(); }, 1000);
     // Keep the visible helper state fresh without rerunning process/game detection.
     const compatibilityStatusTimer = window.setInterval(() => {
       void invoke<boolean>("get_xinput_compatibility_status")
