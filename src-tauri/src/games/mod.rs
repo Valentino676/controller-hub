@@ -12,6 +12,10 @@ pub mod process_audio_adapter;
 #[cfg(feature = "fivem-telemetry")]
 pub mod telemetry_runtime;
 #[cfg(feature = "fivem-telemetry")]
+pub mod hud_ocr;
+#[cfg(all(feature = "fivem-telemetry", target_os = "windows"))]
+pub mod hud_capture;
+#[cfg(feature = "fivem-telemetry")]
 pub mod vehicle_reference;
 #[cfg(feature = "fivem-telemetry")]
 pub mod vehicle_meta_import;
