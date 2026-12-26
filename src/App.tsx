@@ -591,7 +591,7 @@ export default function App() {
           // not abort universal XInput routing or be mistaken for process exit.
           FIVEM_ENABLED ? invoke<string | null>("get_fivem_process_id").catch(() => undefined) : Promise.resolve(null),
           invoke<ControllerState>("get_controller_state"),
-          invoke<boolean>("get_xinput_compatibility_status").catch(() => false),
+          invoke<boolean>("get_xinput_compatibility_status").catch(() => null),
           invoke<{ executable: string; strategy: "native_dualsense" | "xinput_compatibility" | "unsupported"; reason: string } | null>("get_running_compatibility_target")
             .catch((error) => ({
               executable: "Prozessprüfung",
@@ -601,8 +601,10 @@ export default function App() {
         ]);
         if (mounted) {
           const previouslyManaged = autoManagedSessionRef.current;
-          setCompatibilityRunning(helperAlive);
-          if (!helperAlive) {
+          // null means the IPC query failed: preserve the last confirmed state
+          // and do not infer process exit or start HidHide recovery.
+          if (helperAlive !== null) setCompatibilityRunning(helperAlive);
+          if (helperAlive === false) {
             setCompatibilityGame(null);
             autoManagedSessionRef.current = false;
             autoStartedSessionRef.current = false;
@@ -680,7 +682,7 @@ export default function App() {
               autoStartBusyRef.current = false;
             }
           }
-          if (helperAlive) {
+          if (helperAlive === true) {
             const profileKey = JSON.stringify(profile ?? null);
             if (profileKey !== lastXInputProfileKeyRef.current && !autoStartBusyRef.current) {
               autoStartBusyRef.current = true;
@@ -707,7 +709,7 @@ export default function App() {
               detail + " Virtueller XInput-Controller bleibt deaktiviert."
             );
           }
-          if (helperAlive && !autoStartBusyRef.current) {
+          if (helperAlive === true && !autoStartBusyRef.current) {
             autoStartBusyRef.current = true;
             try {
               await invoke("stop_xinput_compatibility");
@@ -724,7 +726,7 @@ export default function App() {
           }
         } else if (universalMode && !usbDualSenseConnected) {
           autoStartBlockedRef.current = false;
-          if (helperAlive && autoManagedSessionRef.current && !autoStartBusyRef.current) {
+          if (helperAlive === true && autoManagedSessionRef.current && !autoStartBusyRef.current) {
             // Do not leave a stale virtual gamepad behind after the physical
             // DualSense disconnects. Only stop sessions that this auto-manager owns.
             autoStartBusyRef.current = true;
@@ -743,7 +745,7 @@ export default function App() {
             } finally {
               autoStartBusyRef.current = false;
             }
-          } else if (!helperAlive) {
+          } else if (helperAlive === false) {
             setCompatibilityMessage("Warte auf einen verbundenen DualSense per USB …");
           }
         }
@@ -878,19 +880,45 @@ export default function App() {
   };
 
   const stopFiveM = async () => {
-    try {
-      if (FIVEM_ENABLED) {
-        await invoke("stop_fivem_xinput");
-        await invoke("stop_fivem_telemetry").catch(() => undefined);
-      }
-      setTelemetry(null);
+    if (!FIVEM_ENABLED) {
+      setFivemMessage("FiveM-Funktionen sind in diesem Build nicht aktiviert.");
+      return;
+    }
+
+    // Stop both independent components even when one of the IPC calls fails.
+    const [xinputResult, telemetryResult] = await Promise.allSettled([
+      invoke<void>("stop_fivem_xinput"),
+      invoke<void>("stop_fivem_telemetry"),
+    ]);
+    const xinputStopped = xinputResult.status === "fulfilled";
+    const telemetryStopped = telemetryResult.status === "fulfilled";
+
+    // Update only the component whose shutdown was confirmed. A failed stop
+    // must retain its last confirmed frontend state rather than claim success.
+    if (xinputStopped) {
+      setFivemRunning(false);
       autoStartedSessionRef.current = false;
       autoManagedSessionRef.current = false;
-      setFivemRunning(false);
-      setFivemMessage("FiveM-XInput wurde gestoppt.");
-    } catch (e) {
-      setFivemMessage(String(e));
     }
+    if (telemetryStopped) setTelemetry(null);
+
+    if (xinputStopped && telemetryStopped) {
+      setFivemMessage("FiveM-XInput und FiveM-Telemetrie wurden erfolgreich gestoppt.");
+      return;
+    }
+
+    const failures = [
+      ...(!xinputStopped ? ["FiveM-XInput: " + String(xinputResult.reason)] : []),
+      ...(!telemetryStopped ? ["FiveM-Telemetrie: " + String(telemetryResult.reason)] : []),
+    ];
+    const stopped = [
+      ...(xinputStopped ? ["FiveM-XInput"] : []),
+      ...(telemetryStopped ? ["FiveM-Telemetrie"] : []),
+    ];
+    setFivemMessage(
+      (stopped.length ? "Teilweise abgeschaltet (" + stopped.join(", ") + "). " : "Keine Komponente konnte als gestoppt bestätigt werden. ") +
+      "Fehler: " + failures.join(" | ")
+    );
   };
 
   const removeFiveMDriver = async () => {
