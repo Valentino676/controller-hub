@@ -631,14 +631,26 @@ async fn process_fivem_hud_frame(
                 return Err("FiveM-Prozessidentität hat sich vor der HUD-Aufnahme geändert.".into());
             }
             let frame = games::hud_capture::capture_one_frame_for_process(process_id)?;
+            // The PID can exit or be reused while WGC is starting. Revalidate
+            // immediately after capture before interpreting pixels from it.
+            let after_capture = games::fivem_adapter::find_fivem_process_identity()?
+                .ok_or("FiveM-GTA-Prozess wurde während der HUD-Aufnahme beendet.")?;
+            if after_capture.pid != process_id || after_capture.started_at_100ns != process_started_at_100ns {
+                return Err("FiveM-Prozessidentität hat sich während der HUD-Aufnahme geändert.".into());
+            }
             let text = games::hud_ocr::recognize_bgra(frame.width, frame.height, &frame.bgra)?;
             let Some(reading) = games::hud_ocr::parse_hud_text(&text) else {
                 return Ok(None);
             };
-            // Recheck after capture and OCR so a concurrent consent revocation
-            // cannot repopulate cached telemetry after the user cleared it.
+            // Recheck consent and process identity after OCR so neither a
+            // revoke/re-grant nor a FiveM restart can publish an old frame.
             if !worker_consent.is_granted_for_generation(consent_generation) {
                 return Err("HUD-Aufnahme wurde während der Auswertung widerrufen oder neu freigegeben.".into());
+            }
+            let after_ocr = games::fivem_adapter::find_fivem_process_identity()?
+                .ok_or("FiveM-GTA-Prozess wurde während der OCR-Auswertung beendet.")?;
+            if after_ocr.pid != process_id || after_ocr.started_at_100ns != process_started_at_100ns {
+                return Err("FiveM-Prozessidentität hat sich während der OCR-Auswertung geändert.".into());
             }
             worker_runtime.ingest_hud_vehicle_state(
                 process_id,
