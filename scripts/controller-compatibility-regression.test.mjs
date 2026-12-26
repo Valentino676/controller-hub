@@ -55,6 +55,7 @@ test("FiveM telemetry feature is independent from universal XInput", async () =>
   assert.doesNotMatch(cargo, /^fivem-xinput\s*=/m);
   assert.match(workflow, /--features fivem-telemetry/);
   assert.match(workflow, /--features "xinput-compatibility fivem-telemetry"/);
+  assert.match(workflow, /github\.head_ref == 'feature\/universal-controller-compatibility'[\s\S]*VITE_XINPUT_ENABLED/);
   assert.match(workflow, /VITE_XINPUT_ENABLED: "false"[\s\S]*VITE_FIVEM_ENABLED: "true"/);
   assert.doesNotMatch(fivemConfig, /controller-hub-xinput-helper|HidHide_1\.5|HIDMaestro/);
 });
