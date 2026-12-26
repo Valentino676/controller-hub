@@ -62,7 +62,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --manifest-path src-tauri/Cargo.toml --features xinput-compatibility
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --manifest-path src-tauri/Cargo.toml --features fivem-xinput
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --features fivem-telemetry
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --features "xinput-compatibility fivem-telemetry"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build universal controller compatibility Windows installer
@@ -94,9 +96,9 @@ jobs:
 
       - name: Build development FiveM test installer
         if: github.ref_name == 'dev' || github.base_ref == 'dev' || github.base_ref == 'feature/fivem-enhanced-telemetry-haptics' || github.ref_name == 'feature/fivem-audio-telemetry-prototype' || github.ref_name == 'feature/gta-legacy-vehicle-reference'
-        run: npm run tauri build -- --config src-tauri/tauri.fivem-test.conf.json --features fivem-xinput --bundles nsis
+        run: npm run tauri build -- --config src-tauri/tauri.fivem-test.conf.json --features fivem-telemetry --bundles nsis
         env:
-          VITE_XINPUT_ENABLED: "true"
+          VITE_XINPUT_ENABLED: "false"
           VITE_FIVEM_ENABLED: "true"
 
       - name: Upload generic development Windows installer
