@@ -609,7 +609,7 @@ async fn start_fivem_telemetry(
     // audio capture after the user has just revoked permission.
     let _profile_guard = PROFILE_MUTATION_LOCK.lock().await;
     let _telemetry_guard = GTA_TELEMETRY_LIFECYCLE_LOCK.lock().await;
-    let process = tauri::async_runtime::spawn_blocking(games::detection::find_fivem_process_identity)
+    let process = tauri::async_runtime::spawn_blocking(games::fivem_adapter::find_fivem_process_identity)
         .await.map_err(|e| e.to_string())??
         .ok_or("FiveM-GTA-Prozess wurde nicht gefunden.")?;
     let pid = process.pid;
@@ -939,7 +939,7 @@ async fn set_game_audio_capture_consent(
 #[tauri::command]
 async fn get_fivem_process_id() -> Result<Option<String>, String> {
     tauri::async_runtime::spawn_blocking(|| {
-        games::detection::find_fivem_process_identity().map(|process| {
+        games::fivem_adapter::find_fivem_process_identity().map(|process| {
             process.map(|identity| format!("{}:{}", identity.pid, identity.started_at_100ns))
         })
     })
@@ -950,7 +950,7 @@ async fn get_fivem_process_id() -> Result<Option<String>, String> {
 #[cfg(feature = "fivem-telemetry")]
 #[tauri::command]
 async fn is_fivem_running() -> Result<bool, String> {
-    tauri::async_runtime::spawn_blocking(games::detection::is_fivem_running)
+    tauri::async_runtime::spawn_blocking(games::fivem_adapter::is_fivem_running)
         .await.map_err(|error| format!("FiveM-Erkennung konnte nicht abgeschlossen werden: {error}"))?
 }
 
