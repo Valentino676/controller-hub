@@ -461,9 +461,8 @@ internal static class Program
     }
 
     internal static HMGamepadState? MapDualSenseReport(
-        byte[] report, HMProfile profile, MappingConfiguration? mapping = null)
+        byte[] report, HMProfile profile, MappingConfiguration mapping)
     {
-        mapping ??= new MappingConfiguration(0.08f, 0.08f, false, false);
         if (report.Length != ReportLength || report[0] != 0x01) return null;
         // USB report byte 0 is the report ID. Button payload starts at
         // wire byte 8 (payload byte 7), matching the Rust USB parser.
@@ -559,6 +558,7 @@ internal static class Program
         var profile = context.GetProfile("xbox-360-wired");
         if (profile is null) return Fail("Xbox-360-Profil wurde nicht geladen.");
 
+        var defaultMapping = new MappingConfiguration(0.08f, 0.08f, false, false);
         var mapping = new MappingConfiguration(0.20f, 0.30f, true, true);
         if (ParseMappingConfiguration("CONFIG:0.20:0.30:1:1") != mapping ||
             Math.Abs(NormalizeStick(128, 0.20f, false) - 0.5f) > 0.001f ||
@@ -572,7 +572,7 @@ internal static class Program
         report[0] = 0x01;
         report[7] = 0xff; // USB report sequence/reserved byte must never be treated as buttons.
         report[8] = 0x08; // Neutral D-pad hat; only byte 7 is intentionally noisy.
-        var reservedByteOnly = MapDualSenseReport(report, profile);
+        var reservedByteOnly = MapDualSenseReport(report, profile, defaultMapping);
         if (!reservedByteOnly.HasValue ||
             reservedByteOnly.Value.Buttons != HMButton.None ||
             reservedByteOnly.Value.Hat != HMHat.None)
@@ -603,7 +603,7 @@ internal static class Program
             report[0] = 0x01;
             report[8] = 0x08;
             report[test.Index] |= test.Mask;
-            var mappedButton = MapDualSenseReport(report, profile);
+            var mappedButton = MapDualSenseReport(report, profile, defaultMapping);
             if (!mappedButton.HasValue || mappedButton.Value.Buttons != test.Expected)
                 return Fail($"Button-Mapping für {test.Expected} ist falsch.");
         }
@@ -615,7 +615,7 @@ internal static class Program
         report[8] = (byte)(0x08 | 0x20 | 0x40);
         report[9] = (byte)(0x01 | 0x10 | 0x20 | 0x40);
         report[10] = 0x03;
-        var combined = MapDualSenseReport(report, profile);
+        var combined = MapDualSenseReport(report, profile, defaultMapping);
         var expectedCombined = HMButton.A | HMButton.B | HMButton.LeftBumper |
             HMButton.Start | HMButton.LeftStick | HMButton.Guide | HMButton.Back;
         if (!combined.HasValue || combined.Value.Buttons != expectedCombined)
@@ -627,7 +627,7 @@ internal static class Program
         report[0] = 0x01;
         report[8] = 0x08;
         report[10] = 0x02;
-        var touchpadOnly = MapDualSenseReport(report, profile);
+        var touchpadOnly = MapDualSenseReport(report, profile, defaultMapping);
         if (!touchpadOnly.HasValue || touchpadOnly.Value.Buttons != HMButton.None)
             return Fail("Touchpad-Klick darf nicht zusätzlich Create/View auslösen.");
 
@@ -642,7 +642,7 @@ internal static class Program
             Array.Clear(report);
             report[0] = 0x01;
             report[8] = direction;
-            var mappedDpad = MapDualSenseReport(report, profile);
+            var mappedDpad = MapDualSenseReport(report, profile, defaultMapping);
             if (!mappedDpad.HasValue || mappedDpad.Value.Hat != dpadCases[direction])
                 return Fail($"D-Pad-Mapping für Richtung {direction} ist falsch.");
         }
@@ -652,7 +652,7 @@ internal static class Program
             Array.Clear(report);
             report[0] = 0x01;
             report[8] = invalidDirection;
-            var mappedDpad = MapDualSenseReport(report, profile);
+            var mappedDpad = MapDualSenseReport(report, profile, defaultMapping);
             if (!mappedDpad.HasValue || mappedDpad.Value.Hat != HMHat.None)
                 return Fail($"Ungültiger D-Pad-Wert {invalidDirection} muss neutral bleiben.");
         }
@@ -666,8 +666,19 @@ internal static class Program
         report[5] = 255;
         report[6] = 0;
         report[8] = 0x08;
-        var mapped = MapDualSenseReport(report, profile);
+        var mapped = MapDualSenseReport(report, profile, defaultMapping);
         if (!mapped.HasValue) return Fail("Gültiger USB-Report wurde verworfen.");
+        var mappedWithProfile = MapDualSenseReport(report, profile, mapping);
+        if (!mappedWithProfile.HasValue ||
+            !mappedWithProfile.Value.Axes.TryGetValue(leftStick.XAxis, out var profileLeftX) ||
+            !mappedWithProfile.Value.Axes.TryGetValue(leftStick.YAxis, out var profileLeftY) ||
+            !mappedWithProfile.Value.Axes.TryGetValue(rightStick.XAxis, out var profileRightX) ||
+            !mappedWithProfile.Value.Axes.TryGetValue(rightStick.YAxis, out var profileRightY) ||
+            Math.Abs(profileLeftX - NormalizeStick(report[1], 0.20f, true)) > 0.001f ||
+            Math.Abs(profileLeftY - NormalizeStick(report[2], 0.20f, true)) > 0.001f ||
+            Math.Abs(profileRightX - NormalizeStick(report[3], 0.30f, true)) > 0.001f ||
+            Math.Abs(profileRightY - NormalizeStick(report[4], 0.30f, true)) > 0.001f)
+            return Fail("Aktive Profil-Deadzones und Achseninvertierungen werden nicht auf alle vier Stickachsen angewendet.");
         if (mapped.Value.Axes is null || mapped.Value.Axes.Count < 4)
             return Fail("Stick-/Trigger-Achsen fehlen.");
         if (profile.Sticks.Count < 2 || profile.Triggers.Count < 2)
@@ -698,9 +709,9 @@ internal static class Program
             return Fail("Y-Achsen sind invertiert: oben/unten ist vertauscht.");
         if (Math.Abs(NormalizeStick(128, 0.08f, false) - 0.5f) > 0.01f)
             return Fail("Stick-Mittelstellung liegt nicht in der Achsenmitte.");
-        if (MapDualSenseReport(new byte[ReportLength], profile).HasValue)
+        if (MapDualSenseReport(new byte[ReportLength], profile, defaultMapping).HasValue)
             return Fail("Report-ID 0 wurde fälschlich akzeptiert.");
-        if (MapDualSenseReport(report[..20], profile).HasValue)
+        if (MapDualSenseReport(report[..20], profile, defaultMapping).HasValue)
             return Fail("Ein zu kurzer Report wurde fälschlich akzeptiert.");
         var neutralSubmissionAttempted = false;
         if (!TryNeutralizeOutput(() => neutralSubmissionAttempted = true) || !neutralSubmissionAttempted)
