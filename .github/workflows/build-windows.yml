@@ -56,6 +56,17 @@ jobs:
           VITE_FIVEM_ENABLED: ${{ (github.ref_name == 'dev' || github.base_ref == 'dev' || github.ref_name == 'feature/universal-controller-compatibility' || github.head_ref == 'feature/universal-controller-compatibility' || github.base_ref == 'feature/fivem-enhanced-telemetry-haptics' || github.ref_name == 'feature/fivem-audio-telemetry-prototype' || github.ref_name == 'feature/gta-legacy-vehicle-reference') && 'true' || 'false' }}
           VITE_XINPUT_ENABLED: ${{ (github.ref_name == 'dev' || github.base_ref == 'dev' || github.ref_name == 'feature/universal-controller-compatibility' || github.head_ref == 'feature/universal-controller-compatibility' || github.base_ref == 'feature/fivem-enhanced-telemetry-haptics' || github.ref_name == 'feature/fivem-audio-telemetry-prototype' || github.ref_name == 'feature/gta-legacy-vehicle-reference') && 'true' || 'false' }}
 
+      - name: Regenerate Cargo lockfile for dependency changes
+        run: cargo generate-lockfile --manifest-path src-tauri/Cargo.toml
+
+      - name: Upload regenerated Cargo lockfile for commit
+        uses: actions/upload-artifact@v4
+        with:
+          name: regenerated-cargo-lockfile
+          path: src-tauri/Cargo.lock
+          if-no-files-found: error
+          retention-days: 1
+
       - name: Run Rust tests for all supported feature sets
         run: |
           cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features
