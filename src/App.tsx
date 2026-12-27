@@ -1594,11 +1594,11 @@ export default function App() {
                   haptic: { title: "Haptic Learning", description: "Lernt aus tatsächlich ausgegebenen und ausdrücklich bewerteten Haptik-Effekten." },
                   vehicle: { title: "Vehicle Learning", description: "Lernt Fahrzeugprofile nur aus verifizierten Fahrzeugdaten und expliziten Labels." },
                   combat_action: { title: "Combat & Action Learning", description: "FiveM liefert bestätigte player.damage-Ereignisse als normalisierte Treffer-Beobachtungen. Weitere Aktionsarten werden erst aktiviert, wenn der Adapter sie eindeutig liefern kann." },
-                  input: { title: "Input Learning", description: "Modulstruktur vorbereitet; die kontrollierte Eingabe-Datenzufuhr mit zuverlässiger Spielzuordnung ist noch nicht angebunden." },
+                  input: { title: "Input Learning", description: "FiveM liefert frische USB-DualSense-Stick- und Triggerwerte bei bestätigtem Spielkontext; die Erfassung ist auf fünf Stichproben pro Sekunde begrenzt. Deadzone- und Sensitivitätsprofile sind noch nicht aktiv." },
                   game_context: { title: "Game Context Learning", description: "FiveM liefert bestätigte Fahrzeug-/Zu-Fuß-Kontexte aus vehicle.state. Andere Spielkontexte sind noch nicht angebunden." },
                 };
                 const detail = details[module.moduleId];
-                const implemented = module.moduleId === "haptic" || module.moduleId === "vehicle" || (FIVEM_ENABLED && (module.moduleId === "combat_action" || module.moduleId === "game_context"));
+                const implemented = module.moduleId === "haptic" || module.moduleId === "vehicle" || (FIVEM_ENABLED && (module.moduleId === "combat_action" || module.moduleId === "input" || module.moduleId === "game_context"));
                 return <div className="settings-row" key={module.moduleId}><div><strong>{detail.title}</strong><span>{detail.description}</span></div><button type="button" className="console-primary-button" disabled={!implemented || learningModuleBusy !== null} onClick={() => void toggleLearningModule(module.moduleId)}>{!implemented ? "Vorbereitet" : learningModuleBusy === module.moduleId ? "Bitte warten …" : module.enabled ? "Deaktivieren" : "Aktivieren"}</button></div>;
               })}
               {learningModuleMessage && <p className="output-feedback">{learningModuleMessage}</p>}
