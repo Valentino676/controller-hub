@@ -852,17 +852,47 @@ export default function App() {
     }
   };
 
+  const createProfile = () => {
+    setEditingProfile({
+      id: "custom-" + crypto.randomUUID(),
+      displayName: "Neues Spielprofil",
+      executableNames: ["game.exe"],
+      preferredStrategy: "native_first",
+      deadzoneLeft: 0.08,
+      deadzoneRight: 0.08,
+      invertX: false,
+      invertY: false,
+      audioCaptureEnabled: false,
+    });
+    setProfileError("");
+  };
+
   const saveProfile = async () => {
     if (!editingProfile) return;
     try {
       await invoke("save_game_profile", { profile: editingProfile });
-      setProfiles((current) => current.map((profile) =>
-        profile.id === editingProfile.id ? editingProfile : profile
-      ));
+      setProfiles((current) => {
+        const existingIndex = current.findIndex((profile) => profile.id === editingProfile.id);
+        if (existingIndex < 0) return [...current, editingProfile];
+        return current.map((profile) => profile.id === editingProfile.id ? editingProfile : profile);
+      });
       setEditingProfile(null);
       setProfileError("");
     } catch (error) {
       setProfileError("Profil konnte nicht gespeichert werden: " + String(error));
+    }
+  };
+
+  const deleteProfile = async (profile: GameProfile) => {
+    if (profile.id === "gta-v" || profile.id === "steam") return;
+    if (!window.confirm("Spielprofil „" + profile.displayName + "“ wirklich dauerhaft löschen?")) return;
+    try {
+      await invoke("delete_game_profile", { profileId: profile.id });
+      setProfiles((current) => current.filter((item) => item.id !== profile.id));
+      setEditingProfile((current) => current?.id === profile.id ? null : current);
+      setProfileError("");
+    } catch (error) {
+      setProfileError("Profil konnte nicht gelöscht werden: " + String(error));
     }
   };
 
@@ -1356,6 +1386,7 @@ export default function App() {
         ) : active === "profiles" ? (
           <div className="console-page">
             <div className="console-page-heading"><div className="console-eyebrow">CONTROLLER HUB / PROFILE</div><h1>Profile</h1><p>Deine gespeicherten Controller-Konfigurationen.</p></div>
+            <button className="console-primary-button" onClick={createProfile}>Neues Spielprofil erstellen</button>
             {profileError && <p className="profile-error">{profileError}</p>}
             {XINPUT_ENABLED && <section className="tester-card tester-output-card">
               <div className="tester-card-heading">
@@ -1495,6 +1526,7 @@ export default function App() {
                   <div className="profile-meta"><span>DEADZONE</span><strong>{Math.round(profile.deadzoneLeft * 100)}%</strong></div>
                   <span className="profile-native">{activeGameProfile?.id === profile.id ? "AKTIV" : profile.preferredStrategy === "native_first" ? "NATIVE FIRST" : "KOMPATIBILITÄT"}</span>
                   <button className="profile-edit-button" onClick={() => setEditingProfile({ ...profile, executableNames: [...profile.executableNames] })}>Bearbeiten</button>
+                  <button className="profile-edit-button" disabled={profile.id === "gta-v" || profile.id === "steam"} title={profile.id === "gta-v" || profile.id === "steam" ? "Integriertes Standardprofil" : "Profil löschen"} onClick={() => void deleteProfile(profile)}>Löschen</button>
                 </article>
               ))}
             </div>
