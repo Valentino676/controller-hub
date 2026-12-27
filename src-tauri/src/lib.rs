@@ -1019,6 +1019,40 @@ async fn save_game_profile(
 }
 
 
+#[tauri::command]
+async fn delete_game_profile(
+    app: tauri::AppHandle,
+    profile_id: String,
+) -> Result<(), String> {
+    let _profile_guard = PROFILE_MUTATION_LOCK.lock().await;
+    let previous_profiles = load_game_profiles(app.clone()).await?;
+    let mut profiles = previous_profiles.clone();
+    games::profile::remove_profile(&mut profiles, &profile_id)?;
+    persist_game_profiles(&app, profiles.clone()).await?;
+
+    if let Some(coordinator) = app.try_state::<games::session_coordinator::GameSessionCoordinator>() {
+        if let Err(apply_error) = coordinator.update_profiles(profiles.clone()) {
+            let rollback = persist_game_profiles(&app, previous_profiles.clone()).await;
+            let runtime_rollback = coordinator.update_profiles(previous_profiles);
+            return Err(format!(
+                "Spielprofil wurde gelöscht, aber die Laufzeitübernahme ist fehlgeschlagen: {apply_error}. Persistenz-Rollback: {}; Runtime-Rollback: {}",
+                rollback.err().unwrap_or_else(|| "OK".into()),
+                runtime_rollback.err().unwrap_or_else(|| "OK".into()),
+            ));
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    if let Some(monitor) = app.try_state::<games::process_lifecycle_adapter::ProcessLifecycleMonitor>() {
+        monitor.update_executable_names(
+            profiles.iter().flat_map(|profile| profile.executable_names.iter().cloned()),
+        );
+    }
+
+    Ok(())
+}
+
+
 #[derive(Debug, Clone, Copy, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ControllerCompatibilitySettings {
@@ -1331,6 +1365,7 @@ pub fn run() {
         #[cfg(feature = "xinput-compatibility")]
         remove_xinput_driver,
         get_game_profiles,
+        delete_game_profile,
         set_game_audio_capture_consent,
         get_running_game_profile,
         get_running_compatibility_target,
@@ -1375,6 +1410,7 @@ pub fn run() {
         apply_trigger_preset,
         test_controller_rumble,
         get_game_profiles,
+        delete_game_profile,
         set_game_audio_capture_consent,
         get_running_game_profile,
         get_running_compatibility_target,
