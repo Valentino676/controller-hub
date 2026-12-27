@@ -57,6 +57,7 @@ type GameProfile = {
   audioCaptureEnabled: boolean;
 };
 type LearningHostStatus = { state: "disabled" | "enabled" | "paused" | "error"; error: string | null };
+type LearningModuleStatus = { moduleId: "haptic" | "vehicle" | "combat_action" | "input" | "game_context"; enabled: boolean };
 type PendingHapticFeedback = { requestId: number; eventType: string; expiresInMs: number };
 
 type FiveMTelemetrySnapshot = {
@@ -198,6 +199,9 @@ export default function App() {
   const [learningBusy, setLearningBusy] = useState(false);
   const [engineLearningBusy, setEngineLearningBusy] = useState(false);
   const [learningStatus, setLearningStatus] = useState<LearningHostStatus | null>(null);
+  const [learningModules, setLearningModules] = useState<LearningModuleStatus[]>([]);
+  const [learningModuleBusy, setLearningModuleBusy] = useState<string | null>(null);
+  const [learningModuleMessage, setLearningModuleMessage] = useState("");
   const [learningMessage, setLearningMessage] = useState("");
   const [pendingHapticFeedback, setPendingHapticFeedback] = useState<PendingHapticFeedback | null>(null);
   const [hapticFeedbackMessage, setHapticFeedbackMessage] = useState("");
@@ -220,6 +224,15 @@ export default function App() {
     try { return JSON.parse(localStorage.getItem("controllerHubLatencySessions") ?? "[]"); } catch { return []; }
   });
   const latencyRef = useRef({ lastAt: 0, intervals: [] as number[], lastInput: "", changes: 0 });
+
+  useEffect(() => {
+    if (active !== "settings") return;
+    let mounted = true;
+    void invoke<LearningModuleStatus[]>("get_learning_module_status")
+      .then((modules) => { if (mounted) setLearningModules(modules); })
+      .catch((error) => { if (mounted) setLearningModuleMessage("Modulstatus nicht verfügbar: " + String(error)); });
+    return () => { mounted = false; };
+  }, [active]);
 
   useEffect(() => {
     if (active !== "settings" || learningStatus?.state !== "enabled") return;
@@ -364,6 +377,21 @@ export default function App() {
       } catch { /* keep the last visible candidate */ }
     } finally {
       setHapticFeedbackBusy(false);
+    }
+  };
+
+  const toggleLearningModule = async (moduleId: LearningModuleStatus["moduleId"]) => {
+    const current = learningModules.find((module) => module.moduleId === moduleId);
+    if (!current || learningModuleBusy) return;
+    setLearningModuleBusy(moduleId);
+    setLearningModuleMessage("");
+    try {
+      await invoke("set_learning_module_enabled", { moduleId, enabled: !current.enabled });
+      setLearningModules(await invoke<LearningModuleStatus[]>("get_learning_module_status"));
+    } catch (error) {
+      setLearningModuleMessage("Learning-Modul konnte nicht umgeschaltet werden: " + String(error));
+    } finally {
+      setLearningModuleBusy(null);
     }
   };
 
@@ -1560,6 +1588,18 @@ export default function App() {
               <div className="settings-row"><div><strong>Controller-Verbindung</strong><span>Native DualSense-Erkennung über USB</span></div><b>{connected ? "Verbunden" : "Nicht verbunden"}</b></div>
               <div className="settings-row"><div><strong>Controller-Backend</strong><span>Windows HID Input Engine</span></div><b>{status?.controllerBackend ?? "HID"}</b></div>
               <div className="settings-row"><div><strong>Universelle Learning Engine</strong><span>Optionales lokales Lernen. Startet nur nach deiner Aktivierung. Eine Haptik wird erst nach deiner ausdrücklichen Bewertung als Lernbeobachtung übernommen; rohe Game-Payloads werden nicht gespeichert.</span></div><button type="button" className="console-primary-button" disabled={engineLearningBusy || !learningStatus} onClick={() => void toggleLearningEngine()}>{engineLearningBusy ? "Bitte warten …" : learningStatus?.state === "enabled" ? "Deaktivieren" : learningStatus?.state === "paused" ? "Explizit fortsetzen" : "Aktivieren"}</button></div>
+              {learningModules.map((module) => {
+                const details: Record<LearningModuleStatus["moduleId"], { title: string; description: string }> = {
+                  haptic: { title: "Haptic Learning", description: "Lernt aus tatsächlich ausgegebenen und ausdrücklich bewerteten Haptik-Effekten." },
+                  vehicle: { title: "Vehicle Learning", description: "Lernt Fahrzeugprofile nur aus verifizierten Fahrzeugdaten und expliziten Labels." },
+                  combat_action: { title: "Combat & Action Learning", description: "Verarbeitet bestätigte Kampf- und Aktionsereignisse getrennt nach Spiel." },
+                  input: { title: "Input Learning", description: "Analysiert freigegebene Eingabe- und Controller-Muster." },
+                  game_context: { title: "Game Context Learning", description: "Liefert validierten Spielkontext an kompatible Lernmodule." },
+                };
+                const detail = details[module.moduleId];
+                return <div className="settings-row" key={module.moduleId}><div><strong>{detail.title}</strong><span>{detail.description}</span></div><button type="button" className="console-primary-button" disabled={learningModuleBusy !== null} onClick={() => void toggleLearningModule(module.moduleId)}>{learningModuleBusy === module.moduleId ? "Bitte warten …" : module.enabled ? "Deaktivieren" : "Aktivieren"}</button></div>;
+              })}
+              {learningModuleMessage && <p className="output-feedback">{learningModuleMessage}</p>}
               {learningStatus && <div className="settings-row"><div><strong>Learning-Status</strong><span>{learningStatus.error || (learningStatus.state === "paused" ? "Wegen Ressourcenlimit pausiert. Keine automatische Reaktivierung." : learningMessage || (learningStatus.state === "enabled" ? "Worker aktiv; wartet zwischen Ereignissen ohne Polling." : "Kein Learning-Worker aktiv."))}</span></div><b>{learningStatus.state === "enabled" ? "Aktiv" : learningStatus.state === "paused" ? "Pausiert" : learningStatus.state === "error" ? "Fehler" : "Deaktiviert"}</b></div>}
               {learningStatus?.state === "enabled" && pendingHapticFeedback && <div className="settings-row"><div><strong>Letzte Haptik bewerten</strong><span>{pendingHapticFeedback.eventType} · noch {Math.max(1, Math.ceil(pendingHapticFeedback.expiresInMs / 1000))} s verfügbar</span></div><div className="haptic-feedback-actions"><button type="button" className="console-primary-button" disabled={hapticFeedbackBusy} onClick={() => void submitHapticFeedback("positive")}>Passt</button><button type="button" className="console-primary-button" disabled={hapticFeedbackBusy} onClick={() => void submitHapticFeedback("neutral")}>Neutral</button><button type="button" className="console-primary-button" disabled={hapticFeedbackBusy} onClick={() => void submitHapticFeedback("negative")}>Nicht gut</button></div></div>}
               {hapticFeedbackMessage && <p className="output-feedback">{hapticFeedbackMessage}</p>}
