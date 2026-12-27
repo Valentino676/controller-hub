@@ -762,10 +762,13 @@ impl LearningEngine {
         let limit = max_items.min(MAX_BATCH_SIZE);
         let mut batch: [Option<QueuedObservation>; MAX_BATCH_SIZE] = std::array::from_fn(|_| None);
         let mut processed = 0;
-        let mut queue = match self.queue.try_lock() {
+        // This method runs only on the dedicated low-priority learning worker.
+        // Producers use try_lock and therefore never wait on this lock; allowing
+        // the worker to wait briefly here avoids abandoning accepted observations
+        // during shutdown just because a producer momentarily owns the queue.
+        let mut queue = match self.queue.lock() {
             Ok(queue) => queue,
-            Err(TryLockError::WouldBlock) => return ProcessResult::QueueBusy,
-            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(poisoned) => poisoned.into_inner(),
         };
         while processed < limit {
             let Some(observation) = queue.pop_front() else { break; };
