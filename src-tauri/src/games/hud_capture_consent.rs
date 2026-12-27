@@ -71,11 +71,19 @@ impl RuntimeConsent {
             && self.is_granted()
     }
     pub fn set_granted(&self, granted: bool) {
-        // Invalidate every in-flight OCR request before publishing the new
-        // permission state. A revoke followed by a quick re-grant must not
-        // allow a frame captured under the previous grant to be ingested.
-        self.generation.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-        self.granted.store(granted, std::sync::atomic::Ordering::Release);
+        // Close the permission gate first on revocation. Publishing the new
+        // generation first would briefly let a concurrent reader observe the
+        // old true flag paired with the new generation and start a capture
+        // after revocation had already begun.
+        if granted {
+            // A re-grant gets a fresh generation before it becomes visible.
+            self.generation.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            self.granted.store(true, std::sync::atomic::Ordering::Release);
+        } else {
+            // Deny first, then invalidate every in-flight generation.
+            self.granted.store(false, std::sync::atomic::Ordering::Release);
+            self.generation.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        }
     }
 }
 
