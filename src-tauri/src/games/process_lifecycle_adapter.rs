@@ -376,15 +376,16 @@ mod windows_source {
         }
     }
 
-    pub(super) fn snapshot_processes() -> Result<Vec<ProcessIdentity>, String> {
-        enumerate_processes()
+    pub(super) fn snapshot_processes(executable_names: impl IntoIterator<Item = String>) -> Result<Vec<ProcessIdentity>, String> {
+        let tracked = executable_names.into_iter().map(|name| name.to_ascii_lowercase()).collect::<HashSet<_>>();
+        enumerate_processes(&tracked)
     }
 
     fn matches_tracked_executable(tracked: &HashSet<String>, executable: &str) -> bool {
         tracked.iter().any(|pattern| crate::games::profile::executable_matches(pattern, executable))
     }
 
-    fn enumerate_processes() -> Result<Vec<ProcessIdentity>, String> {
+    fn enumerate_processes(tracked: &HashSet<String>) -> Result<Vec<ProcessIdentity>, String> {
         let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
         if snapshot as isize == -1 {
             return Err(std::io::Error::last_os_error().to_string());
@@ -413,18 +414,27 @@ mod windows_source {
                 // Windows can reuse both after a process exits between polls.
                 // Skip processes whose creation time cannot be verified rather
                 // than silently treating an ambiguous identity as trustworthy.
-                if let Some((started_at_100ns, actual_path)) = process_identity_details(entry.process_id) {
+                if matches_tracked_executable(tracked, &executable) {
+                    let Some((started_at_100ns, actual_path)) = process_identity_details(entry.process_id) else {
+                        // A configured game process exists in the Toolhelp snapshot
+                        // but its identity could not be verified. Treat the whole
+                        // snapshot as incomplete; never infer that a previously
+                        // active game exited because OpenProcess was denied/raced.
+                        unsafe { CloseHandle(snapshot); }
+                        return Err(format!("Process identity for tracked executable '{executable}' (PID {}) could not be verified.", entry.process_id));
+                    };
                     // The PID may have been reused after Toolhelp captured its
                     // executable name. Require the opened process image to match
-                    // that snapshot entry before tracking it or granting profile
-                    // consent to the process.
-                    if snapshot_name_matches(&executable, &actual_path) {
-                        processes.push(ProcessIdentity {
-                            pid: entry.process_id,
-                            executable,
-                            started_at_100ns,
-                        });
+                    // that snapshot entry before granting profile consent.
+                    if !snapshot_name_matches(&executable, &actual_path) {
+                        unsafe { CloseHandle(snapshot); }
+                        return Err(format!("Process identity changed during snapshot for PID {}.", entry.process_id));
                     }
+                    processes.push(ProcessIdentity {
+                        pid: entry.process_id,
+                        executable,
+                        started_at_100ns,
+                    });
                 }
             }
             ok = unsafe { Process32NextW(snapshot, &mut entry) } != 0;
@@ -497,8 +507,10 @@ mod windows_source {
                         if worker_stop.load(Ordering::Acquire) {
                             return;
                         }
-                        match enumerate_processes() {
-                            Ok(snapshot) => break snapshot,
+                        let baseline_allowlist = worker_tracked.read()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+                        match enumerate_processes(&baseline_allowlist) {
+                            Ok(snapshot) => break (snapshot, baseline_allowlist),
                             Err(_) => {
                                 for _ in 0..20 {
                                     if worker_stop.load(Ordering::Acquire) {
@@ -509,8 +521,7 @@ mod windows_source {
                             }
                         }
                     };
-                    let baseline_allowlist = worker_tracked.read()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+                    let (baseline, baseline_allowlist) = baseline;
                     let baseline = baseline.into_iter()
                         .filter(|process| matches_tracked_executable(&baseline_allowlist, &process.executable))
                         .collect::<Vec<_>>();
@@ -532,11 +543,13 @@ mod windows_source {
                         if worker_stop.load(Ordering::Acquire) {
                             break;
                         }
-                        let Ok(snapshot) = enumerate_processes() else {
-                            continue;
-                        };
                         let current_allowlist = worker_tracked.read()
                             .unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+                        // An access-denied/raced configured process makes this
+                        // poll incomplete. Keep the last confirmed tracker state.
+                        let Ok(snapshot) = enumerate_processes(&current_allowlist) else {
+                            continue;
+                        };
                         let current_processes = snapshot.into_iter()
                             .filter(|process| matches_tracked_executable(&current_allowlist, &process.executable))
                             .collect::<Vec<_>>();
@@ -585,8 +598,8 @@ mod windows_source {
 pub use windows_source::ProcessLifecycleMonitor;
 
 #[cfg(windows)]
-pub fn enumerate_running_processes() -> Result<Vec<ProcessIdentity>, String> {
-    windows_source::snapshot_processes()
+pub fn enumerate_running_processes(executable_names: impl IntoIterator<Item = String>) -> Result<Vec<ProcessIdentity>, String> {
+    windows_source::snapshot_processes(executable_names)
 }
 
 #[cfg(windows)]
