@@ -8,7 +8,7 @@ use super::process_lifecycle_adapter::enumerate_running_processes;
 
 #[cfg(target_os = "windows")]
 pub fn find_fivem_process_identity() -> Result<Option<ProcessIdentity>, String> {
-    Ok(enumerate_running_processes()?
+    Ok(enumerate_running_processes(["FiveM_b*_GTAProcess.exe".to_string()])?
         .into_iter()
         .find(|process| is_fivem_game_process(&process.executable)))
 }
