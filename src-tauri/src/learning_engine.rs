@@ -415,6 +415,10 @@ impl LearningIngress {
         self.queue.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).len()
     }
 
+    pub fn module_enabled(&self, module: LearningModuleId) -> bool {
+        self.modules.as_ref().map_or(true, |modules| modules.is_enabled(module))
+    }
+
     /// Return a learned intensity cap only after the engine has collected the
     /// required number of successful, explicitly positive user ratings.
     pub fn confirmed_intensity_cap(&self, game_id: &str, adapter_id: &str, event_type: &str) -> Option<f32> {
