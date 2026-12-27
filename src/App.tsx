@@ -1593,12 +1593,12 @@ export default function App() {
                 const details: Record<LearningModuleStatus["moduleId"], { title: string; description: string }> = {
                   haptic: { title: "Haptic Learning", description: "Lernt aus tatsächlich ausgegebenen und ausdrücklich bewerteten Haptik-Effekten." },
                   vehicle: { title: "Vehicle Learning", description: "Lernt Fahrzeugprofile nur aus verifizierten Fahrzeugdaten und expliziten Labels." },
-                  combat_action: { title: "Combat & Action Learning", description: "Modulstruktur vorbereitet; ein Adapter für bestätigte Kampf- und Aktionsereignisse ist noch nicht angebunden." },
-                  input: { title: "Input Learning", description: "Modulstruktur vorbereitet; die kontrollierte Eingabe-Datenzufuhr ist noch nicht angebunden." },
-                  game_context: { title: "Game Context Learning", description: "Modulstruktur vorbereitet; eine allgemeine Spielkontext-Datenzufuhr ist noch nicht angebunden." },
+                  combat_action: { title: "Combat & Action Learning", description: "FiveM liefert bestätigte player.damage-Ereignisse als normalisierte Treffer-Beobachtungen. Weitere Aktionsarten werden erst aktiviert, wenn der Adapter sie eindeutig liefern kann." },
+                  input: { title: "Input Learning", description: "Modulstruktur vorbereitet; die kontrollierte Eingabe-Datenzufuhr mit zuverlässiger Spielzuordnung ist noch nicht angebunden." },
+                  game_context: { title: "Game Context Learning", description: "FiveM liefert bestätigte Fahrzeug-/Zu-Fuß-Kontexte aus vehicle.state. Andere Spielkontexte sind noch nicht angebunden." },
                 };
                 const detail = details[module.moduleId];
-                const implemented = module.moduleId === "haptic" || module.moduleId === "vehicle";
+                const implemented = module.moduleId === "haptic" || module.moduleId === "vehicle" || (FIVEM_ENABLED && (module.moduleId === "combat_action" || module.moduleId === "game_context"));
                 return <div className="settings-row" key={module.moduleId}><div><strong>{detail.title}</strong><span>{detail.description}</span></div><button type="button" className="console-primary-button" disabled={!implemented || learningModuleBusy !== null} onClick={() => void toggleLearningModule(module.moduleId)}>{!implemented ? "Vorbereitet" : learningModuleBusy === module.moduleId ? "Bitte warten …" : module.enabled ? "Deaktivieren" : "Aktivieren"}</button></div>;
               })}
               {learningModuleMessage && <p className="output-feedback">{learningModuleMessage}</p>}
