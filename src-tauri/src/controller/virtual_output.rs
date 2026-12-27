@@ -3,6 +3,7 @@ use std::sync::{
     Arc, Condvar, Mutex,
 };
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 use super::service::ControllerService;
 
