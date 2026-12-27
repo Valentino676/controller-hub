@@ -1140,8 +1140,9 @@ $stagedHash = (Get-FileHash -LiteralPath $staged -Algorithm SHA256).Hash
 if ($sourceHash -ne $stagedHash) { throw 'Elevated helper staging hash mismatch.' }
 
 $helperProcess = Start-Process -FilePath $staged -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput $stdoutFile -RedirectStandardError $stderrFile
-$helperStdout = if (Test-Path -LiteralPath $stdoutFile) { [System.IO.File]::ReadAllText($stdoutFile) } else { '' }
-$helperStderr = if (Test-Path -LiteralPath $stderrFile) { [System.IO.File]::ReadAllText($stderrFile) } else { '' }
+$utf8Strict = [System.Text.UTF8Encoding]::new($false, $true)
+$helperStdout = if (Test-Path -LiteralPath $stdoutFile) { [System.IO.File]::ReadAllText($stdoutFile, $utf8Strict) } else { '' }
+$helperStderr = if (Test-Path -LiteralPath $stderrFile) { [System.IO.File]::ReadAllText($stderrFile, $utf8Strict) } else { '' }
 $record = [ordered]@{ exit_code = $helperProcess.ExitCode; stdout = $helperStdout; stderr = $helperStderr }
 $json = ConvertTo-Json -InputObject $record -Compress -Depth 3
 Protect-File $stdoutFile
