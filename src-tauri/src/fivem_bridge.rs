@@ -1315,15 +1315,14 @@ mod input_learning_normalization_tests {
     use crate::learning_types::InputControl;
 
     fn sample(left_x: u8, left_y: u8, right_x: u8, right_y: u8, left_trigger: u8, right_trigger: u8) -> ControllerInput {
-        ControllerInput {
-            left_stick_x: left_x,
-            left_stick_y: left_y,
-            right_stick_x: right_x,
-            right_stick_y: right_y,
-            left_trigger,
-            right_trigger,
-            ..Default::default()
-        }
+        let mut input = ControllerInput::neutral();
+        input.left_stick_x = left_x;
+        input.left_stick_y = left_y;
+        input.right_stick_x = right_x;
+        input.right_stick_y = right_y;
+        input.left_trigger = left_trigger;
+        input.right_trigger = right_trigger;
+        input
     }
 
     #[test]
