@@ -345,6 +345,10 @@ fn run_worker(
                             dirty = true;
                             continue;
                         }
+                        ProcessResult::Processed(0) if first_attempt => {
+                            first_attempt = false;
+                            continue;
+                        }
                         ProcessResult::Processed(count) => {
                             dirty |= count > 0;
                             break;
@@ -358,14 +362,6 @@ fn run_worker(
                         }
                         ProcessResult::Disabled => break 'worker,
                     }
-                    if first_attempt {
-                        first_attempt = false;
-                        // One retry handles a coalesced wake racing with a producer.
-                        if engine.pending_observation_count_for_worker() > 0 {
-                            continue;
-                        }
-                    }
-                    break;
                 }
             }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
