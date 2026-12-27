@@ -564,6 +564,21 @@ pub fn adapter_registration() -> (Arc<dyn GameAdapter>, Arc<dyn GameEventHapticM
     (Arc::new(FiveMEventAdapter), Arc::new(FiveMEventMapper))
 }
 
+/// Convert the current USB HID snapshot into bounded, normalized learning channels.
+/// Stick center maps to zero; triggers map to the closed/open interval [0, 1].
+fn normalized_input_learning_samples(
+    input: &crate::controller::model::ControllerInput,
+) -> [(&'static str, InputControl, f32); 6] {
+    [
+        ("controller.left_stick_x", InputControl::LeftStickX, (input.left_stick_x as f32 - 127.5) / 127.5),
+        ("controller.left_stick_y", InputControl::LeftStickY, (input.left_stick_y as f32 - 127.5) / 127.5),
+        ("controller.right_stick_x", InputControl::RightStickX, (input.right_stick_x as f32 - 127.5) / 127.5),
+        ("controller.right_stick_y", InputControl::RightStickY, (input.right_stick_y as f32 - 127.5) / 127.5),
+        ("controller.left_trigger", InputControl::LeftTrigger, input.left_trigger as f32 / 255.0),
+        ("controller.right_trigger", InputControl::RightTrigger, input.right_trigger as f32 / 255.0),
+    ]
+}
+
 fn game_context_from_event(
     event_type: &str,
     payload: &serde_json::Value,
@@ -723,14 +738,7 @@ fn ingest_normalized_event(
     if should_sample_input {
         if let Ok(controller_state) = service.state() {
             if let Some(input) = controller_state.input {
-                let samples = [
-                    ("controller.left_stick_x", InputControl::LeftStickX, (input.left_stick_x as f32 - 127.5) / 127.5),
-                    ("controller.left_stick_y", InputControl::LeftStickY, (input.left_stick_y as f32 - 127.5) / 127.5),
-                    ("controller.right_stick_x", InputControl::RightStickX, (input.right_stick_x as f32 - 127.5) / 127.5),
-                    ("controller.right_stick_y", InputControl::RightStickY, (input.right_stick_y as f32 - 127.5) / 127.5),
-                    ("controller.left_trigger", InputControl::LeftTrigger, input.left_trigger as f32 / 255.0),
-                    ("controller.right_trigger", InputControl::RightTrigger, input.right_trigger as f32 / 255.0),
-                ];
+                let samples = normalized_input_learning_samples(&input);
                 let event = &dispatched.accepted.event;
                 for (input_event_type, control, value) in samples {
                     let observation = LearningObservation {
@@ -1297,6 +1305,60 @@ mod vehicle_hash_tests {
     fn rejects_values_outside_the_gta_u32_hash_range() {
         assert_eq!(normalize_vehicle_model_hash(i32::MIN as i64 - 1), None);
         assert_eq!(normalize_vehicle_model_hash(u32::MAX as i64 + 1), None);
+    }
+}
+
+#[cfg(test)]
+mod input_learning_normalization_tests {
+    use super::normalized_input_learning_samples;
+    use crate::controller::model::ControllerInput;
+    use crate::learning_types::InputControl;
+
+    fn sample(left_x: u8, left_y: u8, right_x: u8, right_y: u8, left_trigger: u8, right_trigger: u8) -> ControllerInput {
+        ControllerInput {
+            left_stick_x: left_x,
+            left_stick_y: left_y,
+            right_stick_x: right_x,
+            right_stick_y: right_y,
+            left_trigger,
+            right_trigger,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn normalizes_stick_centers_and_trigger_endpoints() {
+        let samples = normalized_input_learning_samples(&sample(128, 128, 128, 128, 0, 255));
+        assert_eq!(samples.len(), 6);
+        for (_, control, value) in samples {
+            match control {
+                InputControl::LeftStickX | InputControl::LeftStickY
+                | InputControl::RightStickX | InputControl::RightStickY => {
+                    assert!(value.abs() <= 0.01, "stick center should be near zero: {value}");
+                }
+                InputControl::LeftTrigger => assert_eq!(value, 0.0),
+                InputControl::RightTrigger => assert_eq!(value, 1.0),
+                InputControl::Button => panic!("button is not part of the six analog channels"),
+            }
+        }
+    }
+
+    #[test]
+    fn normalized_analog_channels_stay_inside_their_contract_ranges() {
+        let samples = normalized_input_learning_samples(&sample(0, 255, 0, 255, 0, 255));
+        for (name, control, value) in samples {
+            assert!(value.is_finite(), "{name} must be finite");
+            match control {
+                InputControl::LeftStickX | InputControl::LeftStickY
+                | InputControl::RightStickX | InputControl::RightStickY => {
+                    assert!((-1.0..=1.0).contains(&value));
+                }
+                InputControl::LeftTrigger | InputControl::RightTrigger => {
+                    assert!((0.0..=1.0).contains(&value));
+                }
+                InputControl::Button => panic!("button is not part of the six analog channels"),
+            }
+        }
     }
 }
 
