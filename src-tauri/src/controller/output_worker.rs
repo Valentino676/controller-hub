@@ -728,8 +728,11 @@ mod haptic_completion_tests {
         let queued_at = Instant::now();
         let deadline = queued_at + Duration::from_millis(500);
         let context = HapticLearningContext {
+            game_id: "gta-v".into(),
+            adapter_id: "fivem.telemetry".into(),
             event_type: "player.damage".into(),
             effective_confidence: 0.91,
+            learned_intensity_cap: None,
         };
         let completion = make_haptic_completion(
             42,
