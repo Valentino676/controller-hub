@@ -210,9 +210,9 @@ fn validate_single_usb_dualsense(
 }
 
 impl ProfileMapping {
-    fn control_frame(self) -> [u8; 64] {
+    fn control_frame(self, generation: u64) -> [u8; 64] {
         let line = format!(
-            "CONFIG:{:.6}:{:.6}:{}:{}",
+            "CONFIG:{generation}:{:.6}:{:.6}:{}:{}",
             self.left_deadzone,
             self.right_deadzone,
             u8::from(self.invert_x),
@@ -228,22 +228,56 @@ impl ProfileMapping {
 }
 
 /// Profile changes are state, not events: only the newest configuration matters.
-/// A one-slot mailbox prevents rapid UI edits from building an unbounded queue of
-/// stale settings while the elevated helper is busy writing to its pipe.
-#[derive(Clone, Default)]
-struct ProfileMappingMailbox(Arc<Mutex<Option<ProfileMapping>>>);
+/// A one-slot mailbox coalesces rapid updates and tracks helper acknowledgements.
+#[derive(Default)]
+struct ProfileMappingMailbox {
+    state: Mutex<ProfileMappingMailboxState>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct ProfileMappingMailboxState {
+    next_generation: u64,
+    pending: Option<(u64, ProfileMapping)>,
+    acknowledged_generation: u64,
+}
 
 impl ProfileMappingMailbox {
-    fn publish(&self, mapping: ProfileMapping) {
-        let mut pending = self.0.lock()
+    fn publish(&self, mapping: ProfileMapping) -> u64 {
+        let mut state = self.state.lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        *pending = Some(mapping);
+        state.next_generation = state.next_generation.saturating_add(1).max(1);
+        let generation = state.next_generation;
+        state.pending = Some((generation, mapping));
+        generation
     }
 
-    fn take_latest(&self) -> Option<ProfileMapping> {
-        self.0.lock()
+    fn take_latest(&self) -> Option<(u64, ProfileMapping)> {
+        self.state.lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take()
+            .pending.take()
+    }
+
+    fn acknowledge(&self, generation: u64) {
+        let mut state = self.state.lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.acknowledged_generation = state.acknowledged_generation.max(generation);
+        self.changed.notify_all();
+    }
+
+    fn wait_for_acknowledgement(&self, generation: u64, timeout: Duration) -> Result<(), String> {
+        let state = self.state.lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let (state, result) = self.changed.wait_timeout_while(state, timeout, |state| {
+            state.acknowledged_generation < generation
+        }).unwrap_or_else(|poisoned| poisoned.into_inner());
+        if state.acknowledged_generation >= generation {
+            Ok(())
+        } else if result.timed_out() {
+            Err(format!("Der XInput-Helper hat die Profilkonfiguration {generation} nicht innerhalb des Zeitlimits bestätigt."))
+        } else {
+            Err("Die Bestätigung der XInput-Profilkonfiguration wurde unterbrochen.".into())
+        }
     }
 }
 
@@ -277,8 +311,8 @@ impl VirtualOutputState {
         }
         let mailbox = session.mapping_updates.as_ref()
             .ok_or_else(|| "Die laufende XInput-Sitzung unterstützt keine Profilaktualisierung.".to_string())?;
-        mailbox.publish(ProfileMapping::from(profile));
-        Ok(())
+        let generation = mailbox.publish(ProfileMapping::from(profile));
+        mailbox.wait_for_acknowledgement(generation, Duration::from_millis(750))
     }
 
     pub fn stop(&self) -> Result<(), String> {
@@ -1307,8 +1341,8 @@ fn stream_dualsense(
     let first_report_deadline = std::time::Instant::now() + Duration::from_secs(4);
 
     'stream: while !stop.load(Ordering::SeqCst) {
-        if let Some(mapping) = mapping_updates.take_latest() {
-            if let Err(error) = pipe.write_all(&mapping.control_frame()) {
+        if let Some((generation, mapping)) = mapping_updates.take_latest() {
+            if let Err(error) = pipe.write_all(&mapping.control_frame(generation)) {
                 crate::diagnostics::record_async("xinput_bridge", &format!("profile_update_pipe_failed: {error}"));
                 if let Some(sender) = ready_sender.take() {
                     let _ = sender.send(Err(format!("Profilaktualisierung konnte nicht an den XInput-Helper übertragen werden: {error}")));
@@ -1316,7 +1350,7 @@ fn stream_dualsense(
                 break 'stream;
             }
         }
-        if let Err(error) = poll_helper_rumble(&mut pipe, &controller) {
+        if let Err(error) = poll_helper_rumble(&mut pipe, &controller, &mapping_updates) {
             crate::diagnostics::record_async("xinput_bridge", &format!("helper_rumble_pipe_failed: {error}"));
             if let Some(sender) = ready_sender.take() {
                 let _ = sender.send(Err(format!("Rumble-Rückkanal des XInput-Helfers ist ausgefallen: {error}")));
@@ -1401,7 +1435,7 @@ fn parse_helper_rumble_line(line: &str) -> Option<(u8, u8)> {
 }
 
 #[cfg(target_os = "windows")]
-fn poll_helper_rumble(pipe: &mut std::fs::File, controller: &ControllerService) -> Result<(), String> {
+fn poll_helper_rumble(pipe: &mut std::fs::File, controller: &ControllerService, mapping_updates: &ProfileMappingMailbox) -> Result<(), String> {
     use std::{io::Read, os::windows::io::AsRawHandle};
     #[link(name = "kernel32")]
     extern "system" {
@@ -1437,14 +1471,21 @@ fn poll_helper_rumble(pipe: &mut std::fs::File, controller: &ControllerService) 
     };
     let mut line = vec![0u8; newline + 1];
     pipe.read_exact(&mut line).map_err(|error| error.to_string())?;
-    if let Some((left, right)) = parse_helper_rumble_line(&String::from_utf8_lossy(&line)) {
+    let response = String::from_utf8_lossy(&line);
+    if let Some((left, right)) = parse_helper_rumble_line(&response) {
         controller.forward_game_rumble(left, right)?;
+    } else if let Some(generation) = response.trim().strip_prefix("CONFIG_APPLIED:")
+        .and_then(|value| value.parse::<u64>().ok())
+    {
+        mapping_updates.acknowledge(generation);
+    } else if response.trim().starts_with("ERROR:") {
+        return Err(format!("XInput-Helper meldet einen Konfigurationsfehler: {}", response.trim()));
     }
     Ok(())
 }
 
 #[cfg(not(target_os = "windows"))]
-fn poll_helper_rumble(_pipe: &mut std::fs::File, _controller: &ControllerService) -> Result<(), String> {
+fn poll_helper_rumble(_pipe: &mut std::fs::File, _controller: &ControllerService, _mapping_updates: &ProfileMappingMailbox) -> Result<(), String> {
     Ok(())
 }
 
@@ -1678,10 +1719,10 @@ mod tests {
             invert_x: true,
             invert_y: false,
         };
-        let frame = mapping.control_frame();
+        let frame = mapping.control_frame(7);
         assert_eq!(frame.len(), 64);
         assert_eq!(frame[0], 0x7f);
-        assert!(std::str::from_utf8(&frame[1..]).unwrap().starts_with("CONFIG:0.200000:0.300000:1:0"));
+        assert!(std::str::from_utf8(&frame[1..]).unwrap().starts_with("CONFIG:7:0.200000:0.300000:1:0"));
     }
 
     #[test]
