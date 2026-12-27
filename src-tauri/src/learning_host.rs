@@ -536,6 +536,35 @@ mod tests {
     }
 
     #[test]
+    fn central_vehicle_profiles_are_shared_and_isolated_by_game_and_role() {
+        use crate::learning_vehicle::{VehicleProfileRole, VehicleProfileScope};
+        use crate::learning_types::LearningModuleId;
+
+        let host = LearningHost::default();
+        host.set_module_enabled(LearningModuleId::Vehicle, true);
+        let scope = VehicleProfileScope {
+            game_id: "gta-v".into(),
+            adapter_id: "fivem.telemetry".into(),
+            role: VehicleProfileRole::SelfVehicle,
+        };
+        let profiles = host.label_vehicle_profile(
+            "gta-v", "fivem.telemetry", VehicleProfileRole::SelfVehicle,
+            "Coupe", [0.2; 7], 0.9,
+        ).unwrap();
+        assert_eq!(profiles.profiles.len(), 1);
+        assert_eq!(host.classify_vehicle_profile(
+            "gta-v", "fivem.telemetry", VehicleProfileRole::SelfVehicle, [0.2; 7]
+        ).unwrap().label.as_deref(), Some("Coupe"));
+        assert!(host.classify_vehicle_profile(
+            "racing-game", "fivem.telemetry", VehicleProfileRole::SelfVehicle, [0.2; 7]
+        ).unwrap().label.is_none());
+        assert!(host.classify_vehicle_profile(
+            "gta-v", "fivem.telemetry", VehicleProfileRole::AmbientVehicle, [0.2; 7]
+        ).unwrap().label.is_none());
+        assert_eq!(host.vehicle_profiles().unwrap().profiles[0].scope, scope);
+    }
+
+    #[test]
     fn local_model_store_round_trips_within_the_size_limit() {
         let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
         let directory = std::env::temp_dir().join(format!(

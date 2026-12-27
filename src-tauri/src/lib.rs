@@ -664,6 +664,11 @@ async fn start_fivem_telemetry(
     let app_for_store = app.clone();
     let central_store = tauri::async_runtime::spawn_blocking(move || -> Result<games::vehicle_learning::VehicleLearningStores, String> {
         let dir = app_for_store.path().app_config_dir().map_err(|e| e.to_string())?;
+        // If the central file exists, never consult the legacy file: a corrupt
+        // stale backup must not block a valid central model from loading.
+        if dir.join("learning_vehicle_profiles_v1.json").exists() {
+            return Ok(games::vehicle_learning::VehicleLearningStores::default());
+        }
         let file = dir.join("fivem_vehicle_profiles.json");
         if !file.exists() { return Ok(games::vehicle_learning::VehicleLearningStores::default()); }
         let raw = read_bounded_text(&file, games::profile::MAX_PROFILE_STORE_BYTES)
