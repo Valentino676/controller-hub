@@ -416,11 +416,12 @@ impl LearningIngress {
     /// Return a learned intensity cap only after the engine has collected the
     /// required number of successful, explicitly positive user ratings.
     pub fn confirmed_intensity_cap(&self, game_id: &str, adapter_id: &str, event_type: &str) -> Option<f32> {
-        let key = stable_scoped_event_key(game_id, adapter_id, event_type);
+        let event_key = stable_event_key(event_type);
+        let key = stable_scoped_event_key(game_id, adapter_id, event_key);
         let proposal = self.proposals.try_lock().ok()?.get(&key)?;
         (proposal.model_key.game_id == game_id
             && proposal.model_key.adapter_id == adapter_id
-            && proposal.event_key == stable_event_key(event_type))
+            && proposal.event_key == event_key)
             .then_some(proposal.suggested_intensity)
     }
 
@@ -940,7 +941,7 @@ impl LearningEngine {
     }
 
     fn refresh_proposal(&self, model_key: &LearningModelKey, event_key: u64) {
-        let cache_key = stable_scoped_event_key(&model_key.game_id, &model_key.adapter_id, &format!("event-{event_key:016x}"));
+        let cache_key = stable_scoped_event_key(&model_key.game_id, &model_key.adapter_id, event_key);
         let proposal = self.proposal_for(model_key, event_key);
         if let Ok(mut proposals) = self.proposals.lock() {
             if let Some(proposal) = proposal {
@@ -990,11 +991,13 @@ impl LearningEngine {
     }
 }
 
-fn stable_scoped_event_key(game_id: &str, adapter_id: &str, event_type: &str) -> u64 {
-    // Delimit each field so concatenated identifiers cannot alias. A cache hit
-    // is still checked against the full model key and event hash before use.
+fn stable_scoped_event_key(game_id: &str, adapter_id: &str, event_key: u64) -> u64 {
+    // Delimit each identifier and append the already-normalized event hash.
+    // A cache hit is still checked against the full model key before use.
     let mut hash = 0xcbf29ce484222325u64;
-    for byte in game_id.bytes().chain([0xff]).chain(adapter_id.bytes()).chain([0xfe]).chain(event_type.bytes()) {
+    for byte in game_id.bytes().chain([0xff]).chain(adapter_id.bytes()).chain([0xfe])
+        .chain(event_key.to_le_bytes())
+    {
         hash ^= byte as u64;
         hash = hash.wrapping_mul(0x100000001b3);
     }
