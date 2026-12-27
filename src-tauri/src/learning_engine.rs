@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{mpsc::{sync_channel, Receiver, SyncSender}, Arc, Mutex, TryLockError};
 use std::time::Instant;
-use crate::learning_types::{LearningModelKey, LearningModuleId, LearningObservation};
+use crate::learning_types::{CombatActionKind, GameContextKind, InputControl, LearningModelKey, LearningModuleId, LearningObservation, ObservationData};
 use crate::learning_modules::LearningModuleManager;
 use crate::learning_vehicle::{VehicleProfileScope, VehicleProfileStore};
 
@@ -205,6 +205,18 @@ struct TypedModelEntry {
     total_samples: u32,
     confidence_ema: f32,
     quality_ema: f32,
+    #[serde(default)]
+    value_ema: Option<f32>,
+    #[serde(default)]
+    deadzone_ema: Option<f32>,
+    #[serde(default)]
+    latency_ema_ms: Option<f32>,
+    #[serde(default)]
+    magnitude_ema: Option<f32>,
+    #[serde(default)]
+    active_samples: u32,
+    #[serde(default)]
+    inactive_samples: u32,
 }
 
 impl Default for LearningStore {
@@ -1003,7 +1015,7 @@ impl LearningEngine {
 
     fn update_typed_model(&mut self, observation: LearningObservation) {
         let model_key = LearningModelKey::from_game(&observation.game, observation.module_id);
-        let event_key = stable_event_key(&observation.context.event_type);
+        let event_key = typed_event_key(&observation);
         let index = match self.store.typed_entries.iter().position(|entry|
             entry.model_key == model_key && entry.event_key == event_key
         ) {
@@ -1015,6 +1027,12 @@ impl LearningEngine {
                     total_samples: 0,
                     confidence_ema: 0.0,
                     quality_ema: 0.0,
+                    value_ema: None,
+                    deadzone_ema: None,
+                    latency_ema_ms: None,
+                    magnitude_ema: None,
+                    active_samples: 0,
+                    inactive_samples: 0,
                 });
                 self.store.typed_entries.len() - 1
             }
@@ -1024,6 +1042,21 @@ impl LearningEngine {
         let alpha = 1.0 / (entry.total_samples.min(31) as f32 + 1.0);
         entry.confidence_ema += alpha * (observation.confidence - entry.confidence_ema);
         entry.quality_ema += alpha * (observation.quality - entry.quality_ema);
+        match observation.data {
+            ObservationData::Input { value, deadzone, latency_ms, .. } => {
+                update_optional_ema(&mut entry.value_ema, value, alpha);
+                if let Some(value) = deadzone { update_optional_ema(&mut entry.deadzone_ema, value, alpha); }
+                if let Some(value) = latency_ms { update_optional_ema(&mut entry.latency_ema_ms, value, alpha); }
+            }
+            ObservationData::CombatAction { magnitude, .. } => {
+                if let Some(value) = magnitude { update_optional_ema(&mut entry.magnitude_ema, value, alpha); }
+            }
+            ObservationData::GameContext { active, .. } => {
+                if active { entry.active_samples = entry.active_samples.saturating_add(1); }
+                else { entry.inactive_samples = entry.inactive_samples.saturating_add(1); }
+            }
+            _ => {}
+        }
         entry.total_samples = entry.total_samples.saturating_add(1);
     }
 
@@ -1038,6 +1071,42 @@ impl LearningEngine {
             Err(poisoned) => poisoned.into_inner().clear(),
         }
     }
+}
+
+fn update_optional_ema(target: &mut Option<f32>, sample: f32, alpha: f32) {
+    *target = Some(target.map_or(sample, |current| current + alpha * (sample - current)));
+}
+
+fn typed_event_key(observation: &LearningObservation) -> u64 {
+    let suffix = match &observation.data {
+        ObservationData::CombatAction { action, .. } => match action {
+            CombatActionKind::Shot => "shot",
+            CombatActionKind::Hit => "hit",
+            CombatActionKind::Reload => "reload",
+            CombatActionKind::WeaponChanged => "weapon_changed",
+            CombatActionKind::Interaction => "interaction",
+            CombatActionKind::Other => "other",
+        },
+        ObservationData::Input { control, .. } => match control {
+            InputControl::LeftStickX => "left_stick_x",
+            InputControl::LeftStickY => "left_stick_y",
+            InputControl::RightStickX => "right_stick_x",
+            InputControl::RightStickY => "right_stick_y",
+            InputControl::LeftTrigger => "left_trigger",
+            InputControl::RightTrigger => "right_trigger",
+            InputControl::Button => "button",
+        },
+        ObservationData::GameContext { context, .. } => match context {
+            GameContextKind::OnFoot => "on_foot",
+            GameContextKind::InVehicle => "in_vehicle",
+            GameContextKind::Combat => "combat",
+            GameContextKind::Menu => "menu",
+            GameContextKind::Exploration => "exploration",
+            GameContextKind::Unknown => "unknown",
+        },
+        _ => "general",
+    };
+    stable_event_key(&format!("{}:{suffix}", observation.context.event_type))
 }
 
 fn stable_scoped_event_key(game_id: &str, adapter_id: &str, event_key: u64) -> u64 {
