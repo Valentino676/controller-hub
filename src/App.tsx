@@ -336,8 +336,8 @@ export default function App() {
     setLearningBusy(true);
     setTelemetryMessage("");
     try {
-      const count = await invoke<number>("label_fivem_vehicle", { label });
-      setTelemetryMessage(`Fahrzeugprofil „${label}“ gespeichert. Insgesamt ${count} getrennte Profile.`);
+      await invoke<void>("label_fivem_vehicle", { label });
+      setTelemetryMessage(`Fahrzeugprofil „${label}“ wurde zur zentralen Lernverarbeitung vorgemerkt.`);
       setVehicleLabel("");
       const snapshot = await invoke<FiveMTelemetrySnapshot>("get_fivem_telemetry_snapshot");
       setTelemetry(snapshot);
