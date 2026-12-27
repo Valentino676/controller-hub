@@ -14,6 +14,7 @@ use std::sync::{atomic::{AtomicBool, AtomicU64, Ordering}, Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::thread;
 use std::time::{Duration, Instant};
+use std::sync::OnceLock;
 
 const ADDRESS: &str = "127.0.0.1:47831";
 const MAX_BODY_BYTES: usize = 1024;
@@ -26,6 +27,25 @@ const WATCHDOG_TICK: Duration = Duration::from_millis(100);
 const REQUEST_DEADLINE: Duration = Duration::from_secs(2);
 const INPUT_LEARNING_SAMPLE_INTERVAL_MS: u64 = 200;
 static LAST_INPUT_LEARNING_SAMPLE_MS: AtomicU64 = AtomicU64::new(0);
+static INPUT_LEARNING_CLOCK_START: OnceLock<Instant> = OnceLock::new();
+
+/// Process-local monotonic milliseconds used only for sampling throttles.
+/// Observation timestamps continue to use the accepted game event timestamp.
+fn input_learning_monotonic_ms() -> u64 {
+    INPUT_LEARNING_CLOCK_START
+        .get_or_init(Instant::now)
+        .elapsed()
+        .as_millis()
+        .min(u64::MAX as u128) as u64
+}
+
+fn should_sample_input(now_ms: u64) -> bool {
+    LAST_INPUT_LEARNING_SAMPLE_MS.fetch_update(
+        Ordering::Relaxed,
+        Ordering::Relaxed,
+        |last| (now_ms.saturating_sub(last) >= INPUT_LEARNING_SAMPLE_INTERVAL_MS).then_some(now_ms),
+    ).is_ok()
+}
 
 #[cfg(windows)]
 mod peer_auth {
@@ -729,15 +749,13 @@ fn ingest_normalized_event(
     // Associate controller samples only with an accepted game event and a
     // fresh USB HID state snapshot. Controller activity alone never establishes
     // a game identity; the optional Input module remains independently gated.
-    let should_sample_input = learning_host.module_enabled(LearningModuleId::Input)
-        && LAST_INPUT_LEARNING_SAMPLE_MS.fetch_update(
-            Ordering::Relaxed,
-            Ordering::Relaxed,
-            |last| (timestamp.saturating_sub(last) >= INPUT_LEARNING_SAMPLE_INTERVAL_MS).then_some(timestamp),
-        ).is_ok();
-    if should_sample_input {
+    if learning_host.module_enabled(LearningModuleId::Input) {
+        // Check the controller snapshot first. A stale/missing HID report must
+        // not consume the next sampling slot. The throttle uses monotonic local
+        // time rather than wall-clock game-event timestamps.
         if let Ok(controller_state) = service.state() {
             if let Some(input) = controller_state.input {
+                if should_sample_input(input_learning_monotonic_ms()) {
                 let samples = normalized_input_learning_samples(&input);
                 let event = &dispatched.accepted.event;
                 for (input_event_type, control, value) in samples {
@@ -779,6 +797,7 @@ fn ingest_normalized_event(
                             &format!("input_learning_rejected control={input_event_type} error={error}"),
                         ),
                     }
+                }
                 }
             }
         }
