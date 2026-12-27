@@ -579,11 +579,14 @@ export default function App() {
     const refreshActiveGame = async () => {
       if (!compatibilitySettingsLoadedRef.current || gameDetectionBusy) return;
       gameDetectionBusy = true;
+      let profileQueryFailed = false;
+      let compatibilityTargetQueryFailed = false;
       try {
         const [profile, fiveMProcessId, controllerState, helperAlive, compatibilityTarget] = await Promise.all([
           // A profile-store or process-query failure must not abort the routing
           // decision. The independent compatibility query fails closed below.
           invoke<GameProfile | null>("get_running_game_profile").catch((error) => {
+            profileQueryFailed = true;
             if (mounted) setProfileError("Spielprofil konnte nicht erkannt werden: " + String(error));
             return null;
           }),
@@ -599,11 +602,11 @@ export default function App() {
           })),
           invoke<boolean>("get_xinput_compatibility_status").catch(() => null),
           invoke<{ executable: string; strategy: "native_dualsense" | "xinput_compatibility" | "unsupported"; reason: string } | null>("get_running_compatibility_target")
-            .catch((error) => ({
-              executable: "Prozessprüfung",
-              strategy: "unsupported" as const,
-              reason: "Die laufenden Spiele konnten nicht zuverlässig erkannt werden: " + String(error),
-            })),
+            .catch((error) => {
+              compatibilityTargetQueryFailed = true;
+              if (mounted) setProfileError("Spielkontext konnte nicht zuverlässig geprüft werden: " + String(error));
+              return null;
+            }),
         ]);
         if (mounted) {
           const previouslyManaged = autoManagedSessionRef.current;
@@ -628,6 +631,10 @@ export default function App() {
           }
         }
         if (!mounted) return;
+        // A failed process/profile snapshot is not evidence that the game exited.
+        // Preserve the last confirmed profile and helper route until a complete
+        // snapshot is available; never publish a default/stale profile on error.
+        if (profileQueryFailed || compatibilityTargetQueryFailed) return;
         setActiveGameProfile(profile);
 
         // Universal mode is system-wide and deliberately independent of a
