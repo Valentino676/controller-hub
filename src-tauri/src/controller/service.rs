@@ -1327,6 +1327,23 @@ mod tests {
     }
 
     #[test]
+    fn disabled_haptic_module_does_not_create_a_feedback_candidate() {
+        let modules = std::sync::Arc::new(crate::learning_modules::LearningModuleManager::new());
+        let (_engine, ingress, _receiver) = crate::learning_engine::LearningEngine::new_with_shared_modules(
+            std::sync::Arc::new(std::sync::Mutex::new(crate::learning_vehicle::VehicleProfileStore::default())),
+            Some(modules),
+        );
+        let pending = std::sync::Arc::new(std::sync::Mutex::new(None));
+        super::record_haptic_completion(
+            completion(true, Some(damage_context())),
+            &pending,
+            &std::sync::atomic::AtomicBool::new(true),
+            Some(&ingress),
+        );
+        assert!(pending.lock().unwrap().is_none());
+    }
+
+    #[test]
     fn disabled_learning_does_not_retain_a_completion_for_feedback() {
         let pending = std::sync::Arc::new(std::sync::Mutex::new(None));
         super::record_haptic_completion(completion(true, Some(damage_context())), &pending, &std::sync::atomic::AtomicBool::new(false), None);
