@@ -170,11 +170,15 @@ fn learning_module_label(module: learning_types::LearningModuleId) -> &'static s
 #[tauri::command]
 fn set_learning_module_enabled(
     host: State<'_, learning_host::LearningHost>,
+    service: State<'_, controller::ControllerService>,
     module_id: String,
     enabled: bool,
 ) -> Result<(), String> {
     let module = parse_learning_module_id(&module_id)?;
     host.set_module_enabled(module, enabled);
+    if module == learning_types::LearningModuleId::Haptic && !enabled {
+        service.clear_pending_haptic_feedback();
+    }
     Ok(())
 }
 
