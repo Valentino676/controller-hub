@@ -8,13 +8,15 @@ use super::{
     telemetry::{VehicleEstimate, VehicleStateEstimator},
     vehicle_attribution::{attribute_vehicle, VehicleAttribution, VehicleAttributionEvidence, VehicleEntityRole},
     adaptive_haptics::{calculate_adaptive_triggers, AdaptiveTriggerOutput},
-    vehicle_learning::{LearningRole, VehicleLearningStores, VehicleMatch},
+    vehicle_learning::VehicleMatch,
     vehicle_scene::{VehicleObservation, VehicleObservationSource, VehicleSceneRegistry, VehicleSceneSnapshot, VehicleTrackRole},
     telemetry_fusion::{fuse_vehicle_telemetry, EntityScope, FusedVehicleTelemetry, TelemetrySample, TelemetrySource},
 };
 use serde::Serialize;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
+use crate::learning_host::LearningHost;
+use crate::learning_vehicle::VehicleProfileRole;
 
 struct ActiveSession {
     process_id: u32,
@@ -56,18 +58,34 @@ pub struct FiveMTelemetrySnapshot {
 #[derive(Clone)]
 pub struct FiveMTelemetryRuntime {
     session: Arc<Mutex<Option<ActiveSession>>>,
-    learning: Arc<Mutex<VehicleLearningStores>>,
+    learning_host: Arc<LearningHost>,
     reference_edition: Arc<Mutex<crate::games::vehicle_reference::GameEdition>>,
 }
 
 impl Default for FiveMTelemetryRuntime {
-    fn default() -> Self {
+    fn default() -> Self { Self::with_learning_host(Arc::new(LearningHost::default())) }
+}
+
+impl FiveMTelemetryRuntime {
+    pub fn with_learning_host(learning_host: Arc<LearningHost>) -> Self {
         Self {
             session: Arc::new(Mutex::new(None)),
-            learning: Arc::new(Mutex::new(VehicleLearningStores::default())),
+            learning_host,
             reference_edition: Arc::new(Mutex::new(crate::games::vehicle_reference::GameEdition::Legacy)),
         }
     }
+}
+
+fn normalized_audio_features(features: AudioFeatures) -> [f32; 7] {
+    [
+        features.rms.clamp(0.0, 1.0),
+        features.zero_crossing_rate.clamp(0.0, 1.0),
+        (features.spectral_centroid_hz / 8_000.0).clamp(0.0, 1.0),
+        (features.dominant_frequency_hz / 8_000.0).clamp(0.0, 1.0),
+        features.low_band_energy.clamp(0.0, 1.0),
+        features.mid_band_energy.clamp(0.0, 1.0),
+        features.high_band_energy.clamp(0.0, 1.0),
+    ]
 }
 
 fn now_ms(started_at: Instant) -> u64 {
@@ -353,7 +371,13 @@ impl FiveMTelemetryRuntime {
         // agrees with the fusion gate. It cannot grant an attribution by itself.
         let candidate_match = if estimate.valid && self_audio_source_correlated {
             session.audio_attributor.confirmed_features(timestamp).and_then(|features| {
-                self.learning.lock().ok().map(|stores| stores.classify(LearningRole::SelfVehicle, features))
+                self.learning_host.classify_vehicle_profile(
+                    "gta-v", "fivem.telemetry", VehicleProfileRole::SelfVehicle,
+                    normalized_audio_features(features),
+                ).ok().map(|matched| VehicleMatch {
+                    label: matched.label, confidence: matched.confidence,
+                    distance: matched.distance, samples_seen: matched.samples_seen,
+                })
             })
         } else { None };
         // A validated adapter event carries explicit local-player vehicle context.
@@ -501,7 +525,7 @@ impl FiveMTelemetryRuntime {
         }, observed_at_ms);
     }
 
-    pub fn label_current_vehicle(&self, label: &str) -> Result<VehicleLearningStores, String> {
+    pub fn label_current_vehicle(&self, label: &str) -> Result<crate::learning_vehicle::VehicleProfileStore, String> {
         let features = {
             let slot = self.session.lock().map_err(|_| "FiveM-Telemetrie-Sperre beschädigt.".to_owned())?;
             let session = slot.as_ref().ok_or("Keine aktive FiveM-Telemetrie.")?;
@@ -512,16 +536,14 @@ impl FiveMTelemetryRuntime {
                 return Err("Fahrzeuglernen pausiert: Es liegt keine frische, bestätigte lokale Fahrzeugquelle vor.".into());
             }
             session.audio_attributor.confirmed_features(timestamp).ok_or(
-                "Fahrzeuglernen pausiert: Der Motorsound korreliert noch nicht zuverlässig genug mit der lokalen Motor-Drehzahl. Bitte erst bei wechselnder Drehzahl eine längere Messung abwarten. Kein Trainingssample wurde gespeichert."
+                "Fahrzeuglernen pausiert: Der Motorsound korreliert noch nicht zuverlässig genug mit der lokalen Motor-Drehzahl. Kein Trainingssample wurde gespeichert."
             )?
         };
-
-        let mut stores = self.learning.lock().map_err(|_| "Lernprofil-Sperre beschädigt.".to_owned())?;
-        stores.label(LearningRole::SelfVehicle, label, features)
-            .map_err(str::to_owned)?;
-        Ok(stores.clone())
+        self.learning_host.label_vehicle_profile(
+            "gta-v", "fivem.telemetry", VehicleProfileRole::SelfVehicle,
+            label, normalized_audio_features(features), 0.90,
+        )
     }
-
 
     pub fn label_ambient_vehicle(&self, label: &str) -> Result<VehicleLearningStores, String> {
         let slot = self.session.lock().map_err(|_| "FiveM-Telemetrie-Sperre beschädigt.".to_owned())?;
@@ -534,15 +556,12 @@ impl FiveMTelemetryRuntime {
         Err("Ambient-Lernen pausiert: Der aktuelle FiveM-Audio-Mix trennt vorbeifahrende Fahrzeuge nicht zuverlässig. Kein Sample wurde einem Ambient-Profil zugeordnet.".into())
     }
 
-    pub fn set_learning_store(&self, store: VehicleLearningStores) -> Result<(), String> {
-        store.validate()?;
-        let mut learning = self.learning.lock().map_err(|_| "Lernprofil-Sperre beschädigt.".to_owned())?;
-        *learning = store;
-        Ok(())
+    pub fn learning_profiles(&self) -> Result<crate::learning_vehicle::VehicleProfileStore, String> {
+        self.learning_host.vehicle_profiles()
     }
 
-    pub fn learning_store(&self) -> Result<VehicleLearningStores, String> {
-        self.learning.lock().map_err(|_| "Lernprofil-Sperre beschädigt.".to_owned()).map(|store| store.clone())
+    pub fn set_learning_profiles(&self, store: crate::learning_vehicle::VehicleProfileStore) -> Result<(), String> {
+        self.learning_host.set_vehicle_profiles(store)
     }
 }
 

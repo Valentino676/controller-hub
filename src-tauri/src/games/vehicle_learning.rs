@@ -111,19 +111,6 @@ impl VehicleLearningStores {
             LearningRole::AmbientVehicle => self.ambient_store.classify(features),
         }
     }
-
-    /// Export already-normalized legacy centroids without changing feature values
-    /// or sample counts. The central engine uses this only for one-time migration.
-    pub fn export_profile_records(&self) -> Vec<(LearningRole, String, u32, [f32; 7])> {
-        let mut records = Vec::with_capacity(self.self_store.profiles.len() + self.ambient_store.profiles.len());
-        records.extend(self.self_store.profiles.iter().map(|profile| (
-            LearningRole::SelfVehicle, profile.label.clone(), profile.samples_seen, profile.centroid,
-        )));
-        records.extend(self.ambient_store.profiles.iter().map(|profile| (
-            LearningRole::AmbientVehicle, profile.label.clone(), profile.samples_seen, profile.centroid,
-        )));
-        records
-    }
 }
 
 impl VehicleLearningStore {

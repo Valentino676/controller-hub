@@ -1225,7 +1225,7 @@ pub fn run() {
     // FiveM telemetry state and the loopback bridge exist only in the development integration build; the universal controller core is clean.
     let learning_host = std::sync::Arc::new(learning_host::LearningHost::default());
     #[cfg(feature = "fivem-telemetry")]
-    let telemetry_runtime = games::telemetry_runtime::FiveMTelemetryRuntime::default();
+    let telemetry_runtime = games::telemetry_runtime::FiveMTelemetryRuntime::with_learning_host(std::sync::Arc::clone(&learning_host));
     #[cfg(feature = "fivem-telemetry")]
     {
         let (fivem_adapter, fivem_mapper) = fivem_bridge::adapter_registration();        game_event_runtime
