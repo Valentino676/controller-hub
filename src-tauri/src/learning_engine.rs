@@ -946,6 +946,62 @@ mod tests {
     }
 
     #[test]
+    fn vehicle_profile_mutation_runs_only_on_the_central_worker_and_persists() {
+        let profiles = Arc::new(Mutex::new(VehicleProfileStore::default()));
+        let (mut engine, ingress, _receiver) =
+            LearningEngine::new_with_vehicle_profiles(Arc::clone(&profiles));
+        engine.set_enabled(true);
+        let scope = VehicleProfileScope {
+            game_id: "gta-v".into(),
+            adapter_id: "fivem.telemetry".into(),
+            role: VehicleProfileRole::SelfVehicle,
+        };
+        let features = [0.2, 0.1, 0.3, 0.4, 0.7, 0.2, 0.1];
+        assert_eq!(
+            ingress.submit_vehicle_label(scope.clone(), "Coupe".into(), features, 0.9),
+            SubmitResult::Queued,
+        );
+        assert!(profiles.lock().unwrap().profiles.is_empty(),
+            "producer must not mutate the vehicle model");
+        assert_eq!(
+            engine.process_pending_with_snapshot(safe_snapshot(), MAX_BATCH_SIZE),
+            ProcessResult::Processed(1),
+        );
+        assert_eq!(profiles.lock().unwrap().profiles.len(), 1);
+        assert_eq!(profiles.lock().unwrap().classify(&scope, features).label.as_deref(), Some("Coupe"));
+
+        let bytes = engine.export_store().unwrap();
+        let restored_profiles = Arc::new(Mutex::new(VehicleProfileStore::default()));
+        let (mut restored, _, _) = LearningEngine::new_with_vehicle_profiles(Arc::clone(&restored_profiles));
+        restored.import_store(&bytes).unwrap();
+        assert_eq!(*restored_profiles.lock().unwrap(), *profiles.lock().unwrap());
+    }
+
+    #[test]
+    fn vehicle_profile_queue_rejects_invalid_data_and_respects_shared_capacity() {
+        let (mut engine, ingress, _receiver) = LearningEngine::new_with_worker_wake();
+        engine.set_enabled(true);
+        let scope = VehicleProfileScope {
+            game_id: "gta-v".into(),
+            adapter_id: "fivem.telemetry".into(),
+            role: VehicleProfileRole::SelfVehicle,
+        };
+        assert_eq!(
+            ingress.submit_vehicle_label(scope.clone(), " ".into(), [0.2; 7], 0.9),
+            SubmitResult::InvalidEvent,
+        );
+        assert_eq!(
+            ingress.submit_vehicle_label(scope.clone(), "Coupe".into(), [f32::NAN; 7], 0.9),
+            SubmitResult::InvalidEvent,
+        );
+        for _ in 0..MAX_PENDING_OBSERVATIONS {
+            assert_eq!(ingress.submit_vehicle_label(scope.clone(), "Coupe".into(), [0.2; 7], 0.9), SubmitResult::Queued);
+        }
+        assert_eq!(ingress.submit_vehicle_label(scope, "Coupe".into(), [0.2; 7], 0.9), SubmitResult::QueueFull);
+        assert_eq!(engine.process_pending_with_snapshot(safe_snapshot(), MAX_BATCH_SIZE), ProcessResult::Processed(MAX_BATCH_SIZE));
+    }
+
+    #[test]
     fn ingress_wakes_worker_without_blocking_or_unbounded_notifications() {
         let (mut engine, ingress, receiver) = LearningEngine::new_with_worker_wake();
         engine.set_enabled(true);
