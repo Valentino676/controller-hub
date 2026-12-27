@@ -562,6 +562,24 @@ pub fn adapter_registration() -> (Arc<dyn GameAdapter>, Arc<dyn GameEventHapticM
     (Arc::new(FiveMEventAdapter), Arc::new(FiveMEventMapper))
 }
 
+fn game_context_from_event(
+    event_type: &str,
+    payload: &serde_json::Value,
+) -> Option<GameContextKind> {
+    match event_type {
+        "vehicle.state" => payload
+            .get("seated_vehicle")
+            .and_then(serde_json::Value::as_bool)
+            .map(|seated| if seated {
+                GameContextKind::InVehicle
+            } else {
+                GameContextKind::OnFoot
+            }),
+        "player.damage" => Some(GameContextKind::Combat),
+        _ => None,
+    }
+}
+
 fn ingest_normalized_event(
     runtime: &GameEventRuntime,
     state: &BridgeState,
@@ -640,15 +658,15 @@ fn ingest_normalized_event(
         }
     }
 
-    // Emit only positive context evidence that the FiveM adapter actually
-    // observed. A vehicle.state event confirms in-vehicle context; a damage
-    // event confirms combat context. No exit/on-foot state is inferred.
-    let context_observation = match dispatched.accepted.event.event_type.as_str() {
-        "vehicle.state" => Some((LearningModuleId::GameContext, GameContextKind::InVehicle)),
-        "player.damage" => Some((LearningModuleId::GameContext, GameContextKind::Combat)),
-        _ => None,
-    };
-    if let Some((module_id, context_kind)) = context_observation {
+    // Context is derived only from explicit adapter fields. A vehicle.state
+    // packet can describe a player who is not seated; do not label every packet
+    // as in-vehicle. Missing fields remain unknown rather than being guessed.
+    let context_observation = game_context_from_event(
+        &dispatched.accepted.event.event_type,
+        &dispatched.accepted.event.payload,
+    );
+    if let Some(context_kind) = context_observation {
+        let module_id = LearningModuleId::GameContext;
         if learning_host.module_enabled(module_id) {
             let event = &dispatched.accepted.event;
             let observation = LearningObservation {
@@ -1210,5 +1228,38 @@ mod vehicle_hash_tests {
     fn rejects_values_outside_the_gta_u32_hash_range() {
         assert_eq!(normalize_vehicle_model_hash(i32::MIN as i64 - 1), None);
         assert_eq!(normalize_vehicle_model_hash(u32::MAX as i64 + 1), None);
+    }
+}
+
+#[cfg(test)]
+mod game_context_tests {
+    use super::game_context_from_event;
+    use crate::learning_types::GameContextKind;
+    use serde_json::json;
+
+    #[test]
+    fn vehicle_context_uses_explicit_seated_state() {
+        assert_eq!(
+            game_context_from_event("vehicle.state", &json!({"seated_vehicle": true})),
+            Some(GameContextKind::InVehicle),
+        );
+        assert_eq!(
+            game_context_from_event("vehicle.state", &json!({"seated_vehicle": false})),
+            Some(GameContextKind::OnFoot),
+        );
+    }
+
+    #[test]
+    fn missing_or_unrelated_context_is_not_inferred() {
+        assert_eq!(game_context_from_event("vehicle.state", &json!({})), None);
+        assert_eq!(game_context_from_event("unknown.event", &json!({"seated_vehicle": true})), None);
+    }
+
+    #[test]
+    fn damage_event_marks_combat_context() {
+        assert_eq!(
+            game_context_from_event("player.damage", &json!({"intensity": 0.4})),
+            Some(GameContextKind::Combat),
+        );
     }
 }
