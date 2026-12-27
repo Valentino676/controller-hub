@@ -1799,6 +1799,22 @@ mod profile_mapping_mailbox_tests {
     }
 
     #[test]
+    fn profile_update_fails_closed_when_helper_session_is_unavailable() {
+        let state = super::VirtualOutputState::default();
+        let profile = crate::games::profile::default_profiles().remove(0);
+        let error = state.update_profile(&profile).unwrap_err();
+        assert!(error.contains("läuft nicht"));
+    }
+
+    #[test]
+    fn invalid_profile_is_rejected_before_helper_mailbox_update() {
+        let state = super::VirtualOutputState::default();
+        let mut profile = crate::games::profile::default_profiles().remove(0);
+        profile.deadzone_left = 1.0;
+        assert!(state.update_profile(&profile).unwrap_err().contains("Deadzone"));
+    }
+
+    #[test]
     fn rapid_profile_updates_coalesce_to_the_latest_configuration() {
         let mailbox = ProfileMappingMailbox::default();
         mailbox.publish(ProfileMapping {
