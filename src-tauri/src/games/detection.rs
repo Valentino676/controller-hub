@@ -18,7 +18,10 @@ pub fn detect_running_compatibility_target(
     backend_available: bool,
     profiles: &[GameProfile],
 ) -> Result<Option<super::compatibility::RunningCompatibilityTarget>, String> {
-    let processes = super::process_lifecycle_adapter::enumerate_running_processes()?;
+    let executable_names = profiles.iter()
+        .flat_map(|profile| profile.executable_names.iter().cloned())
+        .collect::<Vec<_>>();
+    let processes = super::process_lifecycle_adapter::enumerate_running_processes(executable_names)?;
     let mut executables = processes.into_iter()
         .map(|process| process.executable.to_ascii_lowercase())
         .collect::<Vec<_>>();
