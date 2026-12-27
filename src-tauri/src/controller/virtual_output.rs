@@ -264,6 +264,15 @@ impl ProfileMappingMailbox {
         (self.0).1.notify_all();
     }
 
+    fn fail(&self, error: String) {
+        let mut state = (self.0).0.lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if state.failure.is_none() {
+            state.failure = Some(error);
+        }
+        (self.0).1.notify_all();
+    }
+
     fn wait_for_acknowledgement(&self, generation: u64, timeout: Duration) -> Result<(), String> {
         let state = (self.0).0.lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
