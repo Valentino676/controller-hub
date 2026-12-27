@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{mpsc::{sync_channel, Receiver, SyncSender}, Arc, Mutex, TryLockError};
 use std::time::Instant;
-use crate::learning_types::{LearningModelKey, LearningObservation};
+use crate::learning_types::{LearningModelKey, LearningModuleId, LearningObservation};
 use crate::learning_vehicle::{VehicleProfileRole, VehicleProfileScope, VehicleProfileStore};
 
 pub const MAX_PENDING_OBSERVATIONS: usize = 64;
@@ -163,6 +163,7 @@ pub enum ProcessResult {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LearningProposal {
+    pub model_key: LearningModelKey,
     pub event_key: u64,
     pub successful_samples: u32,
     pub confidence: f32,
@@ -174,6 +175,8 @@ pub struct LearningProposal {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 struct ModelEntry {
+    #[serde(default = "legacy_haptic_model_key")]
+    model_key: LearningModelKey,
     event_key: u64,
     total_samples: u32,
     successful_samples: u32,
@@ -216,6 +219,7 @@ impl Default for LearningStore {
 
 #[derive(Debug, Clone, Copy)]
 struct Observation {
+    model_key: LearningModelKey,
     event_key: u64,
     confidence: f32,
     applied_intensity: f32,
@@ -400,7 +404,7 @@ pub struct LearningIngress {
     queue: Arc<Mutex<VecDeque<QueuedObservation>>>,
     state: Arc<AtomicU8>,
     wake: SyncSender<()>,
-    proposals: Arc<Mutex<HashMap<u64, LearningProposal>>>,
+    proposals: Arc<Mutex<HashMap<(String, String, u64), LearningProposal>>>,
 }
 
 impl LearningIngress {
@@ -411,8 +415,8 @@ impl LearningIngress {
 
     /// Return a learned intensity cap only after the engine has collected the
     /// required number of successful, explicitly positive user ratings.
-    pub fn confirmed_intensity_cap(&self, event_type: &str) -> Option<f32> {
-        let key = stable_event_key(event_type);
+    pub fn confirmed_intensity_cap(&self, game_id: &str, adapter_id: &str, event_type: &str) -> Option<f32> {
+        let key = (game_id.to_owned(), adapter_id.to_owned(), stable_event_key(event_type));
         self.proposals.try_lock().ok()?.get(&key).map(|proposal| proposal.suggested_intensity)
     }
 
@@ -507,17 +511,28 @@ impl LearningIngress {
         SubmitResult::Queued
     }
 
-    /// Submit only after the universal Event Core accepted the event and
-    /// Haptic Intelligence produced a quality-scored outcome. Pass only the
-    /// normalized event type and effective confidence; raw payloads, IDs and
-    /// source telemetry are intentionally not accepted or persisted.
-    pub fn submit(&self, event_type: &str, effective_confidence: f32, outcome: HapticOutcome) -> SubmitResult {
+    /// Submit a haptic outcome with game/adapter provenance. Models are isolated
+    /// by game and adapter so one game's learned intensity never tunes another.
+    pub fn submit_scoped(
+        &self,
+        game_id: &str,
+        adapter_id: &str,
+        event_type: &str,
+        effective_confidence: f32,
+        outcome: HapticOutcome,
+    ) -> SubmitResult {
         match self.state.load(Ordering::Acquire) {
             STATE_DISABLED => return SubmitResult::Disabled,
             STATE_PAUSED_BY_BUDGET => return SubmitResult::Paused,
             _ => {}
         }
-        if event_type.is_empty()
+        let model_key = LearningModelKey {
+            game_id: game_id.to_owned(),
+            adapter_id: adapter_id.to_owned(),
+            module_id: LearningModuleId::Haptic,
+        };
+        if model_key.validate().is_err()
+            || event_type.is_empty()
             || event_type.len() > MAX_EVENT_TYPE_BYTES
             || !event_type.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-')
             || !effective_confidence.is_finite()
@@ -525,18 +540,15 @@ impl LearningIngress {
         {
             return SubmitResult::InvalidEvent;
         }
-        if effective_confidence < MIN_EVENT_CONFIDENCE {
-            return SubmitResult::LowConfidence;
-        }
+        if effective_confidence < MIN_EVENT_CONFIDENCE { return SubmitResult::LowConfidence; }
         if !outcome.applied_intensity.is_finite()
             || !(0.0..=1.0).contains(&outcome.applied_intensity)
             || !outcome.technical.dispatch_latency_ms.is_finite()
             || !(0.0..=10_000.0).contains(&outcome.technical.dispatch_latency_ms)
-        {
-            return SubmitResult::InvalidOutcome;
-        }
+        { return SubmitResult::InvalidOutcome; }
 
         let observation = QueuedObservation::Haptic(Observation {
+            model_key,
             event_key: stable_event_key(event_type),
             confidence: effective_confidence,
             applied_intensity: outcome.applied_intensity,
@@ -549,20 +561,22 @@ impl LearningIngress {
             Err(TryLockError::WouldBlock) => return SubmitResult::QueueBusy,
             Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
         };
-        // Re-check under the queue lock so disabling cannot race with a late write.
         match self.state.load(Ordering::Acquire) {
             STATE_DISABLED => return SubmitResult::Disabled,
             STATE_PAUSED_BY_BUDGET => return SubmitResult::Paused,
             _ => {}
         }
-        if queue.len() >= MAX_PENDING_OBSERVATIONS {
-            return SubmitResult::QueueFull;
-        }
+        if queue.len() >= MAX_PENDING_OBSERVATIONS { return SubmitResult::QueueFull; }
         queue.push_back(observation);
         drop(queue);
-        // A capacity-one wake channel coalesces bursts. The producer never waits.
         let _ = self.wake.try_send(());
         SubmitResult::Queued
+    }
+
+    /// Compatibility path for legacy callers. These observations stay in a
+    /// dedicated legacy model and are never applied to a game-scoped adapter.
+    pub fn submit(&self, event_type: &str, effective_confidence: f32, outcome: HapticOutcome) -> SubmitResult {
+        self.submit_scoped("legacy", "legacy", event_type, effective_confidence, outcome)
     }
 }
 
@@ -776,13 +790,20 @@ impl LearningEngine {
     }
 
     pub fn proposal(&self, event_key: u64) -> Option<LearningProposal> {
-        let entry = self.store.entries.iter().find(|entry| entry.event_key == event_key)?;
+        self.proposal_for(&legacy_haptic_model_key(), event_key)
+    }
+
+    pub fn proposal_for(&self, model_key: &LearningModelKey, event_key: u64) -> Option<LearningProposal> {
+        let entry = self.store.entries.iter().find(|entry|
+            entry.model_key == *model_key && entry.event_key == event_key
+        )?;
         if entry.successful_samples < MIN_SUCCESSFUL_SAMPLES
             || entry.quality_ema < MIN_POSITIVE_FEEDBACK
         {
             return None;
         }
         Some(LearningProposal {
+            model_key: model_key.clone(),
             event_key,
             successful_samples: entry.successful_samples,
             confidence: (entry.successful_samples as f32 / MIN_SUCCESSFUL_SAMPLES as f32).min(1.0),
@@ -846,9 +867,10 @@ impl LearningEngine {
             *self.vehicle_profiles.lock().map_err(|_| "vehicle profile store lock failed")? = profiles.clone();
         }
         self.store = parsed;
-        let event_keys: Vec<u64> = self.store.entries.iter().map(|entry| entry.event_key).collect();
-        for event_key in event_keys {
-            self.refresh_proposal(event_key);
+        let event_keys: Vec<(LearningModelKey, u64)> = self.store.entries.iter()
+            .map(|entry| (entry.model_key.clone(), entry.event_key)).collect();
+        for (model_key, event_key) in event_keys {
+            self.refresh_proposal(&model_key, event_key);
         }
         Ok(())
     }
@@ -874,10 +896,13 @@ impl LearningEngine {
     }
 
     fn update_model(&mut self, observation: Observation) {
-        let index = match self.store.entries.iter().position(|entry| entry.event_key == observation.event_key) {
+        let index = match self.store.entries.iter().position(|entry|
+            entry.model_key == observation.model_key && entry.event_key == observation.event_key
+        ) {
             Some(index) => index,
             None if self.store.entries.len() < MAX_MODEL_ENTRIES => {
                 self.store.entries.push(ModelEntry {
+                    model_key: observation.model_key.clone(),
                     event_key: observation.event_key,
                     total_samples: 0,
                     successful_samples: 0,
@@ -904,16 +929,17 @@ impl LearningEngine {
                 success_alpha * (observation.applied_intensity - entry.successful_intensity_ema);
             entry.successful_samples = entry.successful_samples.saturating_add(1);
         }
-        self.refresh_proposal(observation.event_key);
+        self.refresh_proposal(&observation.model_key, observation.event_key);
     }
 
-    fn refresh_proposal(&self, event_key: u64) {
-        let proposal = self.proposal(event_key);
+    fn refresh_proposal(&self, model_key: &LearningModelKey, event_key: u64) {
+        let cache_key = (model_key.game_id.clone(), model_key.adapter_id.clone(), event_key);
+        let proposal = self.proposal_for(model_key, event_key);
         if let Ok(mut proposals) = self.proposals.lock() {
             if let Some(proposal) = proposal {
-                proposals.insert(event_key, proposal);
+                proposals.insert(cache_key, proposal);
             } else {
-                proposals.remove(&event_key);
+                proposals.remove(&cache_key);
             }
         }
     }
@@ -954,6 +980,14 @@ impl LearningEngine {
             Ok(mut queue) => queue.clear(),
             Err(poisoned) => poisoned.into_inner().clear(),
         }
+    }
+}
+
+fn legacy_haptic_model_key() -> LearningModelKey {
+    LearningModelKey {
+        game_id: "legacy".into(),
+        adapter_id: "legacy".into(),
+        module_id: LearningModuleId::Haptic,
     }
 }
 
