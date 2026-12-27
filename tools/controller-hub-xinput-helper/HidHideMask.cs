@@ -95,6 +95,8 @@ internal static class HidHideMask
             new(WellKnownSidType.LocalSystemSid, null),
             new SecurityIdentifier("S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464")
         };
+        foreach (FileSystemAccessRule rule in security.GetAccessRules(true, true, typeof(SecurityIdentifier)))
+        {
             if (rule.AccessControlType == AccessControlType.Allow &&
                 rule.IdentityReference is SecurityIdentifier sid &&
                 !trustedWriters.Contains(sid) &&
@@ -308,6 +310,8 @@ internal static class HidHideMask
             new(WellKnownSidType.LocalSystemSid, null),
             new SecurityIdentifier("S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464")
         };
+        foreach (FileSystemAccessRule rule in security.GetAccessRules(true, true, typeof(SecurityIdentifier)))
+        {
             if (rule.AccessControlType == AccessControlType.Allow &&
                 rule.IdentityReference is SecurityIdentifier sid &&
                 !trustedWriters.Contains(sid) &&
