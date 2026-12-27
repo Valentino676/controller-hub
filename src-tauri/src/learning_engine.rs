@@ -590,7 +590,7 @@ pub struct LearningEngine {
     store: LearningStore,
     resource_monitor: WorkerCpuMonitor,
     vehicle_profiles: Arc<Mutex<VehicleProfileStore>>,
-    proposals: Arc<Mutex<HashMap<u64, LearningProposal>>>,
+    proposals: Arc<Mutex<HashMap<(String, String, u64), LearningProposal>>>,
 }
 
 impl Default for LearningEngine {
