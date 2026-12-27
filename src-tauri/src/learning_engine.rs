@@ -1057,6 +1057,29 @@ mod tests {
     }
 
     #[test]
+    fn shared_module_manager_gates_haptic_and_vehicle_ingress_independently() {
+        let modules = Arc::new(LearningModuleManager::new());
+        let profiles = Arc::new(Mutex::new(VehicleProfileStore::default()));
+        let (mut engine, ingress, _) =
+            LearningEngine::new_with_shared_modules(profiles, Some(Arc::clone(&modules)));
+        engine.set_enabled(true);
+        let outcome = HapticOutcome {
+            applied_intensity: 0.4,
+            technical: HapticTechnicalMetrics { delivered: true, deadline_missed: false, dispatch_latency_ms: 3.0 },
+            user_feedback: Some(UserFeedback::Positive),
+        };
+        assert_eq!(ingress.submit_scoped("game-a", "adapter-a", "impact", 0.9, outcome), SubmitResult::Disabled);
+        modules.set_enabled(LearningModuleId::Haptic, true);
+        assert_eq!(ingress.submit_scoped("game-a", "adapter-a", "impact", 0.9, outcome), SubmitResult::Queued);
+        let scope = VehicleProfileScope {
+            game_id: "game-a".into(), adapter_id: "adapter-a".into(), role: crate::learning_vehicle::VehicleProfileRole::SelfVehicle,
+        };
+        assert_eq!(ingress.submit_vehicle_label(scope.clone(), "Car".into(), [0.2; 7], 0.9), SubmitResult::Disabled);
+        modules.set_enabled(LearningModuleId::Vehicle, true);
+        assert_eq!(ingress.submit_vehicle_label(scope, "Car".into(), [0.2; 7], 0.9), SubmitResult::Queued);
+    }
+
+    #[test]
     fn vehicle_profile_mutation_runs_only_on_the_central_worker_and_persists() {
         let profiles = Arc::new(Mutex::new(VehicleProfileStore::default()));
         let (mut engine, ingress, _receiver) =
