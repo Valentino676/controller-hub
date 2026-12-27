@@ -12,7 +12,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{mpsc::{sync_channel, Receiver, SyncSender}, Arc, Mutex, TryLockError};
 use std::time::Instant;
 use crate::learning_types::{LearningModelKey, LearningModuleId, LearningObservation};
-use crate::learning_vehicle::{VehicleProfileRole, VehicleProfileScope, VehicleProfileStore};
+use crate::learning_vehicle::{VehicleProfileScope, VehicleProfileStore};
 
 pub const MAX_PENDING_OBSERVATIONS: usize = 64;
 const MAX_EVENT_TYPE_BYTES: usize = 96;
@@ -418,7 +418,8 @@ impl LearningIngress {
     pub fn confirmed_intensity_cap(&self, game_id: &str, adapter_id: &str, event_type: &str) -> Option<f32> {
         let event_key = stable_event_key(event_type);
         let key = stable_scoped_event_key(game_id, adapter_id, event_key);
-        let proposal = self.proposals.try_lock().ok()?.get(&key)?;
+        let proposals = self.proposals.try_lock().ok()?;
+        let proposal = proposals.get(&key)?;
         (proposal.model_key.game_id == game_id
             && proposal.model_key.adapter_id == adapter_id
             && proposal.event_key == event_key)
