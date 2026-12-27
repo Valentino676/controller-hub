@@ -7,7 +7,7 @@ use crate::games::event_core::{AcceptedGameEvent, AdapterDescriptor, AdapterInpu
 use serde_json::json;
 use crate::games::telemetry_runtime::FiveMTelemetryRuntime;
 use crate::learning_host::LearningHost;
-use crate::learning_types::{CombatActionKind, DataSource, EventContext as LearningEventContext, GameContextKind, GameIdentity, LearningModuleId, LearningObservation, ObservationData, VehicleAttribution, LEARNING_DATA_SCHEMA_VERSION};
+use crate::learning_types::{CombatActionKind, DataSource, EventContext as LearningEventContext, GameContextKind, GameIdentity, InputControl, LearningModuleId, LearningObservation, ObservationData, VehicleAttribution, LEARNING_DATA_SCHEMA_VERSION};
 use std::io::{BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{atomic::{AtomicBool, AtomicU64, Ordering}, Arc, Mutex};
@@ -584,6 +584,7 @@ fn ingest_normalized_event(
     runtime: &GameEventRuntime,
     state: &BridgeState,
     learning_host: &LearningHost,
+    service: &ControllerService,
     event_type: &str,
     payload: serde_json::Value,
 ) -> Result<bool, String> {
@@ -704,6 +705,65 @@ fn ingest_normalized_event(
                     "game_bridge",
                     &format!("context_learning_rejected error={error}"),
                 ),
+            }
+        }
+    }
+
+    // Associate controller samples only with an accepted game event and a
+    // fresh USB HID state snapshot. Controller activity alone never establishes
+    // a game identity; the optional Input module remains independently gated.
+    if learning_host.module_enabled(LearningModuleId::Input) {
+        if let Ok(controller_state) = service.state() {
+            if let Some(input) = controller_state.input {
+                let samples = [
+                    ("controller.left_stick_x", InputControl::LeftStickX, (input.left_stick_x as f32 - 127.5) / 127.5),
+                    ("controller.left_stick_y", InputControl::LeftStickY, (input.left_stick_y as f32 - 127.5) / 127.5),
+                    ("controller.right_stick_x", InputControl::RightStickX, (input.right_stick_x as f32 - 127.5) / 127.5),
+                    ("controller.right_stick_y", InputControl::RightStickY, (input.right_stick_y as f32 - 127.5) / 127.5),
+                    ("controller.left_trigger", InputControl::LeftTrigger, input.left_trigger as f32 / 255.0),
+                    ("controller.right_trigger", InputControl::RightTrigger, input.right_trigger as f32 / 255.0),
+                ];
+                let event = &dispatched.accepted.event;
+                for (input_event_type, control, value) in samples {
+                    let observation = LearningObservation {
+                        schema_version: LEARNING_DATA_SCHEMA_VERSION,
+                        game: GameIdentity {
+                            game_id: event.game_id.clone(),
+                            adapter_id: event.adapter_id.clone(),
+                            adapter_version: "1".into(),
+                        },
+                        context: LearningEventContext {
+                            event_type: input_event_type.into(),
+                            session_id: event.context.session_id.clone()
+                                .unwrap_or_else(|| "fivem-bridge".into()),
+                            timestamp_ms: event.occurred_at_unix_ms.unwrap_or(timestamp),
+                            sequence: event.sequence.unwrap_or(sequence),
+                        },
+                        module_id: LearningModuleId::Input,
+                        source: DataSource::ControllerInput,
+                        quality: 1.0,
+                        confidence: dispatched.accepted.effective_confidence.clamp(0.0, 1.0),
+                        data: ObservationData::Input {
+                            control,
+                            value: value.clamp(-1.0, 1.0),
+                            deadzone: None,
+                            latency_ms: None,
+                        },
+                        feedback: None,
+                    };
+                    match learning_host.submit_observation(observation) {
+                        Ok(crate::learning_engine::SubmitResult::Queued)
+                        | Ok(crate::learning_engine::SubmitResult::Disabled) => {}
+                        Ok(result) => crate::diagnostics::record_async(
+                            "game_bridge",
+                            &format!("input_learning_not_queued control={input_event_type} result={result:?}"),
+                        ),
+                        Err(error) => crate::diagnostics::record_async(
+                            "game_bridge",
+                            &format!("input_learning_rejected control={input_event_type} error={error}"),
+                        ),
+                    }
+                }
             }
         }
     }
@@ -916,7 +976,7 @@ fn handle_connection(stream: TcpStream, service: &ControllerService, state: &Bri
                 respond(reader.get_mut(), "400 Bad Request", origin.as_deref());
                 return;
             }
-            if let Err(error) = ingest_normalized_event(event_runtime, state, learning_host, "vehicle.state", json!({
+            if let Err(error) = ingest_normalized_event(event_runtime, state, learning_host, service, "vehicle.state", json!({
                 "throttle": event.throttle,
                 "brake": event.brake,
                 "speed_kmh": event.speed_kmh,
@@ -1033,6 +1093,7 @@ fn handle_connection(stream: TcpStream, service: &ControllerService, state: &Bri
                 event_runtime,
                 state,
                 learning_host,
+                service,
                 "player.damage",
                 json!({ "intensity": event.intensity }),
             ) {
