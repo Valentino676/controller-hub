@@ -527,7 +527,7 @@ impl FiveMTelemetryRuntime {
         }, observed_at_ms);
     }
 
-    pub fn label_current_vehicle(&self, label: &str) -> Result<crate::learning_vehicle::VehicleProfileStore, String> {
+    pub fn label_current_vehicle(&self, label: &str) -> Result<crate::learning_engine::SubmitResult, String> {
         let features = {
             let slot = self.session.lock().map_err(|_| "FiveM-Telemetrie-Sperre beschädigt.".to_owned())?;
             let session = slot.as_ref().ok_or("Keine aktive FiveM-Telemetrie.")?;
