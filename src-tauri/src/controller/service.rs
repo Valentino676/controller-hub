@@ -1102,9 +1102,16 @@ impl HidRuntime {
                     self.latest_report.1.notify_one();
                     self.latency_metrics.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).record_report(received_at);
                 }
-                if let Some(parsed) = parse_input_report(&buffer[..count], hidapi::BusType::Usb) {
+                if let Some(parsed) = parse_usb_input_report(&buffer[..count]) {
                     self.input = Some(parsed);
                     self.last_error = None;
+                } else {
+                    // A non-empty but malformed/unexpected report invalidates the
+                    // previous input snapshot. Never keep forwarding stale controls.
+                    self.input = None;
+                    *self.latest_report.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+                    self.latest_report.1.notify_all();
+                    self.latency_metrics.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).reset_connection();
                 }
             }
             Err(error) => {
@@ -1165,12 +1172,14 @@ fn snapshot_from_state(state: &ControllerState) -> ControllerSnapshot {
     }
 }
 
-#[cfg(target_os = "windows")]
-fn parse_input_report(data: &[u8], bus: hidapi::BusType) -> Option<ControllerInput> {
-    let payload = match bus {
-        hidapi::BusType::Usb if data.len() >= 64 && data[0] == 0x01 => &data[1..],
-        _ => return None,
-    };
+/// Parse the fixed 64-byte Sony DualSense USB input report (report ID 0x01).
+/// Transport filtering belongs to HID discovery; keeping this parser platform-neutral
+/// lets the exact byte layout be regression-tested on every CI platform.
+fn parse_usb_input_report(data: &[u8]) -> Option<ControllerInput> {
+    if data.len() < 64 || data[0] != 0x01 {
+        return None;
+    }
+    let payload = &data[1..];
     if payload.len() < 53 {
         return None;
     }
@@ -1220,6 +1229,43 @@ fn parse_input_report(data: &[u8], bus: hidapi::BusType) -> Option<ControllerInp
         charging,
         report_age_ms: None,
     })
+}
+
+#[cfg(test)]
+mod usb_input_report_parser_tests {
+    use super::parse_usb_input_report;
+
+    #[test]
+    fn parses_sticks_triggers_buttons_and_battery_from_usb_report() {
+        let mut report = [0u8; 64];
+        report[0] = 0x01;
+        report[1..7].copy_from_slice(&[11, 22, 33, 44, 55, 66]);
+        report[8] = 0xf3; // all face buttons plus D-pad direction 3
+        report[9] = 0xff; // L1/R1/L2/R2/Create/Options/L3/R3
+        report[10] = 0x07; // PS, touchpad click, mute
+        report[53] = 0x12; // charging, battery level 2
+
+        let parsed = parse_usb_input_report(&report).expect("valid USB report");
+        assert_eq!((parsed.left_stick_x, parsed.left_stick_y), (11, 22));
+        assert_eq!((parsed.right_stick_x, parsed.right_stick_y), (33, 44));
+        assert_eq!((parsed.left_trigger, parsed.right_trigger), (55, 66));
+        assert_eq!(parsed.dpad, 3);
+        assert!(parsed.square && parsed.cross && parsed.circle && parsed.triangle);
+        assert!(parsed.l1 && parsed.r1 && parsed.l2_pressed && parsed.r2_pressed);
+        assert!(parsed.create && parsed.options && parsed.l3 && parsed.r3);
+        assert!(parsed.ps && parsed.touchpad_click && parsed.mute);
+        assert_eq!(parsed.battery_percent, Some(25));
+        assert_eq!(parsed.charging, Some(true));
+    }
+
+    #[test]
+    fn rejects_truncated_or_unexpected_reports() {
+        let mut report = [0u8; 64];
+        report[0] = 0x01;
+        assert!(parse_usb_input_report(&report[..63]).is_none());
+        report[0] = 0x31;
+        assert!(parse_usb_input_report(&report).is_none());
+    }
 }
 
 #[cfg(test)]
