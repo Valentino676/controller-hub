@@ -1141,7 +1141,6 @@ impl HidRuntime {
 
         match read_result {
             Ok((0, _)) => {}
-            Ok((0, _)) => {}
             Ok((count, buffer)) => {
                 if apply_hid_input_report(
                     &buffer[..count],
