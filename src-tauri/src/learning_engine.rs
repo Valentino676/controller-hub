@@ -1236,6 +1236,11 @@ mod tests {
         assert!((a - 0.35).abs() < 0.001);
         assert!((b - 0.8).abs() < 0.001);
         assert!(ingress.confirmed_intensity_cap("game-a", "adapter-b", "player.damage").is_none());
+        let bytes = engine.export_store().unwrap();
+        let (mut restored, restored_ingress) = LearningEngine::new_with_ingress();
+        restored.import_store(&bytes).unwrap();
+        assert_eq!(restored_ingress.confirmed_intensity_cap("game-a", "adapter-a", "player.damage"), Some(a));
+        assert_eq!(restored_ingress.confirmed_intensity_cap("game-b", "adapter-b", "player.damage"), Some(b));
     }
 
     #[test]
