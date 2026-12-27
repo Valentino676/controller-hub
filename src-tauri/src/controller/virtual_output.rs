@@ -1,6 +1,6 @@
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc, Mutex,
+    Arc, Condvar, Mutex,
 };
 use std::thread::JoinHandle;
 
@@ -1831,11 +1831,11 @@ mod profile_mapping_mailbox_tests {
             audio_capture_enabled: false,
         };
         let mapping = ProfileMapping::from(&profile);
-        let frame = mapping.control_frame();
+        let frame = mapping.control_frame(9);
         let payload = std::str::from_utf8(&frame[1..]).unwrap();
 
         assert_eq!(frame[0], 0x7f);
-        assert!(payload.starts_with("CONFIG:0.125000:0.250000:1:0"));
+        assert!(payload.starts_with("CONFIG:9:0.125000:0.250000:1:0"));
         assert!(frame[1 + payload.find('\0').unwrap_or(payload.len())..].iter().all(|byte| *byte == 0));
     }
 
@@ -1856,9 +1856,34 @@ mod profile_mapping_mailbox_tests {
     }
 
     #[test]
+    fn profile_update_waits_for_matching_helper_acknowledgement() {
+        let mailbox = ProfileMappingMailbox::default();
+        let generation = mailbox.publish(ProfileMapping {
+            left_deadzone: 0.10,
+            right_deadzone: 0.20,
+            invert_x: false,
+            invert_y: false,
+        });
+        mailbox.acknowledge(generation);
+        assert!(mailbox.wait_for_acknowledgement(generation, Duration::from_millis(1)).is_ok());
+    }
+
+    #[test]
+    fn profile_update_times_out_without_helper_acknowledgement() {
+        let mailbox = ProfileMappingMailbox::default();
+        let generation = mailbox.publish(ProfileMapping {
+            left_deadzone: 0.10,
+            right_deadzone: 0.20,
+            invert_x: false,
+            invert_y: false,
+        });
+        assert!(mailbox.wait_for_acknowledgement(generation, Duration::from_millis(1)).is_err());
+    }
+
+    #[test]
     fn rapid_profile_updates_coalesce_to_the_latest_configuration() {
         let mailbox = ProfileMappingMailbox::default();
-        mailbox.publish(ProfileMapping {
+        let first = mailbox.publish(ProfileMapping {
             left_deadzone: 0.10,
             right_deadzone: 0.20,
             invert_x: false,
@@ -1870,9 +1895,10 @@ mod profile_mapping_mailbox_tests {
             invert_x: true,
             invert_y: false,
         };
-        mailbox.publish(latest);
+        let newest = mailbox.publish(latest);
 
-        assert_eq!(mailbox.take_latest(), Some(latest));
+        assert!(newest > first);
+        assert_eq!(mailbox.take_latest(), Some((newest, latest)));
         assert_eq!(mailbox.take_latest(), None);
     }
 }
