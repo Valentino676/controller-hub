@@ -193,6 +193,8 @@ static LEARNING_OBSERVATION_DROPS: std::sync::atomic::AtomicU64 =
 #[derive(Debug, Clone)]
 struct PendingHapticFeedback {
     request_id: u64,
+    game_id: String,
+    adapter_id: String,
     event_type: String,
     effective_confidence: f32,
     applied_intensity: f32,
@@ -220,6 +222,8 @@ fn record_haptic_completion(
     let pending = if learning_enabled.load(Ordering::Acquire) {
         completion.learning_context.map(|context| PendingHapticFeedback {
             request_id: completion.request_id,
+            game_id: context.game_id,
+            adapter_id: context.adapter_id,
             event_type: context.event_type,
             effective_confidence: context.effective_confidence,
             applied_intensity: completion.applied_intensity,
@@ -313,7 +317,7 @@ impl HapticWorkerHandle {
                             let now_ms = clock_origin.elapsed().as_millis().min(u64::MAX as u128) as u64;
                             let learning_context = learning_context.map(|mut context| {
                                 context.learned_intensity_cap = worker_learning_ingress.as_ref()
-                                    .and_then(|ingress| ingress.confirmed_intensity_cap(&context.event_type));
+                                    .and_then(|ingress| ingress.confirmed_intensity_cap(&context.game_id, &context.adapter_id, &context.event_type));
                                 context
                             });
                             let _ = engine.push_correlated(event, learning_context, now_ms);
@@ -717,7 +721,9 @@ impl ControllerService {
             return Err("Das Zeitfenster für diese Haptik-Bewertung ist abgelaufen.".into());
         }
         let item = pending.take().expect("pending feedback checked above");
-        let result = ingress.submit(
+        let result = ingress.submit_scoped(
+            &item.game_id,
+            &item.adapter_id,
             &item.event_type,
             item.effective_confidence,
             HapticOutcome {
@@ -754,6 +760,8 @@ impl ControllerService {
         intensity: f32,
     ) -> Result<(), String> {
         let context = self.learning_enabled.load(Ordering::Acquire).then(|| HapticLearningContext {
+            game_id: accepted.event.game_id.clone(),
+            adapter_id: accepted.event.adapter_id.clone(),
             event_type: accepted.event.event_type.clone(),
             effective_confidence: accepted.effective_confidence,
             learned_intensity_cap: None,
@@ -1277,6 +1285,8 @@ mod tests {
 
     fn damage_context() -> crate::haptics::HapticLearningContext {
         crate::haptics::HapticLearningContext {
+            game_id: "gta-v".into(),
+            adapter_id: "fivem.telemetry".into(),
             event_type: "player.damage".into(),
             effective_confidence: 0.9,
             learned_intensity_cap: None,
