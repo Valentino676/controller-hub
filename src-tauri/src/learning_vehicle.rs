@@ -200,9 +200,9 @@ mod tests {
 
     #[test]
     fn corrupt_vectors_and_oversized_stores_are_rejected() {
-        let scope = scope("gta-v", VehicleProfileRole::SelfVehicle);
+        let scope_key = scope("gta-v", VehicleProfileRole::SelfVehicle);
         let mut store = VehicleProfileStore::default();
-        assert!(store.label_sample(scope, "Bad", [f32::NAN; FEATURE_COUNT], 0.9).is_err());
+        assert!(store.label_sample(scope_key, "Bad", [f32::NAN; FEATURE_COUNT], 0.9).is_err());
         store.profiles = (0..=MAX_VEHICLE_PROFILES).map(|i| VehicleProfile {
             scope: scope("gta-v", VehicleProfileRole::SelfVehicle),
             label: format!("profile-{i}"),
