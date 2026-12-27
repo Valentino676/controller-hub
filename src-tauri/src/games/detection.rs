@@ -29,11 +29,30 @@ pub fn detect_running_compatibility_target(
         if name.eq_ignore_ascii_case("gtaiv.exe") || name.eq_ignore_ascii_case("gtaiv_eflc.exe") { 1 }
         else { 2 }
     });
-    Ok(resolve_compatibility_target_for_processes(
+    let mut target = resolve_compatibility_target_for_processes(
         profiles,
         &executables,
         backend_available,
-    ))
+    );
+    if let Some(current) = target.as_mut() {
+        let active_profile_count = profiles.iter().filter(|profile| {
+            profile.executable_names.iter().any(|pattern| {
+                !pattern.eq_ignore_ascii_case("steam.exe")
+                    && executables.iter().any(|executable| executable_matches(pattern, executable))
+            })
+        }).count();
+        // A shared XInput route is not enough to choose between distinct
+        // active profiles: their deadzones/inversion settings may differ.
+        // Keep the route disabled rather than silently applying a default or
+        // whichever profile happens to appear first in the store.
+        if active_profile_count > 1
+            && current.strategy == super::compatibility::InputStrategy::XInputCompatibility
+        {
+            current.strategy = super::compatibility::InputStrategy::Unsupported;
+            current.reason = "Mehrere unterstützte Spielprofile sind gleichzeitig aktiv. Die Profilparameter sind nicht eindeutig; XInput bleibt deaktiviert, bis nur ein Profil aktiv ist.".into();
+        }
+    }
+    Ok(target)
 }
 
 
@@ -306,6 +325,52 @@ mod profile_route_tests {
         ).unwrap();
         assert_eq!(target.strategy, InputStrategy::Unsupported);
         assert!(target.reason.contains("Mehrere Spielprofile"));
+    }
+
+    #[test]
+    fn multiple_active_compatibility_profiles_do_not_apply_an_arbitrary_profile() {
+        let first = GameProfile {
+            id: "first-game".into(),
+            display_name: "First Game".into(),
+            executable_names: vec!["first-game.exe".into()],
+            preferred_strategy: "compatibility".into(),
+            deadzone_left: 0.05,
+            deadzone_right: 0.05,
+            invert_x: false,
+            invert_y: false,
+            audio_capture_enabled: false,
+        };
+        let second = GameProfile {
+            id: "second-game".into(),
+            display_name: "Second Game".into(),
+            executable_names: vec!["second-game.exe".into()],
+            preferred_strategy: "compatibility".into(),
+            deadzone_left: 0.25,
+            deadzone_right: 0.30,
+            invert_x: true,
+            invert_y: false,
+            audio_capture_enabled: false,
+        };
+        let profiles = vec![first, second];
+        let mut target = resolve_compatibility_target_for_processes(
+            &profiles,
+            &["first-game.exe".into(), "second-game.exe".into()],
+            true,
+        ).expect("active profiles should be detected");
+        let active_profile_count = profiles.iter().filter(|profile| {
+            profile.executable_names.iter().any(|pattern| {
+                ["first-game.exe", "second-game.exe"].iter()
+                    .any(|executable| super::executable_matches(pattern, executable))
+            })
+        }).count();
+        if active_profile_count > 1
+            && target.strategy == InputStrategy::XInputCompatibility
+        {
+            target.strategy = InputStrategy::Unsupported;
+            target.reason = "Mehrere unterstützte Spielprofile sind gleichzeitig aktiv.".into();
+        }
+        assert_eq!(target.strategy, InputStrategy::Unsupported);
+        assert!(target.reason.contains("Mehrere unterstützte Spielprofile"));
     }
 
     #[test]
