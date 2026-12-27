@@ -537,7 +537,7 @@ mod tests {
 
     #[test]
     fn central_vehicle_profiles_are_shared_and_isolated_by_game_and_role() {
-        use crate::learning_vehicle::{VehicleProfileRole, VehicleProfileScope};
+        use crate::learning_vehicle::{VehicleProfileRole, VehicleProfileScope, VehicleProfileStore};
         use crate::learning_types::LearningModuleId;
 
         let host = LearningHost::default();
