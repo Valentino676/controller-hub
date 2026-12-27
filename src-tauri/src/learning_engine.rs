@@ -161,7 +161,7 @@ pub enum ProcessResult {
     QueueBusy,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct LearningProposal {
     pub model_key: LearningModelKey,
     pub event_key: u64,
@@ -172,7 +172,7 @@ pub struct LearningProposal {
     pub suggested_intensity: f32,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 struct ModelEntry {
     #[serde(default = "legacy_haptic_model_key")]
@@ -217,7 +217,7 @@ impl Default for LearningStore {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct Observation {
     model_key: LearningModelKey,
     event_key: u64,
