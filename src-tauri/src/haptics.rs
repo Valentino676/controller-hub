@@ -415,6 +415,8 @@ mod tests {
     fn confirmed_learning_cap_is_applied_without_exceeding_user_profile_intensity() {
         let mut engine = enabled_engine();
         let context = HapticLearningContext {
+            game_id: "gta-v".into(),
+            adapter_id: "fivem.telemetry".into(),
             event_type: "player.damage".into(),
             effective_confidence: 0.95,
             learned_intensity_cap: Some(0.3),
