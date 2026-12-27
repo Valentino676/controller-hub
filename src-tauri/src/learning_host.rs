@@ -516,6 +516,46 @@ mod tests {
         std::fs::remove_dir_all(directory).unwrap();
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn shutdown_drains_accepted_vehicle_labels_before_persisting() {
+        use crate::learning_types::LearningModuleId;
+
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let directory = std::env::temp_dir().join(format!(
+            "controller-hub-learning-drain-{}-{nonce}",
+            std::process::id()
+        ));
+        let path = directory.join("learning_engine_v2.json");
+        let host = LearningHost::default();
+        host.set_module_enabled(LearningModuleId::Vehicle, true);
+        host.set_enabled(true, path.clone()).unwrap();
+
+        assert_eq!(
+            host.label_vehicle_profile(
+                "gta-v",
+                "fivem.telemetry",
+                VehicleProfileRole::SelfVehicle,
+                "Shutdown Coupe",
+                [0.35; 7],
+                0.9,
+            ).unwrap(),
+            SubmitResult::Queued,
+        );
+
+        host.set_enabled(false, path.clone()).unwrap();
+
+        let mut restored = LearningEngine::new();
+        load_store(&mut restored, &path).unwrap();
+        let profiles = restored.vehicle_profiles.lock().unwrap();
+        assert_eq!(profiles.profiles.len(), 1);
+        assert_eq!(profiles.profiles[0].label, "Shutdown Coupe");
+        assert_eq!(profiles.profiles[0].scope.game_id, "gta-v");
+
+        drop(profiles);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
     #[test]
     fn corrupt_store_reports_host_error_without_starting_a_worker() {
         let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
