@@ -1593,12 +1593,13 @@ export default function App() {
                 const details: Record<LearningModuleStatus["moduleId"], { title: string; description: string }> = {
                   haptic: { title: "Haptic Learning", description: "Lernt aus tatsächlich ausgegebenen und ausdrücklich bewerteten Haptik-Effekten." },
                   vehicle: { title: "Vehicle Learning", description: "Lernt Fahrzeugprofile nur aus verifizierten Fahrzeugdaten und expliziten Labels." },
-                  combat_action: { title: "Combat & Action Learning", description: "Verarbeitet bestätigte Kampf- und Aktionsereignisse getrennt nach Spiel." },
-                  input: { title: "Input Learning", description: "Analysiert freigegebene Eingabe- und Controller-Muster." },
-                  game_context: { title: "Game Context Learning", description: "Liefert validierten Spielkontext an kompatible Lernmodule." },
+                  combat_action: { title: "Combat & Action Learning", description: "Modulstruktur vorbereitet; ein Adapter für bestätigte Kampf- und Aktionsereignisse ist noch nicht angebunden." },
+                  input: { title: "Input Learning", description: "Modulstruktur vorbereitet; die kontrollierte Eingabe-Datenzufuhr ist noch nicht angebunden." },
+                  game_context: { title: "Game Context Learning", description: "Modulstruktur vorbereitet; eine allgemeine Spielkontext-Datenzufuhr ist noch nicht angebunden." },
                 };
                 const detail = details[module.moduleId];
-                return <div className="settings-row" key={module.moduleId}><div><strong>{detail.title}</strong><span>{detail.description}</span></div><button type="button" className="console-primary-button" disabled={learningModuleBusy !== null} onClick={() => void toggleLearningModule(module.moduleId)}>{learningModuleBusy === module.moduleId ? "Bitte warten …" : module.enabled ? "Deaktivieren" : "Aktivieren"}</button></div>;
+                const implemented = module.moduleId === "haptic" || module.moduleId === "vehicle";
+                return <div className="settings-row" key={module.moduleId}><div><strong>{detail.title}</strong><span>{detail.description}</span></div><button type="button" className="console-primary-button" disabled={!implemented || learningModuleBusy !== null} onClick={() => void toggleLearningModule(module.moduleId)}>{!implemented ? "Vorbereitet" : learningModuleBusy === module.moduleId ? "Bitte warten …" : module.enabled ? "Deaktivieren" : "Aktivieren"}</button></div>;
               })}
               {learningModuleMessage && <p className="output-feedback">{learningModuleMessage}</p>}
               {learningStatus && <div className="settings-row"><div><strong>Learning-Status</strong><span>{learningStatus.error || (learningStatus.state === "paused" ? "Wegen Ressourcenlimit pausiert. Keine automatische Reaktivierung." : learningMessage || (learningStatus.state === "enabled" ? "Worker aktiv; wartet zwischen Ereignissen ohne Polling." : "Kein Learning-Worker aktiv."))}</span></div><b>{learningStatus.state === "enabled" ? "Aktiv" : learningStatus.state === "paused" ? "Pausiert" : learningStatus.state === "error" ? "Fehler" : "Deaktiviert"}</b></div>}
