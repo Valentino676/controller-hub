@@ -179,7 +179,9 @@ internal static class Program
                     if (report[0] == 0x7f)
                     {
                         var configuration = Encoding.UTF8.GetString(report, 1, report.Length - 1).TrimEnd('\0');
-                        mapping = ParseMappingConfiguration(configuration);
+                        mapping = ParseMappingConfiguration(configuration, out var generation);
+                        if (generation.HasValue)
+                            WritePipeLine(pipe, $"CONFIG_APPLIED:{generation.Value}");
                         continue;
                     }
 
@@ -419,18 +421,27 @@ internal static class Program
         throw new InvalidDataException("Die Profilkonfiguration ist zu lang.");
     }
 
-    private static MappingConfiguration ParseMappingConfiguration(string line)
+    private static MappingConfiguration ParseMappingConfiguration(string line) =>
+        ParseMappingConfiguration(line, out _);
+
+    private static MappingConfiguration ParseMappingConfiguration(string line, out ulong? generation)
     {
         var parts = line.Split(':');
-        if (parts.Length != 5 || parts[0] != "CONFIG" ||
-            !float.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out var left) ||
-            !float.TryParse(parts[2], NumberStyles.Float, CultureInfo.InvariantCulture, out var right) ||
-            (parts[3] != "0" && parts[3] != "1") ||
-            (parts[4] != "0" && parts[4] != "1") ||
+        var hasGeneration = parts.Length == 6;
+        generation = null;
+        var offset = hasGeneration ? 1 : 0;
+        if ((parts.Length != 5 && parts.Length != 6) || parts[0] != "CONFIG" ||
+            (hasGeneration && !ulong.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var parsedGeneration)) ||
+            !float.TryParse(parts[1 + offset], NumberStyles.Float, CultureInfo.InvariantCulture, out var left) ||
+            !float.TryParse(parts[2 + offset], NumberStyles.Float, CultureInfo.InvariantCulture, out var right) ||
+            (parts[3 + offset] != "0" && parts[3 + offset] != "1") ||
+            (parts[4 + offset] != "0" && parts[4 + offset] != "1") ||
             !float.IsFinite(left) || !float.IsFinite(right) ||
             left < 0 || left > 0.95f || right < 0 || right > 0.95f)
             throw new InvalidDataException("Ungültige Deadzone-/Achsenkonfiguration.");
-        return new MappingConfiguration(left, right, parts[3] == "1", parts[4] == "1");
+        if (hasGeneration)
+            generation = ulong.Parse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture);
+        return new MappingConfiguration(left, right, parts[3 + offset] == "1", parts[4 + offset] == "1");
     }
 
     private static void WritePipeLine(Stream pipe, string message)
