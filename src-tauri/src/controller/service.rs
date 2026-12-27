@@ -1386,6 +1386,8 @@ mod tests {
         service.set_learning_ingress(Some(enabled_learning().1)).unwrap();
         *service.pending_haptic_feedback.lock().unwrap() = Some(super::PendingHapticFeedback {
             request_id: 17,
+            game_id: "gta-v".into(),
+            adapter_id: "fivem.telemetry".into(),
             event_type: "player.damage".into(),
             effective_confidence: 0.9,
             applied_intensity: 0.7,
