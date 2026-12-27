@@ -140,6 +140,65 @@ fn get_learning_status(
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+struct LearningModuleStatus {
+    module_id: &'static str,
+    enabled: bool,
+}
+
+fn parse_learning_module_id(value: &str) -> Result<learning_types::LearningModuleId, String> {
+    match value {
+        "haptic" => Ok(learning_types::LearningModuleId::Haptic),
+        "vehicle" => Ok(learning_types::LearningModuleId::Vehicle),
+        "combat_action" => Ok(learning_types::LearningModuleId::CombatAction),
+        "input" => Ok(learning_types::LearningModuleId::Input),
+        "game_context" => Ok(learning_types::LearningModuleId::GameContext),
+        _ => Err("Unbekanntes Learning-Modul.".into()),
+    }
+}
+
+fn learning_module_label(module: learning_types::LearningModuleId) -> &'static str {
+    match module {
+        learning_types::LearningModuleId::Haptic => "haptic",
+        learning_types::LearningModuleId::Vehicle => "vehicle",
+        learning_types::LearningModuleId::CombatAction => "combat_action",
+        learning_types::LearningModuleId::Input => "input",
+        learning_types::LearningModuleId::GameContext => "game_context",
+    }
+}
+
+#[tauri::command]
+fn set_learning_module_enabled(
+    host: State<'_, learning_host::LearningHost>,
+    module_id: String,
+    enabled: bool,
+) -> Result<(), String> {
+    let module = parse_learning_module_id(&module_id)?;
+    host.set_module_enabled(module, enabled);
+    Ok(())
+}
+
+#[tauri::command]
+fn get_learning_module_status(
+    host: State<'_, learning_host::LearningHost>,
+) -> Vec<LearningModuleStatus> {
+    use learning_types::LearningModuleId;
+    [
+        LearningModuleId::Haptic,
+        LearningModuleId::Vehicle,
+        LearningModuleId::CombatAction,
+        LearningModuleId::Input,
+        LearningModuleId::GameContext,
+    ]
+    .into_iter()
+    .map(|module| LearningModuleStatus {
+        module_id: learning_module_label(module),
+        enabled: host.module_enabled(module),
+    })
+    .collect()
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct RuntimeStatus {
     app_version: &'static str,
     platform: &'static str,
@@ -1306,6 +1365,8 @@ pub fn run() {
         write_startup_diagnostic,
         set_learning_enabled,
         get_learning_status,
+        set_learning_module_enabled,
+        get_learning_module_status,
         get_haptic_learning_diagnostics,
         get_pending_haptic_feedback,
         submit_haptic_feedback,

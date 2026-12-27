@@ -5,6 +5,8 @@
 use crate::learning_engine::{
     LearningEngine, LearningIngress, ProcessResult, MAX_BATCH_SIZE, MAX_STORE_BYTES,
 };
+use crate::learning_modules::LearningModuleManager;
+use crate::learning_types::{LearningModelKey, LearningModuleId, LearningObservation};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::Receiver;
@@ -28,6 +30,7 @@ struct LearningHostInner {
     // Without this guard, a concurrent enable could race the previous worker's final store write.
     transition: Mutex<()>,
     lifecycle: Mutex<WorkerLifecycle>,
+    modules: Arc<LearningModuleManager>,
 }
 
 #[derive(Default)]
@@ -45,6 +48,7 @@ impl Default for LearningHost {
                 last_error: Arc::new(Mutex::new(None)),
                 transition: Mutex::new(()),
                 lifecycle: Mutex::new(WorkerLifecycle::default()),
+                modules: Arc::new(LearningModuleManager::new()),
             }),
         }
     }
@@ -60,7 +64,7 @@ impl LearningHost {
         }
     }
 
-    pub fn state_label(&self) -> &'static str {
+    /// Enable or disable one learning module without changing the others.\n    pub fn set_module_enabled(&self, module: LearningModuleId, enabled: bool) {\n        self.inner.modules.set_enabled(module, enabled);\n    }\n\n    pub fn module_enabled(&self, module: LearningModuleId) -> bool {\n        self.inner.modules.is_enabled(module)\n    }\n\n    /// Validate and resolve an observation to its isolated game/module model.\n    pub fn admit_observation(&self, observation: &LearningObservation) -> Result<LearningModelKey, &'static str> {\n        self.inner.modules.admit(observation)\n    }\n\n    pub fn state_label(&self) -> &'static str {
         match self.inner.state.load(Ordering::Acquire) {
             HOST_ENABLED => "enabled",
             HOST_PAUSED => "paused",
