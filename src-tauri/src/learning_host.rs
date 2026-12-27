@@ -70,6 +70,11 @@ impl LearningHost {
     /// Enable or disable one learning module without changing the others.
     pub fn set_module_enabled(&self, module: LearningModuleId, enabled: bool) {
         self.inner.modules.set_enabled(module, enabled);
+        if !enabled {
+            if let Some(ingress) = self.ingress() {
+                ingress.discard_module(module);
+            }
+        }
     }
 
     pub fn module_enabled(&self, module: LearningModuleId) -> bool {
