@@ -77,7 +77,8 @@ impl LearningHost {
     pub fn admit_observation(&self, observation: &LearningObservation) -> Result<LearningModelKey, &'static str> {
         self.inner.modules.admit(observation)
     }
-\n    pub fn state_label(&self) -> &'static str {
+
+    pub fn state_label(&self) -> &'static str {
         match self.inner.state.load(Ordering::Acquire) {
             HOST_ENABLED => "enabled",
             HOST_PAUSED => "paused",
