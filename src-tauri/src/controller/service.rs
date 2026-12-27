@@ -1259,6 +1259,31 @@ mod usb_input_report_parser_tests {
     }
 
     #[test]
+    fn parses_a_published_neutral_dualsense_usb_report_fixture() {
+        // 64-byte neutral USB report documented at:
+        // https://github.com/nondebug/dualsense#input-reports
+        let report = [
+            0x01, 0x7e, 0x81, 0x84, 0x84, 0x00, 0x00, 0x4b,
+            0x08, 0x00, 0x00, 0x00, 0xac, 0x0a, 0xaf, 0x14,
+            0xf2, 0xff, 0x0a, 0x00, 0xf2, 0xff, 0xb8, 0xff,
+            0xff, 0x1d, 0x9e, 0x08, 0xda, 0x8f, 0xe8, 0xae,
+            0x1b, 0xfc, 0x3e, 0x00, 0x26, 0xf9, 0x7f, 0x87,
+            0x0b, 0xbd, 0x09, 0x09, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x92, 0xa0, 0xe8, 0xae, 0x29, 0x08, 0x00,
+            0xb0, 0x7e, 0xc8, 0x76, 0xf8, 0xcc, 0xa2, 0x2b,
+        ];
+
+        let parsed = parse_usb_input_report(&report).expect("published USB fixture should parse");
+        assert_eq!((parsed.left_stick_x, parsed.left_stick_y), (0x7e, 0x81));
+        assert_eq!((parsed.right_stick_x, parsed.right_stick_y), (0x84, 0x84));
+        assert_eq!((parsed.left_trigger, parsed.right_trigger), (0, 0));
+        assert_eq!(parsed.dpad, 8, "neutral D-pad must remain neutral");
+        assert!(!parsed.square && !parsed.cross && !parsed.circle && !parsed.triangle);
+        assert_eq!(parsed.battery_percent, Some(100));
+        assert_eq!(parsed.charging, Some(false));
+    }
+
+    #[test]
     fn rejects_truncated_or_unexpected_reports() {
         let mut report = [0u8; 64];
         report[0] = 0x01;
