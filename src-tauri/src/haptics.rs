@@ -398,6 +398,24 @@ mod tests {
     }
 
     #[test]
+    fn confirmed_learning_cap_is_applied_without_exceeding_user_profile_intensity() {
+        let mut engine = enabled_engine();
+        let context = HapticLearningContext {
+            event_type: "player.damage".into(),
+            effective_confidence: 0.95,
+            learned_intensity_cap: Some(0.3),
+        };
+        assert_eq!(
+            engine.push_correlated(event(HapticEventKind::Damage, 0.9, 10), Some(context), 10),
+            EnqueueResult::Accepted,
+        );
+        let decision = engine.next_decision(10).unwrap();
+        assert!((decision.applied_intensity - 0.3).abs() < 0.001);
+        assert!(decision.output.left_motor <= 77);
+        assert!(decision.output.right_motor <= 77);
+    }
+
+    #[test]
     fn learning_provenance_does_not_change_the_haptic_output() {
         let mut plain = enabled_engine();
         let mut correlated = enabled_engine();
