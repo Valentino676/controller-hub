@@ -166,8 +166,9 @@ impl LearningHost {
             *error = None;
         }
 
-        let (mut engine, ingress, receiver) = LearningEngine::new_with_vehicle_profiles(
+        let (mut engine, ingress, receiver) = LearningEngine::new_with_shared_modules(
             Arc::clone(&self.inner.vehicle_profiles),
+            Some(Arc::clone(&self.inner.modules)),
         );
         if let Err(error) = load_store(&mut engine, &store_path) {
             if let Ok(mut last) = self.inner.last_error.lock() {
