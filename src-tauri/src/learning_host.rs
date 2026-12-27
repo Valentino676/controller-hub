@@ -335,9 +335,8 @@ fn run_worker(
     'worker: while !paused {
         match receiver.recv_timeout(AUTOSAVE_INTERVAL) {
             Ok(()) => {
-                if stop.load(Ordering::Acquire) {
-                    break;
-                }
+                // The service detaches producers before signalling stop. Drain
+                // every already-accepted item before the final atomic save.
                 let mut first_attempt = true;
                 loop {
                     match engine.process_pending_measured(MAX_BATCH_SIZE) {
