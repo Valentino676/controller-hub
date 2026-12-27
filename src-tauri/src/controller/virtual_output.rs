@@ -311,7 +311,9 @@ impl VirtualOutputState {
             return Err("Die XInput-Sitzung ist nicht mehr aktiv; Profiländerung wurde nicht übertragen.".into());
         }
         let mailbox = session.mapping_updates.as_ref()
+            .cloned()
             .ok_or_else(|| "Die laufende XInput-Sitzung unterstützt keine Profilaktualisierung.".to_string())?;
+        drop(guard);
         let generation = mailbox.publish(ProfileMapping::from(profile));
         mailbox.wait_for_acknowledgement(generation, Duration::from_millis(750))
     }
