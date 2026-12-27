@@ -844,6 +844,10 @@ impl LearningEngine {
             *self.vehicle_profiles.lock().map_err(|_| "vehicle profile store lock failed")? = profiles.clone();
         }
         self.store = parsed;
+        let event_keys: Vec<u64> = self.store.entries.iter().map(|entry| entry.event_key).collect();
+        for event_key in event_keys {
+            self.refresh_proposal(event_key);
+        }
         Ok(())
     }
 
@@ -1266,6 +1270,7 @@ mod tests {
         let proposal = engine.proposal(stable_event_key("impact")).unwrap();
         assert_eq!(proposal.successful_samples, MIN_SUCCESSFUL_SAMPLES);
         assert!((proposal.suggested_intensity - 0.7).abs() < 0.001);
+        assert_eq!(ingress.confirmed_intensity_cap("impact"), Some(proposal.suggested_intensity));
     }
 
     #[test]
