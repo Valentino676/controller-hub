@@ -328,7 +328,7 @@ impl HapticWorkerHandle {
                                         let at_ms = clock_origin.elapsed().as_millis().min(u64::MAX as u128) as u64;
                                         let context = context.map(|mut context| {
                                             context.learned_intensity_cap = worker_learning_ingress.as_ref()
-                                                .and_then(|ingress| ingress.confirmed_intensity_cap(&context.event_type));
+                                                .and_then(|ingress| ingress.confirmed_intensity_cap(&context.game_id, &context.adapter_id, &context.event_type));
                                             context
                                         });
                                         let _ = engine.push_correlated(next, context, at_ms);
