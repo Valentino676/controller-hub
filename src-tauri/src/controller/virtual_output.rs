@@ -256,7 +256,7 @@ impl ProfileMappingMailbox {
     }
 
     fn acknowledge(&self, generation: u64) {
-        let mut state = self.state.lock()
+        let mut state = (self.0).0.lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         state.acknowledged_generation = state.acknowledged_generation.max(generation);
         (self.0).1.notify_all();
