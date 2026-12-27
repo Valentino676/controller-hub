@@ -168,6 +168,7 @@ struct WorkerHandle {
 
 pub(super) enum HapticWorkerCommand {
     SetProfile(HapticProfile),
+    SetLearningIngress(Option<LearningIngress>),
     Event(HapticEvent, Option<HapticLearningContext>),
     OutputCompleted(HapticOutputCompletion),
     Shutdown,
@@ -271,6 +272,7 @@ impl HapticWorkerHandle {
             .name("controller-hub-haptics".into())
             .spawn(move || {
                 let mut engine = HapticEngine::new(HapticProfile::default());
+                let mut worker_learning_ingress: Option<LearningIngress> = None;
                 let clock_origin = Instant::now();
                 let mut next_request_id = 1u64;
                 while let Ok(command) = receiver.recv() {
@@ -281,6 +283,9 @@ impl HapticWorkerHandle {
                                 &worker_pending_feedback,
                                 &worker_learning_enabled,
                             );
+                        },
+                        HapticWorkerCommand::SetLearningIngress(ingress) => {
+                            worker_learning_ingress = ingress;
                         },
                         HapticWorkerCommand::SetProfile(profile) => {
                             let disable = !profile.enabled;
@@ -306,13 +311,26 @@ impl HapticWorkerHandle {
                             // engine rank a burst of events together without adding a
                             // timer/sleep or touching the controller input thread.
                             let now_ms = clock_origin.elapsed().as_millis().min(u64::MAX as u128) as u64;
+                            let learning_context = learning_context.map(|mut context| {
+                                context.learned_intensity_cap = worker_learning_ingress.as_ref()
+                                    .and_then(|ingress| ingress.confirmed_intensity_cap(&context.event_type));
+                                context
+                            });
                             let _ = engine.push_correlated(event, learning_context, now_ms);
                             let mut shutting_down = false;
                             loop {
                                 match receiver.try_recv() {
                                     Ok(HapticWorkerCommand::Event(next, context)) => {
                                         let at_ms = clock_origin.elapsed().as_millis().min(u64::MAX as u128) as u64;
+                                        let context = context.map(|mut context| {
+                                            context.learned_intensity_cap = worker_learning_ingress.as_ref()
+                                                .and_then(|ingress| ingress.confirmed_intensity_cap(&context.event_type));
+                                            context
+                                        });
                                         let _ = engine.push_correlated(next, context, at_ms);
+                                    }
+                                    Ok(HapticWorkerCommand::SetLearningIngress(ingress)) => {
+                                        worker_learning_ingress = ingress;
                                     }
                                     Ok(HapticWorkerCommand::OutputCompleted(completion)) => {
                                         let _ = record_haptic_completion(
@@ -379,6 +397,11 @@ impl HapticWorkerHandle {
             })
             .map_err(|error| format!("Haptik-Worker konnte nicht gestartet werden: {error}"))?;
         Ok(Self { sender, join: Mutex::new(Some(join)) })
+    }
+
+    fn set_learning_ingress(&self, ingress: Option<LearningIngress>) -> Result<(), String> {
+        self.sender.try_send(HapticWorkerCommand::SetLearningIngress(ingress))
+            .map_err(|error| format!("Learning-Verbindung zum Haptik-Worker ist ausgelastet: {error}"))
     }
 
     fn set_profile(&self, profile: HapticProfile) -> Result<(), String> {
@@ -640,10 +663,12 @@ impl ControllerService {
     /// Attach the optional learning ingress for explicit user-rated completions.
     pub fn set_learning_ingress(&self, ingress: Option<LearningIngress>) -> Result<(), String> {
         if let Some(ingress) = ingress {
+            self.haptics.set_learning_ingress(Some(ingress.clone()))?;
             *self.learning_ingress.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(ingress);
             self.learning_enabled.store(true, Ordering::Release);
         } else {
             self.learning_enabled.store(false, Ordering::Release);
+            self.haptics.set_learning_ingress(None)?;
             *self.learning_ingress.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
             *self.pending_haptic_feedback.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
         }
@@ -731,6 +756,7 @@ impl ControllerService {
         let context = self.learning_enabled.load(Ordering::Acquire).then(|| HapticLearningContext {
             event_type: accepted.event.event_type.clone(),
             effective_confidence: accepted.effective_confidence,
+            learned_intensity_cap: None,
         });
         self.haptics.submit_correlated(
             HapticEvent { kind, intensity, occurred_at_ms: 0 },
@@ -1253,6 +1279,7 @@ mod tests {
         crate::haptics::HapticLearningContext {
             event_type: "player.damage".into(),
             effective_confidence: 0.9,
+            learned_intensity_cap: None,
         }
     }
 
