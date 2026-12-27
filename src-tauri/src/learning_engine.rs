@@ -1099,6 +1099,10 @@ mod tests {
         assert_eq!(ingress.submit_vehicle_label(scope.clone(), "Car".into(), [0.2; 7], 0.9), SubmitResult::Disabled);
         modules.set_enabled(LearningModuleId::Vehicle, true);
         assert_eq!(ingress.submit_vehicle_label(scope, "Car".into(), [0.2; 7], 0.9), SubmitResult::Queued);
+        assert_eq!(ingress.discard_module(LearningModuleId::Haptic), 1);
+        assert_eq!(ingress.pending_observation_count(), 1);
+        assert_eq!(ingress.discard_module(LearningModuleId::Vehicle), 1);
+        assert_eq!(ingress.pending_observation_count(), 0);
     }
 
     #[test]
