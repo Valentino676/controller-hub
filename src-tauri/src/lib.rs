@@ -853,42 +853,22 @@ fn rollback_after_persist_failure(
 #[cfg(all(target_os = "windows", feature = "fivem-telemetry"))]
 #[tauri::command]
 async fn label_fivem_vehicle(
-    app: tauri::AppHandle,
     runtime: State<'_, games::telemetry_runtime::FiveMTelemetryRuntime>,
     host: State<'_, learning_host::LearningHost>,
     label: String,
-) -> Result<usize, String> {
-    // Serialize labeling with telemetry stop/start and audio-consent changes.
-    // Keep the global lock order identical to start_fivem_telemetry:
-    // telemetry lifecycle first, then the learning-store mutation lock.
+) -> Result<(), String> {
+    // The adapter verifies fresh local telemetry and audio attribution. The
+    // resulting label is queued; only the central low-priority Learning Engine
+    // worker may mutate and persist the vehicle profile model.
     let _telemetry_guard = GTA_TELEMETRY_LIFECYCLE_LOCK.lock().await;
-    let _learning_guard = GTA_LEARNING_STORE_LOCK.lock().await;
-    // Persist the central profile store transactionally; retain the old FiveM
-    // file untouched so a rollback to the legacy implementation remains possible.
-    let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
-    // The user's explicit "label vehicle" action is an opt-in to vehicle learning.
-    // Other learning modules remain untouched.
     host.set_module_enabled(learning_types::LearningModuleId::Vehicle, true);
-    let previous_store = host.vehicle_profiles()?;
-    let runtime_for_learning = runtime.inner().clone();
-    let store = tauri::async_runtime::spawn_blocking(move || runtime_for_learning.label_current_vehicle(&label))
-        .await.map_err(|e| e.to_string())??;
-    let profile_count = store.profiles.len();
-    let persist_result = tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let target = dir.join("learning_vehicle_profiles_v1.json");
-        let raw = serde_json::to_vec_pretty(&store).map_err(|e| e.to_string())?;
-        write_file_atomically(&target, &raw)
-    })
-    .await
-    .map_err(|error| format!("Zentrale Fahrzeug-Lernpersistenz fehlgeschlagen: {error}"))
-    .and_then(|result| result);
-    rollback_after_persist_failure(
-        "Zentrales Fahrzeug-Lernprofil konnte nicht gespeichert werden",
-        persist_result,
-        || host.set_vehicle_profiles(previous_store),
-    )?;
-    Ok(profile_count)
+    let runtime = runtime.inner().clone();
+    let result = tauri::async_runtime::spawn_blocking(move || runtime.label_current_vehicle(&label))
+        .await.map_err(|error| error.to_string())??;
+    match result {
+        learning_engine::SubmitResult::Queued => Ok(()),
+        other => Err(format!("Fahrzeug-Lernsample konnte nicht in die zentrale Worker-Warteschlange aufgenommen werden: {other:?}")),
+    }
 }
 
 async fn persist_game_profiles(
