@@ -102,10 +102,9 @@ pub fn capture_one_frame_for_process(process_id: u32) -> Result<CapturedHudFrame
         Ok(frame) => frame,
         Err(error) => {
             // Do not detach a native capture worker when no frame arrives.
+            // stop() consumes the capture control and performs the native
+            // worker shutdown; it must not be followed by a second wait call.
             let _ = control.stop();
-            // stop() requests shutdown; wait() joins the native capture worker
-            // before this function returns, including on the timeout path.
-            let _ = control.wait();
             return Err(format!("Kein HUD-Bild innerhalb des Zeitlimits empfangen: {error}"));
         }
     };
