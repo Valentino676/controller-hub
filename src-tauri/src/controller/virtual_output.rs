@@ -1819,6 +1819,7 @@ mod powershell_path_tests {
 #[cfg(test)]
 mod profile_mapping_mailbox_tests {
     use super::{ProfileMapping, ProfileMappingMailbox};
+    use std::time::Duration;
 
     #[test]
     fn game_profile_is_serialized_into_the_helper_control_frame() {
