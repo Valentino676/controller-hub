@@ -1584,6 +1584,84 @@ mod tests {
     }
 
     #[test]
+    fn typed_models_keep_action_input_and_context_statistics_separate() {
+        use crate::learning_types::{
+            CombatActionKind, DataSource, EventContext, GameContextKind, GameIdentity,
+            InputControl, LearningModuleId, LearningObservation, ObservationData,
+            LEARNING_DATA_SCHEMA_VERSION,
+        };
+        let (mut engine, _) = LearningEngine::new_with_ingress();
+        let make = |module_id, event_type: &str, data| LearningObservation {
+            schema_version: LEARNING_DATA_SCHEMA_VERSION,
+            game: GameIdentity {
+                game_id: "gta-v".into(),
+                adapter_id: "fivem".into(),
+                adapter_version: "1.0.0".into(),
+            },
+            context: EventContext {
+                event_type: event_type.into(),
+                session_id: "typed-stats-test".into(),
+                timestamp_ms: 1_700_000_000_000,
+                sequence: 1,
+            },
+            module_id,
+            source: DataSource::GameAdapter,
+            quality: 0.9,
+            confidence: 0.2,
+            data,
+            feedback: None,
+        };
+
+        engine.update_typed_model(make(
+            LearningModuleId::Input,
+            "controller.input",
+            ObservationData::Input {
+                control: InputControl::LeftStickX,
+                value: 0.6,
+                deadzone: Some(0.08),
+                latency_ms: Some(7.5),
+            },
+        ));
+        engine.update_typed_model(make(
+            LearningModuleId::CombatAction,
+            "player.damage",
+            ObservationData::CombatAction {
+                action: CombatActionKind::Hit,
+                category: Some("player_damage".into()),
+                magnitude: Some(0.4),
+            },
+        ));
+        engine.update_typed_model(make(
+            LearningModuleId::GameContext,
+            "vehicle.state",
+            ObservationData::GameContext { context: GameContextKind::InVehicle, active: true },
+        ));
+        engine.update_typed_model(make(
+            LearningModuleId::GameContext,
+            "vehicle.state",
+            ObservationData::GameContext { context: GameContextKind::OnFoot, active: true },
+        ));
+
+        let input = engine.store.typed_entries.iter()
+            .find(|entry| entry.model_key.module_id == LearningModuleId::Input)
+            .expect("input model should exist");
+        assert_eq!(input.value_ema, Some(0.6));
+        assert_eq!(input.deadzone_ema, Some(0.08));
+        assert_eq!(input.latency_ema_ms, Some(7.5));
+
+        let combat = engine.store.typed_entries.iter()
+            .find(|entry| entry.model_key.module_id == LearningModuleId::CombatAction)
+            .expect("combat model should exist");
+        assert_eq!(combat.magnitude_ema, Some(0.4));
+
+        let contexts: Vec<_> = engine.store.typed_entries.iter()
+            .filter(|entry| entry.model_key.module_id == LearningModuleId::GameContext)
+            .collect();
+        assert_eq!(contexts.len(), 2, "on-foot and in-vehicle contexts must not collapse into one model");
+        assert!(contexts.iter().all(|entry| entry.active_samples == 1));
+    }
+
+    #[test]
     fn legacy_schema_two_store_without_typed_entries_still_imports() {
         let (mut engine, _) = LearningEngine::new_with_ingress();
         engine.import_store(br#"{"schemaVersion":2,"entries":[]}"#).unwrap();
