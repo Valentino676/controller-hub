@@ -844,6 +844,17 @@ fn worker_idle_wait(active_device: bool) -> Option<Duration> {
     (!active_device).then_some(HID_NO_DEVICE_IDLE_WAIT)
 }
 
+fn clear_hid_input_state(
+    input: &mut Option<ControllerInput>,
+    latest_report: &Arc<(Mutex<Option<([u8; 64], std::time::Instant)>>, Condvar)>,
+    latency_metrics: &Arc<Mutex<LatencyAccumulator>>,
+) {
+    *input = None;
+    *latest_report.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+    latest_report.1.notify_all();
+    latency_metrics.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).reset_connection();
+}
+
 #[cfg(target_os = "windows")]
 fn remember_device_path(seen: &mut HashSet<CString>, path: &CStr) -> bool {
     seen.insert(path.to_owned())
@@ -1108,10 +1119,7 @@ impl HidRuntime {
                 } else {
                     // A non-empty but malformed/unexpected report invalidates the
                     // previous input snapshot. Never keep forwarding stale controls.
-                    self.input = None;
-                    *self.latest_report.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
-                    self.latest_report.1.notify_all();
-                    self.latency_metrics.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).reset_connection();
+                    clear_hid_input_state(&mut self.input, &self.latest_report, &self.latency_metrics);
                 }
             }
             Err(error) => {
@@ -1138,9 +1146,7 @@ impl HidRuntime {
         }
         self.active_device = None;
         self.active_product_id = None;
-        self.input = None;
-        *self.latest_report.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
-        self.latency_metrics.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).reset_connection();
+        clear_hid_input_state(&mut self.input, &self.latest_report, &self.latency_metrics);
     }
 }
 
@@ -1325,6 +1331,33 @@ mod tests {
             event_type: "player.damage".into(),
             effective_confidence: 0.9,
         }
+    }
+
+    #[test]
+    fn disconnect_reset_clears_input_report_and_connection_latency_before_reconnect() {
+        let mut input = Some(super::parse_usb_input_report(&{
+            let mut report = [0u8; 64];
+            report[0] = 0x01;
+            report[1] = 128;
+            report
+        }).expect("valid neutral report"));
+        let latest_report = std::sync::Arc::new((
+            std::sync::Mutex::new(Some(([0x01; 64], std::time::Instant::now()))),
+            std::sync::Condvar::new(),
+        ));
+        let latency_metrics = std::sync::Arc::new(std::sync::Mutex::new(LatencyAccumulator::default()));
+        latency_metrics.lock().unwrap().record_report(std::time::Instant::now());
+        latency_metrics.lock().unwrap().record_report(std::time::Instant::now() + Duration::from_millis(4));
+        assert!(latest_report.0.lock().unwrap().is_some());
+        assert_eq!(latency_metrics.lock().unwrap().report_count, 2);
+
+        super::clear_hid_input_state(&mut input, &latest_report, &latency_metrics);
+
+        assert!(input.is_none(), "disconnected controller input must not remain visible");
+        assert!(latest_report.0.lock().unwrap().is_none(), "old HID report must not be forwarded after disconnect");
+        let metrics = latency_metrics.lock().unwrap();
+        assert_eq!(metrics.report_count, 0, "a reconnect must start a fresh latency sample window");
+        assert!(metrics.last_report_at.is_none());
     }
 
     #[cfg(target_os = "windows")]
