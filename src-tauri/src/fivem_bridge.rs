@@ -24,6 +24,8 @@ const MAX_REQUESTS_PER_SECOND: u32 = 30;
 const VEHICLE_WATCHDOG: Duration = Duration::from_millis(750);
 const WATCHDOG_TICK: Duration = Duration::from_millis(100);
 const REQUEST_DEADLINE: Duration = Duration::from_secs(2);
+const INPUT_LEARNING_SAMPLE_INTERVAL_MS: u64 = 200;
+static LAST_INPUT_LEARNING_SAMPLE_MS: AtomicU64 = AtomicU64::new(0);
 
 #[cfg(windows)]
 mod peer_auth {
@@ -712,7 +714,13 @@ fn ingest_normalized_event(
     // Associate controller samples only with an accepted game event and a
     // fresh USB HID state snapshot. Controller activity alone never establishes
     // a game identity; the optional Input module remains independently gated.
-    if learning_host.module_enabled(LearningModuleId::Input) {
+    let should_sample_input = learning_host.module_enabled(LearningModuleId::Input)
+        && LAST_INPUT_LEARNING_SAMPLE_MS.fetch_update(
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+            |last| (timestamp.saturating_sub(last) >= INPUT_LEARNING_SAMPLE_INTERVAL_MS).then_some(timestamp),
+        ).is_ok();
+    if should_sample_input {
         if let Ok(controller_state) = service.state() {
             if let Some(input) = controller_state.input {
                 let samples = [
