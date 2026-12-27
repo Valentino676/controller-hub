@@ -4,6 +4,7 @@ mod controller;
 mod diagnostics;
 mod games;
 mod learning_engine;
+mod learning_types;
 mod learning_host;
 mod haptics;
 #[cfg(feature = "fivem-telemetry")]
