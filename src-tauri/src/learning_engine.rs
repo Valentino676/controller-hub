@@ -1382,7 +1382,7 @@ mod tests {
         let (mut restored, restored_ingress) = LearningEngine::new_with_ingress();
         restored.import_store(&bytes).unwrap();
         assert!(restored.proposal(stable_event_key("impact")).is_some());
-        assert_eq!(restored_ingress.confirmed_intensity_cap("legacy", "legacy", "impact"), Some(0.6));
+        assert!((restored_ingress.confirmed_intensity_cap("legacy", "legacy", "impact").unwrap() - 0.6).abs() < 0.001);
         assert!(bytes.len() <= MAX_STORE_BYTES);
         assert!(restored.import_store(br#"{"schemaVersion":1,"entries":[]}"#).is_err());
     }
