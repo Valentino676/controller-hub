@@ -101,6 +101,21 @@ pub fn validate_profiles(profiles: &[GameProfile]) -> Result<(), String> {
     Ok(())
 }
 
+/// Remove a user-created profile while preserving the built-in routing profiles.
+pub fn remove_profile(profiles: &mut Vec<GameProfile>, profile_id: &str) -> Result<GameProfile, String> {
+    if profile_id.is_empty() || profile_id.trim() != profile_id {
+        return Err("Profile ID ist ungültig.".into());
+    }
+    if matches!(profile_id, "gta-v" | "steam") {
+        return Err("Integrierte Standardprofile können nicht gelöscht werden.".into());
+    }
+    let index = profiles.iter().position(|profile| profile.id == profile_id)
+        .ok_or_else(|| format!("Spielprofil '{profile_id}' wurde nicht gefunden."))?;
+    let removed = profiles.remove(index);
+    validate_profiles(profiles)?;
+    Ok(removed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -120,6 +135,28 @@ mod tests {
             invert_y: false,
             audio_capture_enabled: false,
         }
+    }
+
+    #[test]
+    fn removes_custom_profile_without_changing_other_profiles() {
+        let mut profiles = default_profiles();
+        let mut custom = sample();
+        custom.id = "custom-test".into();
+        profiles.push(custom);
+        let removed = super::remove_profile(&mut profiles, "custom-test").unwrap();
+        assert_eq!(removed.id, "custom-test");
+        assert!(profiles.iter().all(|profile| profile.id != "custom-test"));
+        assert!(validate_profiles(&profiles).is_ok());
+    }
+
+    #[test]
+    fn refuses_to_remove_builtin_profiles_or_unknown_ids() {
+        let mut profiles = default_profiles();
+        let original_len = profiles.len();
+        assert!(super::remove_profile(&mut profiles, "gta-v").is_err());
+        assert!(super::remove_profile(&mut profiles, "steam").is_err());
+        assert!(super::remove_profile(&mut profiles, "missing").is_err());
+        assert_eq!(profiles.len(), original_len);
     }
 
     #[test]
