@@ -229,11 +229,8 @@ impl ProfileMapping {
 
 /// Profile changes are state, not events: only the newest configuration matters.
 /// A one-slot mailbox coalesces rapid updates and tracks helper acknowledgements.
-#[derive(Default)]
-struct ProfileMappingMailbox {
-    state: Mutex<ProfileMappingMailboxState>,
-    changed: Condvar,
-}
+#[derive(Clone, Default)]
+struct ProfileMappingMailbox(Arc<(Mutex<ProfileMappingMailboxState>, Condvar)>);
 
 #[derive(Default)]
 struct ProfileMappingMailboxState {
@@ -244,7 +241,7 @@ struct ProfileMappingMailboxState {
 
 impl ProfileMappingMailbox {
     fn publish(&self, mapping: ProfileMapping) -> u64 {
-        let mut state = self.state.lock()
+        let mut state = (self.0).0.lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         state.next_generation = state.next_generation.saturating_add(1).max(1);
         let generation = state.next_generation;
@@ -253,7 +250,7 @@ impl ProfileMappingMailbox {
     }
 
     fn take_latest(&self) -> Option<(u64, ProfileMapping)> {
-        self.state.lock()
+        (self.0).0.lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .pending.take()
     }
@@ -262,13 +259,13 @@ impl ProfileMappingMailbox {
         let mut state = self.state.lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         state.acknowledged_generation = state.acknowledged_generation.max(generation);
-        self.changed.notify_all();
+        (self.0).1.notify_all();
     }
 
     fn wait_for_acknowledgement(&self, generation: u64, timeout: Duration) -> Result<(), String> {
-        let state = self.state.lock()
+        let state = (self.0).0.lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let (state, result) = self.changed.wait_timeout_while(state, timeout, |state| {
+        let (state, result) = (self.0).1.wait_timeout_while(state, timeout, |state| {
             state.acknowledged_generation < generation
         }).unwrap_or_else(|poisoned| poisoned.into_inner());
         if state.acknowledged_generation >= generation {
