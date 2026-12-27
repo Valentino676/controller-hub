@@ -2,7 +2,10 @@ use super::profile::GameProfile;
 
 #[cfg(target_os = "windows")]
 pub fn detect_running_profile(profiles: &[GameProfile]) -> Result<Option<GameProfile>, String> {
-    let processes = super::process_lifecycle_adapter::enumerate_running_processes()?;
+    let executable_names = profiles.iter()
+        .flat_map(|profile| profile.executable_names.iter().cloned())
+        .collect::<Vec<_>>();
+    let processes = super::process_lifecycle_adapter::enumerate_running_processes(executable_names)?;
     let names = processes.into_iter()
         .map(|process| process.executable.to_ascii_lowercase())
         .collect::<Vec<_>>();
