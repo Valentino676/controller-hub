@@ -7,7 +7,7 @@ use crate::games::event_core::{AcceptedGameEvent, AdapterDescriptor, AdapterInpu
 use serde_json::json;
 use crate::games::telemetry_runtime::FiveMTelemetryRuntime;
 use crate::learning_host::LearningHost;
-use crate::learning_types::{DataSource, EventContext as LearningEventContext, GameIdentity, LearningModuleId, LearningObservation, ObservationData, VehicleAttribution, LEARNING_DATA_SCHEMA_VERSION};
+use crate::learning_types::{CombatActionKind, DataSource, EventContext as LearningEventContext, GameIdentity, LearningModuleId, LearningObservation, ObservationData, VehicleAttribution, LEARNING_DATA_SCHEMA_VERSION};
 use std::io::{BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{atomic::{AtomicBool, AtomicU64, Ordering}, Arc, Mutex};
@@ -565,6 +565,7 @@ pub fn adapter_registration() -> (Arc<dyn GameAdapter>, Arc<dyn GameEventHapticM
 fn ingest_normalized_event(
     runtime: &GameEventRuntime,
     state: &BridgeState,
+    learning_host: &LearningHost,
     event_type: &str,
     payload: serde_json::Value,
 ) -> Result<bool, String> {
@@ -587,6 +588,58 @@ fn ingest_normalized_event(
     };
     let dispatched = runtime.ingest(FIVEM_ADAPTER_ID, input, timestamp)
         .map_err(|reason| format!("Event Core rejected FiveM event: {reason:?}"))?;
+
+    // FiveM-specific event interpretation stays inside this optional adapter.
+    // Only accepted, explicitly recognized events are normalized for the central
+    // learning modules; unknown payloads are never guessed or synthesized.
+    if dispatched.accepted.event.event_type == "player.damage"
+        && learning_host.module_enabled(LearningModuleId::CombatAction)
+    {
+        let event = &dispatched.accepted.event;
+        let magnitude = event.payload.get("intensity")
+            .and_then(serde_json::Value::as_f64)
+            .map(|value| value as f32);
+        if magnitude.is_some_and(|value| value.is_finite() && (0.0..=1.0).contains(&value)) {
+            let observation = LearningObservation {
+                schema_version: LEARNING_DATA_SCHEMA_VERSION,
+                game: GameIdentity {
+                    game_id: event.game_id.clone(),
+                    adapter_id: event.adapter_id.clone(),
+                    adapter_version: "1".into(),
+                },
+                context: LearningEventContext {
+                    event_type: event.event_type.clone(),
+                    session_id: event.context.session_id.clone()
+                        .unwrap_or_else(|| "fivem-bridge".into()),
+                    timestamp_ms: event.occurred_at_unix_ms.unwrap_or(timestamp),
+                    sequence: event.sequence.unwrap_or(sequence),
+                },
+                module_id: LearningModuleId::CombatAction,
+                source: DataSource::GameAdapter,
+                quality: event.quality.confidence.clamp(0.0, 1.0),
+                confidence: dispatched.accepted.effective_confidence.clamp(0.0, 1.0),
+                data: ObservationData::CombatAction {
+                    action: CombatActionKind::Hit,
+                    category: Some("player_damage".into()),
+                    magnitude,
+                },
+                feedback: None,
+            };
+            match learning_host.submit_observation(observation) {
+                Ok(crate::learning_engine::SubmitResult::Queued)
+                | Ok(crate::learning_engine::SubmitResult::Disabled) => {}
+                Ok(result) => crate::diagnostics::record_async(
+                    "game_bridge",
+                    &format!("combat_learning_not_queued result={result:?}"),
+                ),
+                Err(error) => crate::diagnostics::record_async(
+                    "game_bridge",
+                    &format!("combat_learning_rejected error={error}"),
+                ),
+            }
+        }
+    }
+
     Ok(dispatched.haptic_submitted)
 }
 
@@ -795,7 +848,7 @@ fn handle_connection(stream: TcpStream, service: &ControllerService, state: &Bri
                 respond(reader.get_mut(), "400 Bad Request", origin.as_deref());
                 return;
             }
-            if let Err(error) = ingest_normalized_event(event_runtime, state, "vehicle.state", json!({
+            if let Err(error) = ingest_normalized_event(event_runtime, state, learning_host, "vehicle.state", json!({
                 "throttle": event.throttle,
                 "brake": event.brake,
                 "speed_kmh": event.speed_kmh,
@@ -911,6 +964,7 @@ fn handle_connection(stream: TcpStream, service: &ControllerService, state: &Bri
             match ingest_normalized_event(
                 event_runtime,
                 state,
+                learning_host,
                 "player.damage",
                 json!({ "intensity": event.intensity }),
             ) {
