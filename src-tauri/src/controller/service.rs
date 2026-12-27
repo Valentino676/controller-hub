@@ -400,8 +400,8 @@ impl HapticWorkerHandle {
     }
 
     fn set_learning_ingress(&self, ingress: Option<LearningIngress>) -> Result<(), String> {
-        self.sender.try_send(HapticWorkerCommand::SetLearningIngress(ingress))
-            .map_err(|error| format!("Learning-Verbindung zum Haptik-Worker ist ausgelastet: {error}"))
+        self.sender.send(HapticWorkerCommand::SetLearningIngress(ingress))
+            .map_err(|error| format!("Learning-Verbindung zum Haptik-Worker ist nicht erreichbar: {error}"))
     }
 
     fn set_profile(&self, profile: HapticProfile) -> Result<(), String> {
