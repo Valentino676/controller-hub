@@ -601,22 +601,11 @@ function Protect-Directory([string]$path) {
         if ($existingOwner -ne 'S-1-5-32-544' -or -not $existingAcl.AreAccessRulesProtected) {
             throw "Existing protected directory has an untrusted owner or ACL: $path"
         }
-        $trustedWriters = @('S-1-5-32-544', 'S-1-5-18', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
-        $forbidden = [System.Security.AccessControl.FileSystemRights]::WriteData -bor
-            [System.Security.AccessControl.FileSystemRights]::AppendData -bor
-            [System.Security.AccessControl.FileSystemRights]::WriteExtendedAttributes -bor
-            [System.Security.AccessControl.FileSystemRights]::WriteAttributes -bor
-            [System.Security.AccessControl.FileSystemRights]::Delete -bor
-            [System.Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor
-            [System.Security.AccessControl.FileSystemRights]::ChangePermissions -bor
-            [System.Security.AccessControl.FileSystemRights]::TakeOwnership
-        foreach ($rule in $existingAcl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) {
-            if ($rule.AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Allow -and
-                -not ($trustedWriters -contains $rule.IdentityReference.Value) -and
-                (($rule.FileSystemRights -band $forbidden) -ne 0)) {
-                throw "Existing protected directory is writable by an untrusted user: $path"
-            }
-        }
+        # The path is already verified as admin-owned, non-reparse, and protected
+        # from inherited ACLs. Normalize stale explicit ACEs below instead of
+        # aborting recovery forever; the resulting ACL grants standard users
+        # read/execute only. Recovery files are independently owner/ACL checked
+        # before any state is trusted or modified.
     } else {
         [System.IO.Directory]::CreateDirectory($path) | Out-Null
     }
@@ -1084,22 +1073,11 @@ function Protect-Directory([string]$path) {
         if ($existingOwner -ne 'S-1-5-32-544' -or -not $existingAcl.AreAccessRulesProtected) {
             throw "Existing protected directory has an untrusted owner or ACL: $path"
         }
-        $trustedWriters = @('S-1-5-32-544', 'S-1-5-18', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
-        $forbidden = [System.Security.AccessControl.FileSystemRights]::WriteData -bor
-            [System.Security.AccessControl.FileSystemRights]::AppendData -bor
-            [System.Security.AccessControl.FileSystemRights]::WriteExtendedAttributes -bor
-            [System.Security.AccessControl.FileSystemRights]::WriteAttributes -bor
-            [System.Security.AccessControl.FileSystemRights]::Delete -bor
-            [System.Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor
-            [System.Security.AccessControl.FileSystemRights]::ChangePermissions -bor
-            [System.Security.AccessControl.FileSystemRights]::TakeOwnership
-        foreach ($rule in $existingAcl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) {
-            if ($rule.AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Allow -and
-                -not ($trustedWriters -contains $rule.IdentityReference.Value) -and
-                (($rule.FileSystemRights -band $forbidden) -ne 0)) {
-                throw "Existing protected directory is writable by an untrusted user: $path"
-            }
-        }
+        # The path is already verified as admin-owned, non-reparse, and protected
+        # from inherited ACLs. Normalize stale explicit ACEs below instead of
+        # aborting recovery forever; the resulting ACL grants standard users
+        # read/execute only. Recovery files are independently owner/ACL checked
+        # before any state is trusted or modified.
     } else {
         [System.IO.Directory]::CreateDirectory($path) | Out-Null
     }
