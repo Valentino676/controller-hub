@@ -853,7 +853,22 @@ fn handle_connection(stream: TcpStream, service: &ControllerService, state: &Bri
                         },
                         feedback: None,
                     };
-                    let _ = learning_host.submit_observation(observation);
+                    match learning_host.submit_observation(observation) {
+                        Ok(crate::learning_engine::SubmitResult::Queued)
+                        | Ok(crate::learning_engine::SubmitResult::Disabled) => {}
+                        Ok(result) => {
+                            crate::diagnostics::record(
+                                "game_bridge",
+                                &format!("learning_observation_not_queued result={result:?}"),
+                            );
+                        }
+                        Err(error) => {
+                            crate::diagnostics::record(
+                                "game_bridge",
+                                &format!("learning_observation_rejected error={error}"),
+                            );
+                        }
+                    }
                 }
             }
             // Vehicle output is only applied after the shared fusion gate confirms
