@@ -968,7 +968,7 @@ impl HidRuntime {
 
                 // First supported milestone is USB-only. Ignore auxiliary HID
                 // collections and keep only the actual gamepad interface.
-                if !matches!(info.bus_type(), hidapi::BusType::Usb)
+                if !matches!(info.bus_type())
                     || info.usage_page() != 0x01
                     || info.usage() != 0x05
                 {
@@ -1613,7 +1613,7 @@ mod tests {
 
 #[cfg(all(test, target_os = "windows"))]
 mod input_report_tests {
-    use super::parse_input_report;
+    use super::parse_usb_input_report;
 
     #[test]
     fn parses_usb_axes_buttons_and_battery_from_documented_offsets() {
@@ -1630,7 +1630,7 @@ mod input_report_tests {
         report[10] = 0x07;
         report[53] = 0x12;
 
-        let parsed = parse_input_report(&report, hidapi::BusType::Usb)
+        let parsed = parse_usb_input_report(&report)
             .expect("valid DualSense USB report should parse");
 
         assert_eq!(parsed.left_stick_x, 0x11);
@@ -1656,9 +1656,9 @@ mod input_report_tests {
     fn rejects_wrong_report_id_and_short_usb_report() {
         let mut report = [0u8; 64];
         report[0] = 0x02;
-        assert!(parse_input_report(&report, hidapi::BusType::Usb).is_none());
+        assert!(parse_usb_input_report(&report).is_none());
 
         report[0] = 0x01;
-        assert!(parse_input_report(&report[..20], hidapi::BusType::Usb).is_none());
+        assert!(parse_usb_input_report(&report[..20]).is_none());
     }
 }
