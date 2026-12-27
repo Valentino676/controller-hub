@@ -5,6 +5,7 @@ name: Publish signed Controller Hub development update
 # Updates are blocked unless the app has confirmed graceful helper shutdown.
 # NSIS never force-terminates an active or unknown helper process.
 # FiveM telemetry is an optional adapter; universal XInput lifecycle is generic.
+# The signed universal dev package enables XInput compatibility and excludes FiveM-specific frontend code.
 # Named-pipe ACL fix: set the medium-integrity SACL without replacing the user DACL.
 # DualSense HID recovery: clear stale connection state after enumeration/open failures.
 # Latency Lab: publish native USB-HID receive timing telemetry and 60 Hz tester refresh.
