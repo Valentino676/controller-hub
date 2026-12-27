@@ -1214,6 +1214,30 @@ mod tests {
     }
 
     #[test]
+    fn haptic_proposals_are_isolated_by_game_and_adapter() {
+        let (mut engine, ingress) = LearningEngine::new_with_ingress();
+        engine.set_enabled(true);
+        for _ in 0..MIN_SUCCESSFUL_SAMPLES {
+            assert_eq!(ingress.submit_scoped("game-a", "adapter-a", "player.damage", 0.95, HapticOutcome {
+                applied_intensity: 0.35,
+                technical: HapticTechnicalMetrics { delivered: true, deadline_missed: false, dispatch_latency_ms: 4.0 },
+                user_feedback: Some(UserFeedback::Positive),
+            }), SubmitResult::Queued);
+            assert_eq!(ingress.submit_scoped("game-b", "adapter-b", "player.damage", 0.95, HapticOutcome {
+                applied_intensity: 0.8,
+                technical: HapticTechnicalMetrics { delivered: true, deadline_missed: false, dispatch_latency_ms: 4.0 },
+                user_feedback: Some(UserFeedback::Positive),
+            }), SubmitResult::Queued);
+        }
+        while engine.process_pending_with_snapshot(safe_snapshot(), MAX_BATCH_SIZE) == ProcessResult::Processed(MAX_BATCH_SIZE) {}
+        let a = ingress.confirmed_intensity_cap("game-a", "adapter-a", "player.damage").unwrap();
+        let b = ingress.confirmed_intensity_cap("game-b", "adapter-b", "player.damage").unwrap();
+        assert!((a - 0.35).abs() < 0.001);
+        assert!((b - 0.8).abs() < 0.001);
+        assert!(ingress.confirmed_intensity_cap("game-a", "adapter-b", "player.damage").is_none());
+    }
+
+    #[test]
     fn queue_is_bounded_and_never_blocks_when_full() {
         let (mut engine, ingress) = LearningEngine::new_with_ingress();
         engine.set_enabled(true);
@@ -1313,7 +1337,7 @@ mod tests {
         let proposal = engine.proposal(stable_event_key("impact")).unwrap();
         assert_eq!(proposal.successful_samples, MIN_SUCCESSFUL_SAMPLES);
         assert!((proposal.suggested_intensity - 0.7).abs() < 0.001);
-        assert_eq!(ingress.confirmed_intensity_cap("impact"), Some(proposal.suggested_intensity));
+        assert_eq!(ingress.confirmed_intensity_cap("legacy", "legacy", "impact"), Some(proposal.suggested_intensity));
     }
 
     #[test]
@@ -1332,7 +1356,7 @@ mod tests {
         let (mut restored, restored_ingress) = LearningEngine::new_with_ingress();
         restored.import_store(&bytes).unwrap();
         assert!(restored.proposal(stable_event_key("impact")).is_some());
-        assert_eq!(restored_ingress.confirmed_intensity_cap("impact"), Some(0.6));
+        assert_eq!(restored_ingress.confirmed_intensity_cap("legacy", "legacy", "impact"), Some(0.6));
         assert!(bytes.len() <= MAX_STORE_BYTES);
         assert!(restored.import_store(br#"{"schemaVersion":1,"entries":[]}"#).is_err());
     }
