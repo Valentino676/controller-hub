@@ -855,6 +855,43 @@ fn clear_hid_input_state(
     latency_metrics.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).reset_connection();
 }
 
+/// Apply one complete HID report through the same path used by the live worker.
+/// Invalid reports clear the previous input so stale controls are never retained.
+fn apply_hid_input_report(
+    report: &[u8],
+    input: &mut Option<ControllerInput>,
+    latest_report: &Arc<(Mutex<Option<([u8; 64], std::time::Instant)>>, Condvar)>,
+    latency_metrics: &Arc<Mutex<LatencyAccumulator>>,
+    received_at: Instant,
+) -> bool {
+    let Some(parsed) = parse_usb_input_report(report) else {
+        clear_hid_input_state(input, latest_report, latency_metrics);
+        return false;
+    };
+
+    let mut fixed_report = [0u8; 64];
+    fixed_report.copy_from_slice(&report[..64]);
+    *latest_report.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) =
+        Some((fixed_report, received_at));
+    latest_report.1.notify_one();
+    latency_metrics.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        .record_report(received_at);
+    *input = Some(parsed);
+    true
+}
+
+/// A failed HID read invalidates the device snapshot and every cached input datum.
+/// Kept platform-neutral so the production failure transition can be regression-tested.
+fn clear_hid_connection_state(
+    devices: &mut Vec<DetectedController>,
+    input: &mut Option<ControllerInput>,
+    latest_report: &Arc<(Mutex<Option<([u8; 64], std::time::Instant)>>, Condvar)>,
+    latency_metrics: &Arc<Mutex<LatencyAccumulator>>,
+) {
+    devices.clear();
+    clear_hid_input_state(input, latest_report, latency_metrics);
+}
+
 #[cfg(target_os = "windows")]
 fn remember_device_path(seen: &mut HashSet<CString>, path: &CStr) -> bool {
     seen.insert(path.to_owned())
@@ -1105,37 +1142,35 @@ impl HidRuntime {
         match read_result {
             Ok((0, _)) => {}
             Ok((count, buffer)) => {
-                if count >= 64 && buffer[0] == 0x01 {
-                    let mut report = [0u8; 64];
-                    report.copy_from_slice(&buffer[..64]);
-                    let received_at = std::time::Instant::now();
-                    *self.latest_report.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((report, received_at));
-                    self.latest_report.1.notify_one();
-                    self.latency_metrics.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).record_report(received_at);
-                }
-                if let Some(parsed) = parse_usb_input_report(&buffer[..count]) {
-                    self.input = Some(parsed);
+                if apply_hid_input_report(
+                    &buffer[..count],
+                    &mut self.input,
+                    &self.latest_report,
+                    &self.latency_metrics,
+                    Instant::now(),
+                ) {
                     self.last_error = None;
-                } else {
-                    // A non-empty but malformed/unexpected report invalidates the
-                    // previous input snapshot. Never keep forwarding stale controls.
-                    clear_hid_input_state(&mut self.input, &self.latest_report, &self.latency_metrics);
                 }
             }
             Err(error) => {
                 self.last_error = Some(format!("DualSense-Eingabe fehlgeschlagen: {error}"));
-                // A failed read invalidates the previously enumerated device
-                // snapshot as well as the active handle. Do not report a stale
-                // controller as connected while the immediate rescan is pending.
-                self.devices.clear();
-                self.clear_active_device();
+                // Invalidate the published connection and cached input before
+                // scheduling an immediate scan. The same transition is covered
+                // by the platform-neutral reconnect regression test.
+                clear_hid_connection_state(
+                    &mut self.devices,
+                    &mut self.input,
+                    &self.latest_report,
+                    &self.latency_metrics,
+                );
+                self.clear_active_device_handles();
                 self.next_scan = Instant::now();
             }
         }
     }
 
     #[cfg(target_os = "windows")]
-    fn clear_active_device(&mut self) {
+    fn clear_active_device_handles(&mut self) {
         if self.active_path.take().is_some() {
             set_pending_output_connection(
                 &self.output_connection_state,
@@ -1146,6 +1181,11 @@ impl HidRuntime {
         }
         self.active_device = None;
         self.active_product_id = None;
+    }
+
+    #[cfg(target_os = "windows")]
+    fn clear_active_device(&mut self) {
+        self.clear_active_device_handles();
         clear_hid_input_state(&mut self.input, &self.latest_report, &self.latency_metrics);
     }
 }
@@ -1331,6 +1371,76 @@ mod tests {
             event_type: "player.damage".into(),
             effective_confidence: 0.9,
         }
+    }
+
+    #[test]
+    fn usb_disconnect_and_reconnect_rebuilds_live_state_without_stale_data() {
+        use super::{apply_hid_input_report, clear_hid_connection_state, snapshot_from_state};
+        use crate::controller::model::{ConnectionType, DetectedController};
+
+        let device = || DetectedController {
+            name: "Wireless Controller".into(),
+            model: "DualSense".into(),
+            connection: ConnectionType::Usb,
+            transport: "USB".into(),
+            vendor_id: 0x054c,
+            product_id: 0x0ce6,
+            interface_number: 3,
+        };
+        let report = || {
+            let mut bytes = [0u8; 64];
+            bytes[0] = 0x01;
+            bytes[1..7].copy_from_slice(&[11, 22, 33, 44, 55, 66]);
+            bytes[8] = 0xf3;
+            bytes[9] = 0xff;
+            bytes[10] = 0x07;
+            bytes[53] = 0x12;
+            bytes
+        };
+
+        let latest_report = std::sync::Arc::new((
+            std::sync::Mutex::new(None),
+            std::sync::Condvar::new(),
+        ));
+        let latency_metrics = std::sync::Arc::new(std::sync::Mutex::new(LatencyAccumulator::default()));
+        let mut devices = vec![device()];
+        let mut input = None;
+
+        // Initial USB attach and a real parsed report enter the production input path.
+        assert!(apply_hid_input_report(
+            &report(), &mut input, &latest_report, &latency_metrics, std::time::Instant::now(),
+        ));
+        assert_eq!(input.as_ref().map(|value| value.left_stick_x), Some(11));
+        assert_eq!(latency_metrics.lock().unwrap().report_count, 1);
+        assert!(snapshot_from_state(&super::ControllerState {
+            devices: devices.clone(), input: input.clone(), last_error: None,
+        }).connected);
+
+        // A read failure uses the same production transition as HidRuntime.
+        clear_hid_connection_state(&mut devices, &mut input, &latest_report, &latency_metrics);
+        assert!(devices.is_empty());
+        assert!(input.is_none());
+        assert!(latest_report.0.lock().unwrap().is_none());
+        assert_eq!(latency_metrics.lock().unwrap().report_count, 0);
+        let disconnected = snapshot_from_state(&super::ControllerState {
+            devices: devices.clone(), input: input.clone(), last_error: Some("simulated read failure".into()),
+        });
+        assert!(!disconnected.connected);
+        assert_eq!(disconnected.battery_percent, None);
+
+        // Re-enumeration and the next valid report establish a fresh session.
+        devices.push(device());
+        assert!(apply_hid_input_report(
+            &report(), &mut input, &latest_report, &latency_metrics, std::time::Instant::now(),
+        ));
+        assert_eq!(input.as_ref().map(|value| value.left_stick_x), Some(11));
+        assert_eq!(latency_metrics.lock().unwrap().report_count, 1);
+        let reconnected = snapshot_from_state(&super::ControllerState {
+            devices, input, last_error: None,
+        });
+        assert!(reconnected.connected);
+        assert_eq!(reconnected.battery_percent, Some(25));
+        assert_eq!(reconnected.charging, Some(true));
     }
 
     #[test]
