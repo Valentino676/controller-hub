@@ -28,6 +28,8 @@
 2. Profilname, EXE-Prozessnamen, Eingabestrategie, linke/rechte Deadzone und X-/Y-Invertierung ändern.
 3. Speichern, App neu starten und prüfen, ob alle Werte erhalten bleiben.
 4. Ungültige Deadzone-Werte außerhalb von 0 bis 0,95 müssen vom Backend abgelehnt werden.
+5. Die Profilparameter (linke/rechte Deadzone und X-/Y-Invertierung) werden in eine begrenzte Konfigurationsnachricht für den laufenden XInput-Helper serialisiert. Änderungen werden über eine Ein-Slot-Mailbox auf die neueste Konfiguration zusammengeführt; das vermeidet eine anwachsende Warteschlange veralteter Profiländerungen.
+6. Automatisierte Tests prüfen die Serialisierung des vollständigen Profil-Mappings und dass bei schnellen Änderungen nur die letzte Konfiguration übernommen wird. Das belegt die Software-Übergabe, ersetzt aber nicht den manuellen Funktionstest mit realen Stickbewegungen in `joy.cpl`.
 
 ## Automatische Spielerkennung
 1. Ein Spiel starten, dessen ausführbarer Prozessname in einem gespeicherten Profil hinterlegt ist.
@@ -35,7 +37,8 @@
 3. Ein anderes unterstütztes Spiel starten und prüfen, ob die Erkennung auf dessen Profil wechselt.
 4. Steam allein darf kein Spielprofil aktivieren; der Steam-Launcher ist kein Nachweis, dass ein bestimmtes Spiel läuft.
 5. Spiel schließen. Erwartung: Nach dem nächsten Erkennungszyklus wird kein aktives Spielprofil angezeigt.
-6. Die automatische Erkennung wählt derzeit das passende Profil in der Oberfläche aus. Die vollständige Anwendung aller Profilparameter auf jede native und virtuelle Eingabekette muss separat verifiziert werden.
+6. Die Prozess-Erkennung verwendet ausführbare Prozessnamen, nicht Steam allein. Mehrdeutige Zuordnungen und widersprüchliche Eingabestrategien werden sicherheitshalber abgelehnt, statt willkürlich ein Profil zu wählen. Profil-Deadzone und Achseninvertierung werden an den XInput-Helper übergeben; native Eingabestrategien bleiben davon getrennt.
+7. Das Schließen eines Spiels muss nach dem nächsten vollständigen Prozess-Snapshot den aktiven Profilkontext entfernen. Ein fehlerhafter/partieller Prozess-Snapshot darf nicht als Beweis für beendete Spiele gewertet werden.
 
 ## Treiberprüfung und Versionierung
 1. In **Updates** ausdrücklich **Treiber prüfen / aktualisieren** auslösen und die Windows-UAC-Abfrage prüfen.
@@ -61,6 +64,22 @@
 3. Mindestens 100 einzelne Betätigungen und längere kontinuierliche Stickbewegungen testen; Median, 95. Perzentil und Ausreißer dokumentieren.
 4. Tests mit und ohne Steam Input/andere Controller-Mapper vergleichen.
 5. Ein CI-Erfolg oder die internen 4-ms-/5-ms-Pollingintervalle gelten nicht als Beweis für die tatsächliche Ende-zu-Ende-Latenz.
+
+
+## Automatisierte Controller-Core-Regressionen
+
+Der Windows-CI-Lauf prüft vier Rust-Konfigurationen (ohne optionale Features, XInput-Kompatibilität, FiveM-Telemetrie sowie beide Features gemeinsam) und baut den universellen XInput-Helper sowie das Frontend. Die Controller-Service-Regressionen enthalten außerdem:
+
+- Start ohne angeschlossenen Controller: kein Gerät und keine Eingabe werden als verbunden ausgegeben.
+- Wiederholtes Erzeugen und Beenden des ControllerService: der Worker wird über seinen tatsächlichen Shutdown-/Join-Pfad beendet.
+- Disconnected Snapshot: Eingabe-, Batterie-, Lade- und Fähigkeitszustände eines zuvor verbundenen Controllers werden nicht als aktueller Zustand weitergereicht.
+- Profil-Mapping: Deadzones und Achseninvertierung werden in das Helper-Control-Frame geschrieben; schnelle Profiländerungen werden auf den neuesten Wert zusammengeführt.
+
+Diese Tests decken Software-Lifecycle und Zustandsbereinigung ohne Hardware ab. Sie simulieren **keinen** physischen USB-Abzug/Wiederanschluss. Ein echter Disconnect-/Reconnect-Test mit DualSense und DualSense Edge bleibt deshalb Teil des manuellen Windows-11-Hardwaretests.
+
+## Grenzen der Performance-Nachweise
+
+Die internen HID-Metriken erfassen Report-Abstände, Report-Alter und interne Weiterleitungs-/Schreibzeiten. Das sind Teilstreckenmessungen, keine echte Ende-zu-Ende-Latenz vom physischen Tastendruck bis zum Spiel. Es liegt außerdem noch kein belastbarer Langzeit-Benchmark für CPU- und RAM-Verbrauch mit realer Hardware vor. Dafür werden keine Leistungswerte behauptet.
 
 ## Fehlerbericht
 Bei Problemen bitte Windows-11-Build, DualSense-Modell, USB-Verbindung, App-Fehlermeldung und laufende Controller-Tools (z. B. Steam Input oder DS4Windows) notieren. Keine Seriennummern oder persönlichen Gerätekennungen veröffentlichen.
