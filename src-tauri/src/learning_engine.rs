@@ -834,6 +834,7 @@ impl LearningEngine {
             return Err("learning store schema or entry count is unsupported");
         }
         for (index, entry) in parsed.entries.iter().enumerate() {
+            entry.model_key.validate()?;
             if entry.total_samples == 0
                 || entry.successful_samples > entry.total_samples
                 || !entry.quality_ema.is_finite()
@@ -842,7 +843,7 @@ impl LearningEngine {
                 || !(0.0..=10_000.0).contains(&entry.latency_ema_ms)
                 || !entry.successful_intensity_ema.is_finite()
                 || !(0.0..=1.0).contains(&entry.successful_intensity_ema)
-                || parsed.entries[..index].iter().any(|other| other.event_key == entry.event_key)
+                || parsed.entries[..index].iter().any(|other| other.model_key == entry.model_key && other.event_key == entry.event_key)
             {
                 return Err("learning store contains invalid model data");
             }
