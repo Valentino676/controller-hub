@@ -12,6 +12,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{mpsc::{sync_channel, Receiver, SyncSender}, Arc, Mutex, TryLockError};
 use std::time::Instant;
 use crate::learning_types::{LearningModelKey, LearningModuleId, LearningObservation};
+use crate::learning_modules::LearningModuleManager;
 use crate::learning_vehicle::{VehicleProfileScope, VehicleProfileStore};
 
 pub const MAX_PENDING_OBSERVATIONS: usize = 64;
@@ -405,6 +406,7 @@ pub struct LearningIngress {
     state: Arc<AtomicU8>,
     wake: SyncSender<()>,
     proposals: Arc<Mutex<HashMap<u64, LearningProposal>>>,
+    modules: Option<Arc<LearningModuleManager>>,
 }
 
 impl LearningIngress {
@@ -446,6 +448,9 @@ impl LearningIngress {
     /// The full payload is bounded by the shared queue and processed only on the
     /// existing low-priority worker.
     pub fn submit_typed(&self, observation: LearningObservation, model_key: &LearningModelKey) -> SubmitResult {
+        if self.modules.as_ref().is_some_and(|modules| !modules.is_enabled(observation.module_id)) {
+            return SubmitResult::Disabled;
+        }
         match self.state.load(Ordering::Acquire) {
             STATE_DISABLED => return SubmitResult::Disabled,
             STATE_PAUSED_BY_BUDGET => return SubmitResult::Paused,
@@ -487,6 +492,9 @@ impl LearningIngress {
         features: [f32; 7],
         confidence: f32,
     ) -> SubmitResult {
+        if self.modules.as_ref().is_some_and(|modules| !modules.is_enabled(LearningModuleId::Vehicle)) {
+            return SubmitResult::Disabled;
+        }
         match self.state.load(Ordering::Acquire) {
             STATE_DISABLED => return SubmitResult::Disabled,
             STATE_PAUSED_BY_BUDGET => return SubmitResult::Paused,
@@ -527,6 +535,9 @@ impl LearningIngress {
         effective_confidence: f32,
         outcome: HapticOutcome,
     ) -> SubmitResult {
+        if self.modules.as_ref().is_some_and(|modules| !modules.is_enabled(LearningModuleId::Haptic)) {
+            return SubmitResult::Disabled;
+        }
         match self.state.load(Ordering::Acquire) {
             STATE_DISABLED => return SubmitResult::Disabled,
             STATE_PAUSED_BY_BUDGET => return SubmitResult::Paused,
@@ -621,6 +632,13 @@ impl LearningEngine {
     pub fn new_with_vehicle_profiles(
         vehicle_profiles: Arc<Mutex<VehicleProfileStore>>,
     ) -> (Self, LearningIngress, Receiver<()>) {
+        Self::new_with_shared_modules(vehicle_profiles, None)
+    }
+
+    pub fn new_with_shared_modules(
+        vehicle_profiles: Arc<Mutex<VehicleProfileStore>>,
+        modules: Option<Arc<LearningModuleManager>>,
+    ) -> (Self, LearningIngress, Receiver<()>) {
         let queue = Arc::new(Mutex::new(VecDeque::with_capacity(MAX_PENDING_OBSERVATIONS)));
         let state = Arc::new(AtomicU8::new(STATE_DISABLED));
         let (wake, receiver) = sync_channel(1);
@@ -630,6 +648,7 @@ impl LearningEngine {
             state: Arc::clone(&state),
             wake,
             proposals: Arc::clone(&proposals),
+            modules,
         };
         let engine = Self {
             queue,
