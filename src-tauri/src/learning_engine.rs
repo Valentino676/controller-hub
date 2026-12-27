@@ -12,6 +12,7 @@ use std::collections::VecDeque;
 use std::sync::{mpsc::{sync_channel, Receiver, SyncSender}, Arc, Mutex, TryLockError};
 use std::time::Instant;
 use crate::learning_types::{LearningModelKey, LearningObservation};
+use crate::learning_vehicle::{VehicleProfileRole, VehicleProfileScope, VehicleProfileStore};
 
 pub const MAX_PENDING_OBSERVATIONS: usize = 64;
 const MAX_EVENT_TYPE_BYTES: usize = 96;
@@ -188,6 +189,8 @@ pub struct LearningStore {
     entries: Vec<ModelEntry>,
     #[serde(default)]
     typed_entries: Vec<TypedModelEntry>,
+    #[serde(default)]
+    vehicle_profiles: Option<VehicleProfileStore>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -206,6 +209,7 @@ impl Default for LearningStore {
             schema_version: 2,
             entries: Vec::with_capacity(MAX_MODEL_ENTRIES),
             typed_entries: Vec::with_capacity(MAX_MODEL_ENTRIES),
+            vehicle_profiles: None,
         }
     }
 }
@@ -223,6 +227,7 @@ struct Observation {
 enum QueuedObservation {
     Haptic(Observation),
     Typed(LearningObservation),
+    VehicleLabel { scope: VehicleProfileScope, label: String, features: [f32; 7], confidence: f32 },
 }
 
 /// Fixed-size CPU accounting for the dedicated learning worker. Windows thread
@@ -455,6 +460,45 @@ impl LearningIngress {
         SubmitResult::Queued
     }
 
+    /// Queue a user-confirmed vehicle label for mutation by the central worker.
+    /// No profile centroid or sample count is changed on the producer thread.
+    pub fn submit_vehicle_label(
+        &self,
+        scope: VehicleProfileScope,
+        label: String,
+        features: [f32; 7],
+        confidence: f32,
+    ) -> SubmitResult {
+        match self.state.load(Ordering::Acquire) {
+            STATE_DISABLED => return SubmitResult::Disabled,
+            STATE_PAUSED_BY_BUDGET => return SubmitResult::Paused,
+            _ => {}
+        }
+        if scope.validate().is_err() || label.trim().is_empty() || label.trim().len() > 64
+            || !confidence.is_finite() || !(0.25..=1.0).contains(&confidence)
+            || features.iter().any(|value| !value.is_finite() || !(0.0..=1.0).contains(value))
+        {
+            return SubmitResult::InvalidEvent;
+        }
+        let mut queue = match self.queue.try_lock() {
+            Ok(queue) => queue,
+            Err(TryLockError::WouldBlock) => return SubmitResult::QueueBusy,
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        };
+        match self.state.load(Ordering::Acquire) {
+            STATE_DISABLED => return SubmitResult::Disabled,
+            STATE_PAUSED_BY_BUDGET => return SubmitResult::Paused,
+            _ => {}
+        }
+        if queue.len() >= MAX_PENDING_OBSERVATIONS { return SubmitResult::QueueFull; }
+        queue.push_back(QueuedObservation::VehicleLabel {
+            scope, label: label.trim().to_owned(), features, confidence,
+        });
+        drop(queue);
+        let _ = self.wake.try_send(());
+        SubmitResult::Queued
+    }
+
     /// Submit only after the universal Event Core accepted the event and
     /// Haptic Intelligence produced a quality-scored outcome. Pass only the
     /// normalized event type and effective confidence; raw payloads, IDs and
@@ -523,6 +567,7 @@ pub struct LearningEngine {
     state: Arc<AtomicU8>,
     store: LearningStore,
     resource_monitor: WorkerCpuMonitor,
+    vehicle_profiles: Arc<Mutex<VehicleProfileStore>>,
 }
 
 impl Default for LearningEngine {
@@ -541,6 +586,12 @@ impl LearningEngine {
     /// Create an engine and a coalescing wake receiver for an explicitly started
     /// host worker. The receiver blocks without polling while no events arrive.
     pub fn new_with_worker_wake() -> (Self, LearningIngress, Receiver<()>) {
+        Self::new_with_vehicle_profiles(Arc::new(Mutex::new(VehicleProfileStore::default())))
+    }
+
+    pub fn new_with_vehicle_profiles(
+        vehicle_profiles: Arc<Mutex<VehicleProfileStore>>,
+    ) -> (Self, LearningIngress, Receiver<()>) {
         let queue = Arc::new(Mutex::new(VecDeque::with_capacity(MAX_PENDING_OBSERVATIONS)));
         let state = Arc::new(AtomicU8::new(STATE_DISABLED));
         let (wake, receiver) = sync_channel(1);
@@ -555,6 +606,7 @@ impl LearningEngine {
             state,
             store: LearningStore::default(),
             resource_monitor: WorkerCpuMonitor::default(),
+            vehicle_profiles,
         };
         (engine, ingress, receiver)
     }
@@ -652,6 +704,11 @@ impl LearningEngine {
             match observation {
                 QueuedObservation::Haptic(haptic) => self.update_model(haptic),
                 QueuedObservation::Typed(typed) => self.update_typed_model(typed),
+                QueuedObservation::VehicleLabel { scope, label, features, confidence } => {
+                    if let Ok(mut profiles) = self.vehicle_profiles.lock() {
+                        let _ = profiles.label_sample(scope, &label, features, confidence);
+                    }
+                },
             }
         }
         ProcessResult::Processed(processed)
@@ -722,7 +779,10 @@ impl LearningEngine {
     }
 
     pub fn export_store(&self) -> Result<Vec<u8>, &'static str> {
-        let bytes = serde_json::to_vec(&self.store).map_err(|_| "learning store serialization failed")?;
+        let mut store = self.store.clone();
+        store.vehicle_profiles = Some(self.vehicle_profiles.lock()
+            .map_err(|_| "vehicle profile store lock failed")?.clone());
+        let bytes = serde_json::to_vec(&store).map_err(|_| "learning store serialization failed")?;
         if bytes.len() > MAX_STORE_BYTES {
             return Err("learning store exceeds the configured storage limit");
         }
@@ -752,6 +812,9 @@ impl LearningEngine {
                 return Err("learning store contains invalid model data");
             }
         }
+        if let Some(profiles) = parsed.vehicle_profiles.as_ref() {
+            profiles.validate()?;
+        }
         for (index, entry) in parsed.typed_entries.iter().enumerate() {
             entry.model_key.validate()?;
             if entry.total_samples == 0
@@ -764,6 +827,9 @@ impl LearningEngine {
             {
                 return Err("learning store contains invalid typed model data");
             }
+        }
+        if let Some(profiles) = parsed.vehicle_profiles.as_ref() {
+            *self.vehicle_profiles.lock().map_err(|_| "vehicle profile store lock failed")? = profiles.clone();
         }
         self.store = parsed;
         Ok(())
