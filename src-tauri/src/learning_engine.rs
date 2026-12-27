@@ -433,7 +433,7 @@ impl LearningIngress {
         {
             return SubmitResult::InvalidEvent;
         }
-        if observation.confidence < MIN_EVENT_CONFIDENCE || observation.quality < MIN_EVENT_CONFIDENCE {
+        if observation.confidence < 0.20 || observation.quality < MIN_EVENT_CONFIDENCE {
             return SubmitResult::LowConfidence;
         }
         let mut queue = match self.queue.try_lock() {

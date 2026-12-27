@@ -1221,7 +1221,8 @@ pub fn run() {
     games::process_audio_adapter::register_with_runtime(&game_event_runtime)
         .expect("process audio adapter registration failed");
 
-    // FiveM telemetry state and the loopback bridge exist only in the    // development integration build; the universal controller core is clean.
+    // FiveM telemetry state and the loopback bridge exist only in the development integration build; the universal controller core is clean.
+    let learning_host = std::sync::Arc::new(learning_host::LearningHost::default());
     #[cfg(feature = "fivem-telemetry")]
     let telemetry_runtime = games::telemetry_runtime::FiveMTelemetryRuntime::default();
     #[cfg(feature = "fivem-telemetry")]
@@ -1239,6 +1240,7 @@ pub fn run() {
         controller_service.clone(),
         std::sync::Arc::new(telemetry_runtime.clone()),
         game_event_runtime.clone(),
+        std::sync::Arc::clone(&learning_host),
     ) {
         diagnostics::record("game_bridge", &format!("startup_failed: {error}"));
     }
@@ -1247,7 +1249,7 @@ pub fn run() {
     let builder = tauri::Builder::default()
         .manage(controller_service)
         .manage(game_event_runtime)
-        .manage(learning_host::LearningHost::default())
+        .manage(learning_host.as_ref().clone())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init());
 

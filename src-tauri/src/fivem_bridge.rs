@@ -6,6 +6,8 @@ use crate::controller::game_event_runtime::{GameEventHapticMapper, GameEventRunt
 use crate::games::event_core::{AcceptedGameEvent, AdapterDescriptor, AdapterInput, EventContext, GameAdapter, SourceTrust, EVENT_SCHEMA_VERSION};
 use serde_json::json;
 use crate::games::telemetry_runtime::FiveMTelemetryRuntime;
+use crate::learning_host::LearningHost;
+use crate::learning_types::{DataSource, EventContext as LearningEventContext, GameIdentity, LearningModuleId, LearningObservation, ObservationData, VehicleAttribution, LEARNING_DATA_SCHEMA_VERSION};
 use std::io::{BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{atomic::{AtomicBool, AtomicU64, Ordering}, Arc, Mutex};
@@ -592,6 +594,7 @@ pub fn start(
     service: ControllerService,
     telemetry: Arc<FiveMTelemetryRuntime>,
     event_runtime: Arc<GameEventRuntime>,
+    learning_host: Arc<LearningHost>,
 ) -> Result<(), String> {
     // Bind before starting either background worker. If the port is occupied,
     // startup fails cleanly without leaving a watchdog thread behind.
@@ -639,6 +642,7 @@ pub fn start(
 
     let bridge_shutdown = Arc::clone(&shutdown);
     let bridge_state = Arc::clone(&state);
+    let bridge_learning_host = Arc::clone(&learning_host);
     if let Err(error) = thread::Builder::new().name("controller-hub-game-event-bridge".into()).spawn(move || {
         crate::diagnostics::record("game_bridge", &format!("listening address={ADDRESS}"));
         for incoming in listener.incoming() {
@@ -646,7 +650,7 @@ pub fn start(
                 break;
             }
             match incoming {
-                Ok(stream) => handle_connection(stream, &service, &bridge_state, &telemetry, &event_runtime),
+                Ok(stream) => handle_connection(stream, &service, &bridge_state, &telemetry, &event_runtime, bridge_learning_host.as_ref()),
                 Err(error) => crate::diagnostics::record("game_bridge", &format!("accept_failed error={error}")),
             }
         }
@@ -667,7 +671,7 @@ fn should_reset_vehicle_watchdog(
         heartbeat.is_some_and(|at| now.duration_since(at) > VEHICLE_WATCHDOG)
 }
 
-fn handle_connection(stream: TcpStream, service: &ControllerService, state: &BridgeState, telemetry: &FiveMTelemetryRuntime, event_runtime: &GameEventRuntime) {
+fn handle_connection(stream: TcpStream, service: &ControllerService, state: &BridgeState, telemetry: &FiveMTelemetryRuntime, event_runtime: &GameEventRuntime, learning_host: &LearningHost) {
     let peer = match stream.peer_addr() {
         Ok(peer) if peer.ip().is_loopback() => peer,
         _ => return,
@@ -812,6 +816,46 @@ fn handle_connection(stream: TcpStream, service: &ControllerService, state: &Bri
                 event.source.clone(), event.throttle, event.brake,
                 event.speed_kmh, event.rpm, event.gear, event.vehicle_model_hash.and_then(normalize_vehicle_model_hash), event.engine_rev_ratio, event.is_driver && event.driving_vehicle, event.seated_vehicle,
             );
+            // Feed only validated, explicitly self-attributed vehicle telemetry to
+            // the central learning worker. The adapter remains a data provider;
+            // it does not own a learning model or bypass module/global opt-in.
+            if event.is_driver && event.driving_vehicle && event.seated_vehicle {
+                let timestamp_ms = SystemTime::now().duration_since(UNIX_EPOCH)
+                    .map(|duration| duration.as_millis().min(u64::MAX as u128) as u64)
+                    .unwrap_or(0);
+                if timestamp_ms != 0 {
+                    let observation = LearningObservation {
+                        schema_version: LEARNING_DATA_SCHEMA_VERSION,
+                        game: GameIdentity {
+                            game_id: "gta-v".into(),
+                            adapter_id: FIVEM_ADAPTER_ID.into(),
+                            adapter_version: "1".into(),
+                        },
+                        context: LearningEventContext {
+                            event_type: "vehicle.telemetry".into(),
+                            session_id: "fivem-bridge".into(),
+                            timestamp_ms,
+                            sequence: state.event_sequence.load(Ordering::Relaxed).saturating_sub(1),
+                        },
+                        module_id: LearningModuleId::Vehicle,
+                        source: DataSource::GameAdapter,
+                        quality: 0.90,
+                        // The current FiveM adapter is deliberately registered as
+                        // Unverified. Preserve that low trust rather than inflating it.
+                        confidence: crate::games::event_core::SourceTrust::Unverified.baseline_confidence(),
+                        data: ObservationData::Vehicle {
+                            speed_mps: event.speed_kmh.map(|value| value / 3.6),
+                            engine_rpm: event.rpm,
+                            acceleration_mps2: None,
+                            lateral_load: None,
+                            vehicle_class: None,
+                            attribution: VehicleAttribution::SelfVehicle,
+                        },
+                        feedback: None,
+                    };
+                    let _ = learning_host.submit_observation(observation);
+                }
+            }
             // Vehicle output is only applied after the shared fusion gate confirms
             // a fresh local self sample. Never let raw adapter input bypass fusion.
             let fused = match telemetry.snapshot() {
