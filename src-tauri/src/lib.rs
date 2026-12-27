@@ -866,6 +866,9 @@ async fn label_fivem_vehicle(
     // Persist the central profile store transactionally; retain the old FiveM
     // file untouched so a rollback to the legacy implementation remains possible.
     let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
+    // The user's explicit "label vehicle" action is an opt-in to vehicle learning.
+    // Other learning modules remain untouched.
+    host.set_module_enabled(learning_types::LearningModuleId::Vehicle, true);
     let previous_store = host.vehicle_profiles()?;
     let runtime_for_learning = runtime.inner().clone();
     let store = tauri::async_runtime::spawn_blocking(move || runtime_for_learning.label_current_vehicle(&label))

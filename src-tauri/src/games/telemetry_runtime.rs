@@ -543,7 +543,7 @@ impl FiveMTelemetryRuntime {
         };
         self.learning_host.label_vehicle_profile(
             "gta-v", "fivem.telemetry", VehicleProfileRole::SelfVehicle,
-            label, normalized_audio_features(features), 0.90,
+            label, normalized_audio_features(features), features.engine_like_confidence,
         )
     }
 
