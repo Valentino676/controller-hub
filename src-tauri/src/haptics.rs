@@ -389,6 +389,7 @@ mod tests {
         let invalid = HapticLearningContext {
             event_type: "bad event".into(),
             effective_confidence: 0.9,
+            learned_intensity_cap: None,
         };
         assert_eq!(
             engine.push_correlated(event(HapticEventKind::Impact, 0.8, 10), Some(invalid), 10),
