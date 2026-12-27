@@ -683,6 +683,10 @@ impl ControllerService {
         Ok(())
     }
 
+    pub fn clear_pending_haptic_feedback(&self) {
+        *self.pending_haptic_feedback.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+    }
+
     pub fn pending_haptic_feedback(&self) -> Option<PendingHapticFeedbackStatus> {
         let mut pending = self.pending_haptic_feedback
             .lock()
