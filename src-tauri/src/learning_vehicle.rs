@@ -225,6 +225,7 @@ mod tests {
         assert_eq!(restored, store);
     }
 
+    #[cfg(feature = "fivem-telemetry")]
     #[test]
     fn legacy_fivem_profiles_migrate_without_changing_features_roles_or_sample_counts() {
         use crate::games::audio_features::AudioFeatures;
