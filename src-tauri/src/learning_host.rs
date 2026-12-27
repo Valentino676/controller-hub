@@ -7,7 +7,6 @@ use crate::learning_engine::{
 };
 use crate::learning_modules::LearningModuleManager;
 use crate::learning_types::{LearningModelKey, LearningModuleId, LearningObservation};
-use crate::learning_vehicle::{VehicleProfileMatch, VehicleProfileRole, VehicleProfileScope, VehicleProfileStore};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::Receiver;
@@ -32,7 +31,6 @@ struct LearningHostInner {
     transition: Mutex<()>,
     lifecycle: Mutex<WorkerLifecycle>,
     modules: Arc<LearningModuleManager>,
-    vehicle_profiles: Arc<Mutex<VehicleProfileStore>>,
 }
 
 #[derive(Default)]
@@ -51,7 +49,6 @@ impl Default for LearningHost {
                 transition: Mutex::new(()),
                 lifecycle: Mutex::new(WorkerLifecycle::default()),
                 modules: Arc::new(LearningModuleManager::new()),
-                vehicle_profiles: Arc::new(Mutex::new(VehicleProfileStore::default())),
             }),
         }
     }
@@ -87,46 +84,6 @@ impl LearningHost {
         let model_key = self.admit_observation(&observation)?;
         let ingress = self.ingress().ok_or("Learning worker is not running.")?;
         Ok(ingress.submit_typed(observation, &model_key))
-    }
-
-    /// Replace the validated central vehicle-profile store during startup migration.
-    pub fn set_vehicle_profiles(&self, store: VehicleProfileStore) -> Result<(), String> {
-        store.validate().map_err(str::to_owned)?;
-        let mut current = self.inner.vehicle_profiles.lock()
-            .map_err(|_| "Vehicle profile store lock is unavailable".to_string())?;
-        *current = store;
-        Ok(())
-    }
-
-    pub fn vehicle_profiles(&self) -> Result<VehicleProfileStore, String> {
-        self.inner.vehicle_profiles.lock().map(|store| store.clone())
-            .map_err(|_| "Vehicle profile store lock is unavailable".to_string())
-    }
-
-    pub fn label_vehicle_profile(
-        &self, game_id: &str, adapter_id: &str, role: VehicleProfileRole,
-        label: &str, features: [f32; 7], confidence: f32,
-    ) -> Result<VehicleProfileStore, String> {
-        if !self.module_enabled(LearningModuleId::Vehicle) {
-            return Err("Vehicle Learning module is disabled.".into());
-        }
-        let mut store = self.inner.vehicle_profiles.lock()
-            .map_err(|_| "Vehicle profile store lock is unavailable".to_string())?;
-        store.label_sample(VehicleProfileScope {
-            game_id: game_id.to_owned(), adapter_id: adapter_id.to_owned(), role,
-        }, label, features, confidence).map_err(str::to_owned)?;
-        Ok(store.clone())
-    }
-
-    pub fn classify_vehicle_profile(
-        &self, game_id: &str, adapter_id: &str, role: VehicleProfileRole,
-        features: [f32; 7],
-    ) -> Result<VehicleProfileMatch, String> {
-        let store = self.inner.vehicle_profiles.lock()
-            .map_err(|_| "Vehicle profile store lock is unavailable".to_string())?;
-        Ok(store.classify(&VehicleProfileScope {
-            game_id: game_id.to_owned(), adapter_id: adapter_id.to_owned(), role,
-        }, features))
     }
 
     pub fn state_label(&self) -> &'static str {

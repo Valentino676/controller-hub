@@ -635,6 +635,7 @@ async fn load_gta_vehicle_reference(
 async fn start_fivem_telemetry(
     app: tauri::AppHandle,
     runtime: State<'_, games::telemetry_runtime::FiveMTelemetryRuntime>,
+    host: State<'_, learning_host::LearningHost>,
 ) -> Result<games::telemetry_runtime::FiveMTelemetrySnapshot, String> {
     // Use the same lock order as consent updates: profile state first, then
     // telemetry lifecycle. This prevents a stale consent snapshot from starting
@@ -657,22 +658,54 @@ async fn start_fivem_telemetry(
     // Load the edition-separated GTA references and persisted role stores away
     // from the UI thread, then start the shared capture session.
     let _reference_reports = load_gta_vehicle_reference(app.clone()).await?;
-    // Serialize the persisted model load with vehicle-label writes so a
-    // startup read cannot overwrite a concurrently completed training update.
+    // Load the central vehicle model first. The legacy FiveM file is imported
+    // only when no central file exists and is retained unchanged as rollback data.
     let learning_guard = GTA_LEARNING_STORE_LOCK.lock().await;
     let app_for_store = app.clone();
-    let store = tauri::async_runtime::spawn_blocking(move || -> Result<Option<games::vehicle_learning::VehicleLearningStores>, String> {
+    let central_store = tauri::async_runtime::spawn_blocking(move || -> Result<games::vehicle_learning::VehicleLearningStores, String> {
         let dir = app_for_store.path().app_config_dir().map_err(|e| e.to_string())?;
         let file = dir.join("fivem_vehicle_profiles.json");
-        if !file.exists() { return Ok(None); }
+        if !file.exists() { return Ok(games::vehicle_learning::VehicleLearningStores::default()); }
         let raw = read_bounded_text(&file, games::profile::MAX_PROFILE_STORE_BYTES)
-            .map_err(|error| format!("Fahrzeug-Lernprofile konnten nicht sicher gelesen werden: {error}"))?;
+            .map_err(|error| format!("Legacy-Fahrzeugprofile konnten nicht sicher gelesen werden: {error}"))?;
         let parsed: games::vehicle_learning::VehicleLearningStores =
-            serde_json::from_str(&raw).map_err(|e| format!("Fahrzeug-Lernprofile sind beschädigt: {e}"))?;
+            serde_json::from_str(&raw).map_err(|e| format!("Legacy-Fahrzeugprofile sind beschädigt: {e}"))?;
         parsed.validate()?;
-        Ok(Some(parsed))
+        Ok(parsed)
     }).await.map_err(|e| e.to_string())??;
-    if let Some(store) = store { runtime.set_learning_store(store)?; }
+
+    let app_for_central = app.clone();
+    let central = tauri::async_runtime::spawn_blocking(move || -> Result<crate::learning_vehicle::VehicleProfileStore, String> {
+        let dir = app_for_central.path().app_config_dir().map_err(|e| e.to_string())?;
+        let central_path = dir.join("learning_vehicle_profiles_v1.json");
+        if central_path.exists() {
+            let raw = read_bounded_text(&central_path, games::profile::MAX_PROFILE_STORE_BYTES)
+                .map_err(|error| format!("Zentrale Fahrzeugprofile konnten nicht sicher gelesen werden: {error}"))?;
+            let parsed: crate::learning_vehicle::VehicleProfileStore =
+                serde_json::from_str(&raw).map_err(|error| format!("Zentrale Fahrzeugprofile sind beschädigt: {error}"))?;
+            parsed.validate().map_err(str::to_owned)?;
+            return Ok(parsed);
+        }
+
+        let mut migrated = crate::learning_vehicle::VehicleProfileStore::default();
+        for (role, label, samples_seen, centroid) in central_store.export_profile_records() {
+            let role = match role {
+                games::vehicle_learning::LearningRole::SelfVehicle => crate::learning_vehicle::VehicleProfileRole::SelfVehicle,
+                games::vehicle_learning::LearningRole::AmbientVehicle => crate::learning_vehicle::VehicleProfileRole::AmbientVehicle,
+            };
+            migrated.import_profile(crate::learning_vehicle::VehicleProfileScope {
+                game_id: "gta-v".into(), adapter_id: "fivem.telemetry".into(), role,
+            }, label, samples_seen, centroid).map_err(str::to_owned)?;
+        }
+        migrated.validate().map_err(str::to_owned)?;
+        if !migrated.profiles.is_empty() {
+            std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+            let raw = serde_json::to_vec_pretty(&migrated).map_err(|error| error.to_string())?;
+            write_file_atomically(&central_path, &raw)?;
+        }
+        Ok(migrated)
+    }).await.map_err(|e| e.to_string())??;
+    host.set_vehicle_profiles(central)?;
     drop(learning_guard);
     runtime.start(pid, process_started_at_100ns, audio_capture_allowed)?;
     runtime.snapshot()
@@ -817,6 +850,7 @@ fn rollback_after_persist_failure(
 async fn label_fivem_vehicle(
     app: tauri::AppHandle,
     runtime: State<'_, games::telemetry_runtime::FiveMTelemetryRuntime>,
+    host: State<'_, learning_host::LearningHost>,
     label: String,
 ) -> Result<usize, String> {
     // Serialize labeling with telemetry stop/start and audio-consent changes.
@@ -824,24 +858,27 @@ async fn label_fivem_vehicle(
     // telemetry lifecycle first, then the learning-store mutation lock.
     let _telemetry_guard = GTA_TELEMETRY_LIFECYCLE_LOCK.lock().await;
     let _learning_guard = GTA_LEARNING_STORE_LOCK.lock().await;
-    // Resolve the persistence destination before mutating the in-memory model.
+    // Persist the central profile store transactionally; retain the old FiveM
+    // file untouched so a rollback to the legacy implementation remains possible.
     let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
-    let previous_store = runtime.learning_store()?;    let runtime_for_learning = runtime.inner().clone();
+    let previous_store = host.vehicle_profiles()?;
+    let runtime_for_learning = runtime.inner().clone();
     let store = tauri::async_runtime::spawn_blocking(move || runtime_for_learning.label_current_vehicle(&label))
         .await.map_err(|e| e.to_string())??;
-    let profile_count = store.self_store.profiles.len() + store.ambient_store.profiles.len();    let persist_result = tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+    let profile_count = store.profiles.len();
+    let persist_result = tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let target = dir.join("fivem_vehicle_profiles.json");
+        let target = dir.join("learning_vehicle_profiles_v1.json");
         let raw = serde_json::to_vec_pretty(&store).map_err(|e| e.to_string())?;
         write_file_atomically(&target, &raw)
     })
     .await
-    .map_err(|error| format!("Fahrzeug-Lernpersistenz-Task fehlgeschlagen: {error}"))
+    .map_err(|error| format!("Zentrale Fahrzeug-Lernpersistenz fehlgeschlagen: {error}"))
     .and_then(|result| result);
     rollback_after_persist_failure(
-        "Fahrzeug-Lernprofil konnte nicht gespeichert werden",
+        "Zentrales Fahrzeug-Lernprofil konnte nicht gespeichert werden",
         persist_result,
-        || runtime.set_learning_store(previous_store),
+        || host.set_vehicle_profiles(previous_store),
     )?;
     Ok(profile_count)
 }
