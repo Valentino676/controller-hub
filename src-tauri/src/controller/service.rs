@@ -214,12 +214,14 @@ fn record_haptic_completion(
     completion: HapticOutputCompletion,
     pending_feedback: &Arc<Mutex<Option<PendingHapticFeedback>>>,
     learning_enabled: &AtomicBool,
+    learning_ingress: Option<&LearningIngress>,
 ) {
     // The latest correlated completion is kept briefly for an explicit rating.
     // Re-check consent while holding the mailbox lock so disabling cannot race
     // with a late completion and resurrect a feedback candidate.
     let mut pending_feedback = pending_feedback.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let pending = if learning_enabled.load(Ordering::Acquire) {
+    let haptic_module_enabled = learning_ingress.map_or(true, |ingress| ingress.module_enabled(crate::learning_types::LearningModuleId::Haptic));
+    let pending = if learning_enabled.load(Ordering::Acquire) && haptic_module_enabled {
         completion.learning_context.map(|context| PendingHapticFeedback {
             request_id: completion.request_id,
             game_id: context.game_id,
@@ -286,6 +288,7 @@ impl HapticWorkerHandle {
                                 completion,
                                 &worker_pending_feedback,
                                 &worker_learning_enabled,
+                                worker_learning_ingress.as_ref(),
                             );
                         },
                         HapticWorkerCommand::SetLearningIngress(ingress) => {
@@ -341,6 +344,7 @@ impl HapticWorkerHandle {
                                             completion,
                                             &worker_pending_feedback,
                                             &worker_learning_enabled,
+                                            worker_learning_ingress.as_ref(),
                                         );
                                     },
                                     Ok(HapticWorkerCommand::SetProfile(profile)) => {
@@ -1308,7 +1312,7 @@ mod tests {
     #[test]
     fn successful_hid_completion_waits_for_explicit_feedback() {
         let pending = std::sync::Arc::new(std::sync::Mutex::new(None));
-        super::record_haptic_completion(completion(true, Some(damage_context())), &pending, &std::sync::atomic::AtomicBool::new(true));
+        super::record_haptic_completion(completion(true, Some(damage_context())), &pending, &std::sync::atomic::AtomicBool::new(true), None);
         let item = pending.lock().unwrap();
         assert_eq!(item.as_ref().map(|value| value.request_id), Some(17));
         assert_eq!(item.as_ref().map(|value| value.event_type.as_str()), Some("player.damage"));
@@ -1325,7 +1329,7 @@ mod tests {
     #[test]
     fn disabled_learning_does_not_retain_a_completion_for_feedback() {
         let pending = std::sync::Arc::new(std::sync::Mutex::new(None));
-        super::record_haptic_completion(completion(true, Some(damage_context())), &pending, &std::sync::atomic::AtomicBool::new(false));
+        super::record_haptic_completion(completion(true, Some(damage_context())), &pending, &std::sync::atomic::AtomicBool::new(false), None);
         assert!(pending.lock().unwrap().is_none());
     }
 
@@ -1345,6 +1349,7 @@ mod tests {
             completion(true, Some(damage_context())),
             &service.pending_haptic_feedback,
             &std::sync::atomic::AtomicBool::new(true),
+            None,
         );
         service.submit_haptic_feedback(17, crate::learning_engine::UserFeedback::Positive)
             .expect("explicit feedback should enter learning");
