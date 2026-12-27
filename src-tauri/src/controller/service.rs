@@ -1634,6 +1634,72 @@ mod tests {
         assert!(received.1 < 100_000, "report should be returned without a polling delay");
         assert_eq!(received.2, received_at);
     }
+
+    #[test]
+    fn service_starts_without_a_controller_and_reports_no_stale_device() {
+        let service = ControllerService::new().expect("controller service should start without a device");
+        let state = service.state().expect("service state should be available");
+        assert!(state.devices.is_empty(), "no USB controller must not be reported as connected");
+        assert!(state.input.is_none(), "no controller must not expose input values");
+        let snapshot = super::snapshot_from_state(&state);
+        assert!(!snapshot.connected);
+        assert_eq!(snapshot.name, None);
+        assert_eq!(snapshot.battery_percent, None);
+    }
+
+    #[test]
+    fn controller_service_can_be_started_and_stopped_repeatedly() {
+        // Exercise the real worker ownership and Drop/join path repeatedly.
+        // Hardware discovery is intentionally not mocked: this validates
+        // service lifecycle and shutdown without requiring a physical controller.
+        for _ in 0..5 {
+            let service = ControllerService::new().expect("controller service should start");
+            let clone = service.clone();
+            assert!(service.state().is_ok());
+            assert!(clone.state().is_ok());
+            drop(clone);
+            drop(service);
+        }
+    }
+
+    #[test]
+    fn disconnect_snapshot_does_not_retain_input_or_battery_state() {
+        let connected = super::ControllerState {
+            devices: vec![super::DetectedController {
+                name: "DualSense".into(),
+                model: "DualSense".into(),
+                connection: super::ConnectionType::Usb,
+                transport: "USB".into(),
+                vendor_id: 0x054c,
+                product_id: 0x0ce6,
+                interface_number: 0,
+            }],
+            input: Some(super::ControllerInput {
+                battery_percent: Some(80),
+                charging: Some(true),
+                ..super::ControllerInput::neutral()
+            }),
+            last_error: None,
+        };
+        let connected_snapshot = super::snapshot_from_state(&connected);
+        assert!(connected_snapshot.connected);
+        assert_eq!(connected_snapshot.battery_percent, Some(80));
+
+        let disconnected = super::ControllerState {
+            devices: Vec::new(),
+            input: None,
+            last_error: None,
+        };
+        let disconnected_snapshot = super::snapshot_from_state(&disconnected);
+        assert!(!disconnected_snapshot.connected);
+        assert_eq!(disconnected_snapshot.name, None);
+        assert_eq!(disconnected_snapshot.battery_percent, None);
+        assert_eq!(disconnected_snapshot.charging, None);
+        assert!(!disconnected_snapshot.capabilities.buttons);
+        assert!(!disconnected_snapshot.capabilities.sticks);
+        assert!(!disconnected_snapshot.capabilities.triggers);
+    }
+
 }
 
 #[cfg(all(test, target_os = "windows"))]
