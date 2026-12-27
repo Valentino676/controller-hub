@@ -372,6 +372,27 @@ mod profile_route_tests {
     }
 
     #[test]
+    fn multiple_processes_for_one_profile_keep_the_unique_profile_route() {
+        let profile = GameProfile {
+            id: "one-game".into(),
+            display_name: "One Game".into(),
+            executable_names: vec!["game.exe".into(), "game-helper.exe".into()],
+            preferred_strategy: "compatibility".into(),
+            deadzone_left: 0.08,
+            deadzone_right: 0.08,
+            invert_x: false,
+            invert_y: false,
+            audio_capture_enabled: false,
+        };
+        let profiles = vec![profile];
+        let executables = vec!["game.exe".into(), "game-helper.exe".into()];
+        let target = resolve_compatibility_target_for_processes(&profiles, &executables, true);
+        let target = reject_ambiguous_active_profiles(&profiles, &executables, target)
+            .expect("one active profile should resolve");
+        assert_eq!(target.strategy, InputStrategy::XInputCompatibility);
+    }
+
+    #[test]
     fn native_first_profile_blocks_unverified_xinput() {
         let decision = profile_fallback_decision(&profile("native_first"), true);
         assert_eq!(decision.strategy, InputStrategy::Unsupported);
