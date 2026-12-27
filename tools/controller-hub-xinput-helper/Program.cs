@@ -431,7 +431,7 @@ internal static class Program
         generation = null;
         var offset = hasGeneration ? 1 : 0;
         if ((parts.Length != 5 && parts.Length != 6) || parts[0] != "CONFIG" ||
-            (hasGeneration && !ulong.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var parsedGeneration)) ||
+            (hasGeneration && !ulong.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out _)) ||
             !float.TryParse(parts[1 + offset], NumberStyles.Float, CultureInfo.InvariantCulture, out var left) ||
             !float.TryParse(parts[2 + offset], NumberStyles.Float, CultureInfo.InvariantCulture, out var right) ||
             (parts[3 + offset] != "0" && parts[3 + offset] != "1") ||
@@ -584,6 +584,9 @@ internal static class Program
             return Fail("Profil-Deadzone oder X/Y-Invertierung wird falsch dekodiert bzw. angewendet.");
         try { _ = ParseMappingConfiguration("CONFIG:1.2:0.1:0:0"); return Fail("Ungültige Profil-Deadzone wurde akzeptiert."); }
         catch (InvalidDataException) { }
+        var acknowledgedMapping = ParseMappingConfiguration("CONFIG:42:0.20:0.30:1:0", out var generation);
+        if (generation != 42 || acknowledgedMapping != new MappingConfiguration(0.20f, 0.30f, true, false))
+            return Fail("Profilkonfigurations-Generation wurde nicht korrekt dekodiert.");
 
         var report = new byte[ReportLength];
         report[0] = 0x01;
