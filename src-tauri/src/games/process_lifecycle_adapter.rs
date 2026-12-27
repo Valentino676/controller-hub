@@ -66,6 +66,15 @@ impl ProcessLifecycleTracker {
         changes
     }
 
+    /// Apply only complete process snapshots. Errors leave the last confirmed
+    /// active set untouched so transient access failures cannot emit false exits.
+    pub fn update_if_complete(
+        &mut self,
+        snapshot: Result<Vec<ProcessIdentity>, String>,
+    ) -> Result<Vec<ProcessLifecycleChange>, String> {
+        snapshot.map(|processes| self.update(processes))
+    }
+
     pub fn into_adapter_inputs(
         &mut self,
         changes: impl IntoIterator<Item = ProcessLifecycleChange>,
@@ -138,6 +147,22 @@ mod tests {
         assert!(tracker.update([process(10, "game.exe")]).is_empty());
         assert_eq!(
             tracker.update([]),
+            vec![ProcessLifecycleChange::Exited(process(10, "game.exe"))],
+        );
+    }
+
+    #[test]
+    fn incomplete_snapshot_preserves_last_confirmed_process_context() {
+        let mut tracker = ProcessLifecycleTracker::default();
+        assert_eq!(
+            tracker.update([process(10, "game.exe")]),
+            vec![ProcessLifecycleChange::Started(process(10, "game.exe"))],
+        );
+
+        assert!(tracker.update_if_complete(Err("simulated access denied".into())).is_err());
+        assert!(tracker.update_if_complete(Ok(vec![process(10, "game.exe")])).unwrap().is_empty());
+        assert_eq!(
+            tracker.update_if_complete(Ok(Vec::new())).unwrap(),
             vec![ProcessLifecycleChange::Exited(process(10, "game.exe"))],
         );
     }
@@ -547,11 +572,18 @@ mod windows_source {
                             .unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
                         // An access-denied/raced configured process makes this
                         // poll incomplete. Keep the last confirmed tracker state.
-                        let Ok(snapshot) = enumerate_processes(&current_allowlist) else {
+                        let Ok(snapshot) = tracker.update_if_complete(
+                            enumerate_processes(&current_allowlist),
+                        ) else {
                             continue;
                         };
+                        // Reuse the already-confirmed tracker snapshot for profile
+                        // rebaselining; incomplete snapshots never reach this point.
                         let current_processes = snapshot.into_iter()
-                            .filter(|process| matches_tracked_executable(&current_allowlist, &process.executable))
+                            .filter_map(|change| match change {
+                                ProcessLifecycleChange::Started(process) => Some(process),
+                                ProcessLifecycleChange::Exited(_) => None,
+                            })
                             .collect::<Vec<_>>();
                         if current_allowlist != active_allowlist {
                             // A profile edit changes what we track; it does not
