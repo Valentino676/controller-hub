@@ -3,7 +3,7 @@
 //! The worker exists only while the user has enabled learning. It sleeps on a
 //! bounded wake channel between event batches and never polls on a timer.
 use crate::learning_engine::{
-    LearningEngine, LearningIngress, ProcessResult, MAX_BATCH_SIZE, MAX_STORE_BYTES,
+    LearningEngine, LearningIngress, ProcessResult, SubmitResult, MAX_BATCH_SIZE, MAX_STORE_BYTES,
 };
 use crate::learning_modules::LearningModuleManager;
 use crate::learning_types::{LearningModelKey, LearningModuleId, LearningObservation};
@@ -106,16 +106,14 @@ impl LearningHost {
     pub fn label_vehicle_profile(
         &self, game_id: &str, adapter_id: &str, role: VehicleProfileRole,
         label: &str, features: [f32; 7], confidence: f32,
-    ) -> Result<VehicleProfileStore, String> {
+    ) -> Result<SubmitResult, String> {
         if !self.module_enabled(LearningModuleId::Vehicle) {
             return Err("Vehicle Learning module is disabled.".into());
         }
-        let mut store = self.inner.vehicle_profiles.lock()
-            .map_err(|_| "Vehicle profile store lock is unavailable".to_string())?;
-        store.label_sample(VehicleProfileScope {
+        let ingress = self.ingress().ok_or("Learning worker is not running.")?;
+        Ok(ingress.submit_vehicle_label(VehicleProfileScope {
             game_id: game_id.to_owned(), adapter_id: adapter_id.to_owned(), role,
-        }, label, features, confidence).map_err(str::to_owned)?;
-        Ok(store.clone())
+        }, label.to_owned(), features, confidence))
     }
 
     pub fn classify_vehicle_profile(
@@ -168,7 +166,9 @@ impl LearningHost {
             *error = None;
         }
 
-        let (mut engine, ingress, receiver) = LearningEngine::new_with_worker_wake();
+        let (mut engine, ingress, receiver) = LearningEngine::new_with_vehicle_profiles(
+            Arc::clone(&self.inner.vehicle_profiles),
+        );
         if let Err(error) = load_store(&mut engine, &store_path) {
             if let Ok(mut last) = self.inner.last_error.lock() {
                 *last = Some(error.clone());
