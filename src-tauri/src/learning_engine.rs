@@ -893,6 +893,9 @@ impl LearningEngine {
             *self.vehicle_profiles.lock().map_err(|_| "vehicle profile store lock failed")? = profiles.clone();
         }
         self.store = parsed;
+        if let Ok(mut proposals) = self.proposals.lock() {
+            proposals.clear();
+        }
         let event_keys: Vec<(LearningModelKey, u64)> = self.store.entries.iter()
             .map(|entry| (entry.model_key.clone(), entry.event_key)).collect();
         for (model_key, event_key) in event_keys {
