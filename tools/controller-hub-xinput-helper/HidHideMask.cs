@@ -23,6 +23,29 @@ internal static class HidHideMask
                (status & DnPresent) != 0;
     }
 
+    // Composite rights such as Modify and FullControl include read bits too.
+    // Testing an ACE with "& FullControl" therefore misclassifies read-only grants.
+    private const FileSystemRights UntrustedWriteRights =
+        FileSystemRights.WriteData |
+        FileSystemRights.AppendData |
+        FileSystemRights.WriteExtendedAttributes |
+        FileSystemRights.WriteAttributes |
+        FileSystemRights.Delete |
+        FileSystemRights.DeleteSubdirectoriesAndFiles |
+        FileSystemRights.ChangePermissions |
+        FileSystemRights.TakeOwnership;
+
+    private static bool HasWritePermissions(FileSystemRights rights) =>
+        (rights & UntrustedWriteRights) != 0;
+
+    public static bool SelfTestWritePermissionMaskIgnoresReadOnlyRights() =>
+        !HasWritePermissions(FileSystemRights.Read) &&
+        !HasWritePermissions(FileSystemRights.ReadAndExecute) &&
+        HasWritePermissions(FileSystemRights.WriteData) &&
+        HasWritePermissions(FileSystemRights.Delete) &&
+        HasWritePermissions(FileSystemRights.ChangePermissions) &&
+        HasWritePermissions(FileSystemRights.TakeOwnership);
+
     private const int MaxRecoveryStateBytes = 64 * 1024;
     private const int MaxRecoveryDevicePaths = 16;
     private sealed record MaskState(string[] AddedDevicePaths, string AppPath, bool AddedApp, bool EnabledCloak)
@@ -72,15 +95,10 @@ internal static class HidHideMask
             new(WellKnownSidType.LocalSystemSid, null),
             new SecurityIdentifier("S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464")
         };
-        const FileSystemRights writeRights =
-            FileSystemRights.Write | FileSystemRights.Modify | FileSystemRights.FullControl |
-            FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership;
-        foreach (FileSystemAccessRule rule in security.GetAccessRules(true, true, typeof(SecurityIdentifier)))
-        {
             if (rule.AccessControlType == AccessControlType.Allow &&
                 rule.IdentityReference is SecurityIdentifier sid &&
                 !trustedWriters.Contains(sid) &&
-                (rule.FileSystemRights & writeRights) != 0)
+                HasWritePermissions(rule.FileSystemRights))
                 throw new InvalidOperationException(
                     "HidHide-Recovery-Verzeichnis erlaubt einem normalen Benutzer Schreibzugriff.");
         }
@@ -189,16 +207,10 @@ internal static class HidHideMask
             new(WellKnownSidType.LocalSystemSid, null),
             new SecurityIdentifier("S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464")
         };
-        const FileSystemRights writeRights =
-            FileSystemRights.Write | FileSystemRights.Modify | FileSystemRights.FullControl |
-            FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership |
-            FileSystemRights.Delete | FileSystemRights.DeleteSubdirectoriesAndFiles |
-            FileSystemRights.CreateFiles | FileSystemRights.CreateDirectories;
 
         static void RejectUntrustedWriteRules(
             AuthorizationRuleCollection rules,
             HashSet<SecurityIdentifier> trustedWriters,
-            FileSystemRights forbiddenRights,
             string description)
         {
             foreach (FileSystemAccessRule rule in rules)
@@ -206,7 +218,7 @@ internal static class HidHideMask
                 if (rule.AccessControlType == AccessControlType.Allow &&
                     rule.IdentityReference is SecurityIdentifier sid &&
                     !trustedWriters.Contains(sid) &&
-                    (rule.FileSystemRights & forbiddenRights) != 0)
+                    HasWritePermissions(rule.FileSystemRights))
                     throw new InvalidOperationException(
                         $"Controller-Hub-{description} ist für normale Benutzer beschreibbar.");
             }
@@ -218,7 +230,7 @@ internal static class HidHideMask
             .GetAccessControl(AccessControlSections.Access);
         RejectUntrustedWriteRules(
             fileSecurity.GetAccessRules(true, true, typeof(SecurityIdentifier)),
-            trustedWriters, writeRights, "Programmdatei");
+            trustedWriters, "Programmdatei");
 
         var currentDirectory = new DirectoryInfo(Path.GetDirectoryName(fullPath)!);
         while (currentDirectory is not null)
@@ -230,7 +242,7 @@ internal static class HidHideMask
                 .GetAccessControl(AccessControlSections.Access);
             RejectUntrustedWriteRules(
                 directorySecurity.GetAccessRules(true, true, typeof(SecurityIdentifier)),
-                trustedWriters, writeRights, "Installationsverzeichnis");
+                trustedWriters, "Installationsverzeichnis");
 
             if (string.Equals(
                 Path.GetFullPath(currentDirectory.FullName).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
@@ -296,15 +308,10 @@ internal static class HidHideMask
             new(WellKnownSidType.LocalSystemSid, null),
             new SecurityIdentifier("S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464")
         };
-        const FileSystemRights writeRights =
-            FileSystemRights.Write | FileSystemRights.Modify | FileSystemRights.FullControl |
-            FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership;
-        foreach (FileSystemAccessRule rule in security.GetAccessRules(true, true, typeof(SecurityIdentifier)))
-        {
             if (rule.AccessControlType == AccessControlType.Allow &&
                 rule.IdentityReference is SecurityIdentifier sid &&
                 !trustedWriters.Contains(sid) &&
-                (rule.FileSystemRights & writeRights) != 0)
+                HasWritePermissions(rule.FileSystemRights))
                 throw new InvalidOperationException(
                     "HidHide-Recovery-Datei erlaubt einem normalen Benutzer Schreibzugriff.");
         }
