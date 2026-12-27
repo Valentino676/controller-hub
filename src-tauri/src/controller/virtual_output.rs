@@ -237,6 +237,7 @@ struct ProfileMappingMailboxState {
     next_generation: u64,
     pending: Option<(u64, ProfileMapping)>,
     acknowledged_generation: u64,
+    failure: Option<String>,
 }
 
 impl ProfileMappingMailbox {
@@ -266,10 +267,12 @@ impl ProfileMappingMailbox {
         let state = (self.0).0.lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let (state, result) = (self.0).1.wait_timeout_while(state, timeout, |state| {
-            state.acknowledged_generation < generation
+            state.acknowledged_generation < generation && state.failure.is_none()
         }).unwrap_or_else(|poisoned| poisoned.into_inner());
         if state.acknowledged_generation >= generation {
             Ok(())
+        } else if let Some(error) = &state.failure {
+            Err(format!("XInput-Profilübergabe abgebrochen: {error}"))
         } else if result.timed_out() {
             Err(format!("Der XInput-Helper hat die Profilkonfiguration {generation} nicht innerhalb des Zeitlimits bestätigt."))
         } else {
@@ -1341,6 +1344,7 @@ fn stream_dualsense(
         if let Some((generation, mapping)) = mapping_updates.take_latest() {
             if let Err(error) = pipe.write_all(&mapping.control_frame(generation)) {
                 crate::diagnostics::record_async("xinput_bridge", &format!("profile_update_pipe_failed: {error}"));
+                mapping_updates.fail(format!("Profilkonfiguration konnte nicht geschrieben werden: {error}"));
                 if let Some(sender) = ready_sender.take() {
                     let _ = sender.send(Err(format!("Profilaktualisierung konnte nicht an den XInput-Helper übertragen werden: {error}")));
                 }
@@ -1349,6 +1353,7 @@ fn stream_dualsense(
         }
         if let Err(error) = poll_helper_rumble(&mut pipe, &controller, &mapping_updates) {
             crate::diagnostics::record_async("xinput_bridge", &format!("helper_rumble_pipe_failed: {error}"));
+            mapping_updates.fail(format!("Helper-Rückkanal ausgefallen: {error}"));
             if let Some(sender) = ready_sender.take() {
                 let _ = sender.send(Err(format!("Rumble-Rückkanal des XInput-Helfers ist ausgefallen: {error}")));
             }
@@ -1420,6 +1425,7 @@ fn stream_dualsense(
     neutral[8] = 0x08;
     let _ = pipe.write_all(&neutral);
     let _ = controller.forward_game_rumble(0, 0);
+    mapping_updates.fail("XInput-Stream wurde beendet, bevor die Profiländerung bestätigt wurde.".into());
 }
 
 fn parse_helper_rumble_line(line: &str) -> Option<(u8, u8)> {
