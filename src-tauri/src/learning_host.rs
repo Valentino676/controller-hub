@@ -312,12 +312,11 @@ fn run_worker(
     last_error: Arc<Mutex<Option<String>>>,
 ) {
     let mut paused = false;
+    let mut dirty = false;
+    let mut last_persist = std::time::Instant::now();
+    const AUTOSAVE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
 
     // Establish the thread CPU baseline before the first event can be processed.
-    // A one-time 100 ms settling interval avoids dividing the first tiny work burst
-    // by an almost-zero startup window. After this, the worker blocks on event wakes.
-    // Use a non-zero limit so the measured processor actually takes its first CPU sample.
-    // An empty queue still means no observations are processed during this baseline call.
     match engine.process_pending_measured(1) {
         ProcessResult::Processed(0) => {}
         ProcessResult::ResourceLimitReached | ProcessResult::InvalidResourceSample | ProcessResult::Paused => {
@@ -329,33 +328,64 @@ fn run_worker(
         thread::sleep(std::time::Duration::from_millis(100));
     }
 
-    'worker: while !paused && receiver.recv().is_ok() {
-        if stop.load(Ordering::Acquire) {
-            break;
+    // The worker blocks on the wake channel. A 30-second timeout is used only
+    // for dirty-model autosave; it is not an event polling loop. Busy sessions
+    // also check elapsed time after each drained batch so continuous input does
+    // not postpone persistence indefinitely.
+    'worker: while !paused {
+        match receiver.recv_timeout(AUTOSAVE_INTERVAL) {
+            Ok(()) => {
+                if stop.load(Ordering::Acquire) {
+                    break;
+                }
+                let mut first_attempt = true;
+                loop {
+                    match engine.process_pending_measured(MAX_BATCH_SIZE) {
+                        ProcessResult::Processed(count) if count == MAX_BATCH_SIZE => {
+                            dirty = true;
+                            continue;
+                        }
+                        ProcessResult::Processed(count) => {
+                            dirty |= count > 0;
+                            break;
+                        }
+                        ProcessResult::QueueBusy => break,
+                        ProcessResult::ResourceLimitReached
+                        | ProcessResult::InvalidResourceSample
+                        | ProcessResult::Paused => {
+                            paused = true;
+                            break 'worker;
+                        }
+                        ProcessResult::Disabled => break 'worker,
+                    }
+                    if first_attempt {
+                        first_attempt = false;
+                        // One retry handles a coalesced wake racing with a producer.
+                        if engine.pending_observation_count_for_worker() > 0 {
+                            continue;
+                        }
+                    }
+                    break;
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
         }
 
-        // A coalesced wake may arrive after the queue was already drained.
-        // Retry one zero-result once so a concurrent producer cannot strand work.
-        let mut first_attempt = true;
-        loop {
-            if stop.load(Ordering::Acquire) {
-                break 'worker;
-            }
-            match engine.process_pending_measured(MAX_BATCH_SIZE) {
-                ProcessResult::Processed(count) if count == MAX_BATCH_SIZE => continue,
-                ProcessResult::Processed(0) if first_attempt => {
-                    first_attempt = false;
-                    continue;
+        if dirty && last_persist.elapsed() >= AUTOSAVE_INTERVAL {
+            if let Err(error) = persist_store(&engine, &store_path) {
+                engine.set_enabled(false);
+                if let Ok(mut last) = last_error.lock() {
+                    *last = Some(format!("Learning autosave failed: {error}"));
                 }
-                ProcessResult::Processed(_) | ProcessResult::QueueBusy => break,
-                ProcessResult::ResourceLimitReached
-                | ProcessResult::InvalidResourceSample
-                | ProcessResult::Paused => {
-                    paused = true;
-                    break 'worker;
-                }
-                ProcessResult::Disabled => break 'worker,
+                state.store(HOST_ERROR, Ordering::Release);
+                return;
             }
+            dirty = false;
+            last_persist = std::time::Instant::now();
+        }
+        if stop.load(Ordering::Acquire) {
+            break;
         }
     }
 
