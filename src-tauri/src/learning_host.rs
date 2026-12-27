@@ -549,7 +549,7 @@ mod tests {
         load_store(&mut restored, &path).unwrap();
         let persisted: serde_json::Value =
             serde_json::from_slice(&restored.export_store().unwrap()).unwrap();
-        let profiles = persisted["vehicle_profiles"]["profiles"].as_array().unwrap();
+        let profiles = persisted["vehicleProfiles"]["profiles"].as_array().unwrap();
         assert_eq!(profiles.len(), 1);
         assert_eq!(profiles[0]["label"], "Shutdown Coupe");
         assert_eq!(profiles[0]["scope"]["gameId"], "gta-v");
