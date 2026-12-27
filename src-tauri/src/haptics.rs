@@ -84,6 +84,8 @@ pub enum EnqueueResult {
 pub struct HapticLearningContext {
     pub event_type: String,
     pub effective_confidence: f32,
+    /// Conservative cap learned only from repeated successful, positively rated deliveries.
+    pub learned_intensity_cap: Option<f32>,
 }
 
 /// One selected event and its exact output decision. The context travels with
@@ -164,6 +166,7 @@ impl HapticEngine {
                 || !context.event_type.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-')
                 || !context.effective_confidence.is_finite()
                 || !(0.0..=1.0).contains(&context.effective_confidence)
+                || context.learned_intensity_cap.is_some_and(|cap| !cap.is_finite() || !(0.0..=1.0).contains(&cap))
         }) {
             return EnqueueResult::InvalidContext;
         }
@@ -246,7 +249,8 @@ impl HapticEngine {
         self.pending.clear();
         let event = queued.event;
         let learning_context = queued.learning_context;
-        let scaled = (event.intensity * self.profile.intensity).clamp(0.0, 1.0);
+        let learned_cap = learning_context.as_ref().and_then(|context| context.learned_intensity_cap).unwrap_or(1.0);
+        let scaled = (event.intensity * self.profile.intensity).clamp(0.0, 1.0).min(learned_cap);
         if scaled < self.profile.minimum_intensity {
             return Some(HapticDecision {
                 output: HapticOutput::SILENT,
@@ -323,6 +327,7 @@ mod tests {
         let context = HapticLearningContext {
             event_type: "combat.impact".into(),
             effective_confidence: 0.9,
+            learned_intensity_cap: None,
         };
         assert_eq!(
             engine.push_correlated(
@@ -344,10 +349,12 @@ mod tests {
         let low_context = HapticLearningContext {
             event_type: "world.impact".into(),
             effective_confidence: 0.8,
+            learned_intensity_cap: None,
         };
         let high_context = HapticLearningContext {
             event_type: "player.damage".into(),
             effective_confidence: 0.95,
+            learned_intensity_cap: None,
         };
         assert_eq!(
             engine.push_correlated(event(HapticEventKind::Impact, 0.7, 10), Some(low_context), 10),
@@ -401,6 +408,7 @@ mod tests {
                 Some(HapticLearningContext {
                     event_type: "movement.landing".into(),
                     effective_confidence: 0.88,
+                    learned_intensity_cap: None,
                 }),
                 15,
             ),
