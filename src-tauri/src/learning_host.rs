@@ -78,6 +78,14 @@ impl LearningHost {
         self.inner.modules.admit(observation)
     }
 
+    /// Admit and enqueue a typed observation through the same bounded worker used
+    /// by Haptic Learning. The producer never performs model updates itself.
+    pub fn submit_observation(&self, observation: LearningObservation) -> Result<crate::learning_engine::SubmitResult, &'static str> {
+        let model_key = self.admit_observation(&observation)?;
+        let ingress = self.ingress().ok_or("Learning worker is not running.")?;
+        Ok(ingress.submit_typed(observation, &model_key))
+    }
+
     pub fn state_label(&self) -> &'static str {
         match self.inner.state.load(Ordering::Acquire) {
             HOST_ENABLED => "enabled",

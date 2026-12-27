@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::collections::VecDeque;
 use std::sync::{mpsc::{sync_channel, Receiver, SyncSender}, Arc, Mutex, TryLockError};
 use std::time::Instant;
+use crate::learning_types::{LearningModelKey, LearningObservation};
 
 pub const MAX_PENDING_OBSERVATIONS: usize = 64;
 const MAX_EVENT_TYPE_BYTES: usize = 96;
@@ -185,11 +186,27 @@ struct ModelEntry {
 pub struct LearningStore {
     schema_version: u32,
     entries: Vec<ModelEntry>,
+    #[serde(default)]
+    typed_entries: Vec<TypedModelEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct TypedModelEntry {
+    model_key: LearningModelKey,
+    event_key: u64,
+    total_samples: u32,
+    confidence_ema: f32,
+    quality_ema: f32,
 }
 
 impl Default for LearningStore {
     fn default() -> Self {
-        Self { schema_version: 2, entries: Vec::with_capacity(MAX_MODEL_ENTRIES) }
+        Self {
+            schema_version: 2,
+            entries: Vec::with_capacity(MAX_MODEL_ENTRIES),
+            typed_entries: Vec::with_capacity(MAX_MODEL_ENTRIES),
+        }
     }
 }
 
@@ -201,6 +218,11 @@ struct Observation {
     quality_score: f32,
     dispatch_latency_ms: f32,
     positive_confirmation: bool,
+}
+
+enum QueuedObservation {
+    Haptic(Observation),
+    Typed(LearningObservation),
 }
 
 /// Fixed-size CPU accounting for the dedicated learning worker. Windows thread
@@ -370,7 +392,7 @@ fn current_thread_cpu_usage() -> Option<(u32, u64)> {
 
 #[derive(Clone)]
 pub struct LearningIngress {
-    queue: Arc<Mutex<VecDeque<Observation>>>,
+    queue: Arc<Mutex<VecDeque<QueuedObservation>>>,
     state: Arc<AtomicU8>,
     wake: SyncSender<()>,
 }
@@ -395,6 +417,42 @@ impl LearningIngress {
             Ok(mut queue) => queue.clear(),
             Err(poisoned) => poisoned.into_inner().clear(),
         }
+    }
+
+    /// Submit a validated, game-scoped observation from an enabled learning module.
+    /// The full payload is bounded by the shared queue and processed only on the
+    /// existing low-priority worker.
+    pub fn submit_typed(&self, observation: LearningObservation, model_key: &LearningModelKey) -> SubmitResult {
+        match self.state.load(Ordering::Acquire) {
+            STATE_DISABLED => return SubmitResult::Disabled,
+            STATE_PAUSED_BY_BUDGET => return SubmitResult::Paused,
+            _ => {}
+        }
+        if observation.validate().is_err()
+            || LearningModelKey::from_game(&observation.game, observation.module_id) != *model_key
+        {
+            return SubmitResult::InvalidEvent;
+        }
+        if observation.confidence < MIN_EVENT_CONFIDENCE || observation.quality < MIN_EVENT_CONFIDENCE {
+            return SubmitResult::LowConfidence;
+        }
+        let mut queue = match self.queue.try_lock() {
+            Ok(queue) => queue,
+            Err(TryLockError::WouldBlock) => return SubmitResult::QueueBusy,
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        };
+        match self.state.load(Ordering::Acquire) {
+            STATE_DISABLED => return SubmitResult::Disabled,
+            STATE_PAUSED_BY_BUDGET => return SubmitResult::Paused,
+            _ => {}
+        }
+        if queue.len() >= MAX_PENDING_OBSERVATIONS {
+            return SubmitResult::QueueFull;
+        }
+        queue.push_back(QueuedObservation::Typed(observation));
+        drop(queue);
+        let _ = self.wake.try_send(());
+        SubmitResult::Queued
     }
 
     /// Submit only after the universal Event Core accepted the event and
@@ -426,14 +484,14 @@ impl LearningIngress {
             return SubmitResult::InvalidOutcome;
         }
 
-        let observation = Observation {
+        let observation = QueuedObservation::Haptic(Observation {
             event_key: stable_event_key(event_type),
             confidence: effective_confidence,
             applied_intensity: outcome.applied_intensity,
             quality_score: outcome.quality_score(),
             dispatch_latency_ms: outcome.technical.dispatch_latency_ms,
             positive_confirmation: outcome.has_positive_confirmation(),
-        };
+        });
         let mut queue = match self.queue.try_lock() {
             Ok(queue) => queue,
             Err(TryLockError::WouldBlock) => return SubmitResult::QueueBusy,
@@ -577,7 +635,7 @@ impl LearningEngine {
         }
 
         let limit = max_items.min(MAX_BATCH_SIZE);
-        let mut batch = [None; MAX_BATCH_SIZE];
+        let mut batch: [Option<QueuedObservation>; MAX_BATCH_SIZE] = std::array::from_fn(|_| None);
         let mut processed = 0;
         let mut queue = match self.queue.try_lock() {
             Ok(queue) => queue,
@@ -590,8 +648,11 @@ impl LearningEngine {
             processed += 1;
         }
         drop(queue);
-        for observation in batch[..processed].iter().flatten().copied() {
-            self.update_model(observation);
+        for observation in batch[..processed].iter_mut().filter_map(Option::take) {
+            match observation {
+                QueuedObservation::Haptic(haptic) => self.update_model(haptic),
+                QueuedObservation::Typed(typed) => self.update_typed_model(typed),
+            }
         }
         ProcessResult::Processed(processed)
     }
@@ -674,7 +735,7 @@ impl LearningEngine {
         }
         let parsed: LearningStore =
             serde_json::from_slice(bytes).map_err(|_| "learning store is invalid")?;
-        if parsed.schema_version != 2 || parsed.entries.len() > MAX_MODEL_ENTRIES {
+        if parsed.schema_version != 2 || parsed.entries.len() > MAX_MODEL_ENTRIES || parsed.typed_entries.len() > MAX_MODEL_ENTRIES {
             return Err("learning store schema or entry count is unsupported");
         }
         for (index, entry) in parsed.entries.iter().enumerate() {
@@ -691,6 +752,19 @@ impl LearningEngine {
                 return Err("learning store contains invalid model data");
             }
         }
+        for (index, entry) in parsed.typed_entries.iter().enumerate() {
+            entry.model_key.validate()?;
+            if entry.total_samples == 0
+                || !entry.confidence_ema.is_finite()
+                || !(0.0..=1.0).contains(&entry.confidence_ema)
+                || !entry.quality_ema.is_finite()
+                || !(0.0..=1.0).contains(&entry.quality_ema)
+                || parsed.typed_entries[..index].iter().any(|other|
+                    other.model_key == entry.model_key && other.event_key == entry.event_key)
+            {
+                return Err("learning store contains invalid typed model data");
+            }
+        }
         self.store = parsed;
         Ok(())
     }
@@ -698,9 +772,10 @@ impl LearningEngine {
     /// Conservative upper-bound estimate for memory owned by the fixed-capacity
     /// queue and model. The host still supplies the measured worker snapshot.
     pub fn estimated_memory_bytes(&self) -> usize {
-        MAX_PENDING_OBSERVATIONS * size_of::<Observation>()
-            + MAX_MODEL_ENTRIES * size_of::<ModelEntry>()
-            + size_of::<Mutex<VecDeque<Observation>>>()
+        MAX_PENDING_OBSERVATIONS * size_of::<QueuedObservation>()
+            + MAX_MODEL_ENTRIES * (size_of::<ModelEntry>() + size_of::<TypedModelEntry>())
+            + MAX_PENDING_OBSERVATIONS * size_of::<LearningObservation>()
+            + size_of::<Mutex<VecDeque<QueuedObservation>>>()
             + size_of::<AtomicU8>()
             + size_of::<WorkerCpuMonitor>()
             + size_of::<Self>()
@@ -739,6 +814,32 @@ impl LearningEngine {
             entry.successful_samples = entry.successful_samples.saturating_add(1);
         }
 
+    }
+
+    fn update_typed_model(&mut self, observation: LearningObservation) {
+        let model_key = LearningModelKey::from_game(&observation.game, observation.module_id);
+        let event_key = stable_event_key(&observation.context.event_type);
+        let index = match self.store.typed_entries.iter().position(|entry|
+            entry.model_key == model_key && entry.event_key == event_key
+        ) {
+            Some(index) => index,
+            None if self.store.typed_entries.len() < MAX_MODEL_ENTRIES => {
+                self.store.typed_entries.push(TypedModelEntry {
+                    model_key,
+                    event_key,
+                    total_samples: 0,
+                    confidence_ema: 0.0,
+                    quality_ema: 0.0,
+                });
+                self.store.typed_entries.len() - 1
+            }
+            None => return,
+        };
+        let entry = &mut self.store.typed_entries[index];
+        let alpha = 1.0 / (entry.total_samples.min(31) as f32 + 1.0);
+        entry.confidence_ema += alpha * (observation.confidence - entry.confidence_ema);
+        entry.quality_ema += alpha * (observation.quality - entry.quality_ema);
+        entry.total_samples = entry.total_samples.saturating_add(1);
     }
 
     fn pause_and_clear(&mut self) {
