@@ -572,18 +572,11 @@ mod windows_source {
                             .unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
                         // An access-denied/raced configured process makes this
                         // poll incomplete. Keep the last confirmed tracker state.
-                        let Ok(snapshot) = tracker.update_if_complete(
-                            enumerate_processes(&current_allowlist),
-                        ) else {
+                        let Ok(snapshot) = enumerate_processes(&current_allowlist) else {
                             continue;
                         };
-                        // Reuse the already-confirmed tracker snapshot for profile
-                        // rebaselining; incomplete snapshots never reach this point.
                         let current_processes = snapshot.into_iter()
-                            .filter_map(|change| match change {
-                                ProcessLifecycleChange::Started(process) => Some(process),
-                                ProcessLifecycleChange::Exited(_) => None,
-                            })
+                            .filter(|process| matches_tracked_executable(&current_allowlist, &process.executable))
                             .collect::<Vec<_>>();
                         if current_allowlist != active_allowlist {
                             // A profile edit changes what we track; it does not
@@ -594,12 +587,12 @@ mod windows_source {
                             // edits. Refresh session context for both additions
                             // and removals, but do not publish synthetic process
                             // lifecycle events to Event Core for a filter change.
-                            for change in tracker.update(current_processes) {
+                            for change in tracker.update_if_complete(Ok(current_processes)).unwrap_or_default() {
                                 observer(change);
                             }
                             continue;
                         }
-                        let changes = tracker.update(current_processes);
+                        let changes = tracker.update_if_complete(Ok(current_processes)).unwrap_or_default();
                         let now = unix_time_ms();
                         for change in &changes {
                             observer(change.clone());
