@@ -82,6 +82,8 @@ pub enum EnqueueResult {
 /// haptics and learning paths.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HapticLearningContext {
+    pub game_id: String,
+    pub adapter_id: String,
     pub event_type: String,
     pub effective_confidence: f32,
     /// Conservative cap learned only from repeated successful, positively rated deliveries.
@@ -161,7 +163,11 @@ impl HapticEngine {
         now_ms: u64,
     ) -> EnqueueResult {
         if learning_context.as_ref().is_some_and(|context| {
-            context.event_type.is_empty()
+            context.game_id.is_empty() || context.game_id.len() > 64
+                || context.adapter_id.is_empty() || context.adapter_id.len() > 64
+                || !context.game_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-')
+                || !context.adapter_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-')
+                || context.event_type.is_empty()
                 || context.event_type.len() > 96
                 || !context.event_type.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-')
                 || !context.effective_confidence.is_finite()
@@ -325,6 +331,8 @@ mod tests {
     fn correlated_decision_preserves_the_selected_event_context() {
         let mut engine = enabled_engine();
         let context = HapticLearningContext {
+            game_id: "gta-v".into(),
+            adapter_id: "fivem.telemetry".into(),
             event_type: "combat.impact".into(),
             effective_confidence: 0.9,
             learned_intensity_cap: None,
@@ -347,11 +355,15 @@ mod tests {
     fn prioritized_burst_keeps_context_of_the_selected_event_only() {
         let mut engine = enabled_engine();
         let low_context = HapticLearningContext {
+            game_id: "gta-v".into(),
+            adapter_id: "fivem.telemetry".into(),
             event_type: "world.impact".into(),
             effective_confidence: 0.8,
             learned_intensity_cap: None,
         };
         let high_context = HapticLearningContext {
+            game_id: "gta-v".into(),
+            adapter_id: "fivem.telemetry".into(),
             event_type: "player.damage".into(),
             effective_confidence: 0.95,
             learned_intensity_cap: None,
@@ -387,6 +399,8 @@ mod tests {
     fn correlated_context_rejects_invalid_confidence_and_event_types() {
         let mut engine = enabled_engine();
         let invalid = HapticLearningContext {
+            game_id: "gta-v".into(),
+            adapter_id: "fivem.telemetry".into(),
             event_type: "bad event".into(),
             effective_confidence: 0.9,
             learned_intensity_cap: None,
@@ -425,6 +439,8 @@ mod tests {
             correlated.push_correlated(
                 input,
                 Some(HapticLearningContext {
+                    game_id: "gta-v".into(),
+                    adapter_id: "fivem.telemetry".into(),
                     event_type: "movement.landing".into(),
                     effective_confidence: 0.88,
                     learned_intensity_cap: None,
