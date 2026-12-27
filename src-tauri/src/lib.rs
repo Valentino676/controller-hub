@@ -857,15 +857,34 @@ fn rollback_after_persist_failure(
 #[cfg(all(target_os = "windows", feature = "fivem-telemetry"))]
 #[tauri::command]
 async fn label_fivem_vehicle(
+    app: tauri::AppHandle,
     runtime: State<'_, games::telemetry_runtime::FiveMTelemetryRuntime>,
     host: State<'_, learning_host::LearningHost>,
+    service: State<'_, controller::ControllerService>,
     label: String,
 ) -> Result<(), String> {
-    // The adapter verifies fresh local telemetry and audio attribution. The
-    // resulting label is queued; only the central low-priority Learning Engine
-    // worker may mutate and persist the vehicle profile model.
+    // The adapter verifies fresh local telemetry and audio attribution. An
+    // explicit label action also starts the central worker when necessary so
+    // the existing FiveM training action remains usable without a separate
+    // preliminary learning-start step.
     let _telemetry_guard = GTA_TELEMETRY_LIFECYCLE_LOCK.lock().await;
+    let _learning_lifecycle_guard = LEARNING_LIFECYCLE_LOCK.lock().await;
+    let host = host.inner().clone();
+    let service = service.inner().clone();
     host.set_module_enabled(learning_types::LearningModuleId::Vehicle, true);
+    if host.state_label() != "enabled" {
+        let store_path = app.path().app_config_dir().map_err(|error| error.to_string())?
+            .join("learning_engine_v2.json");
+        tauri::async_runtime::spawn_blocking(move || {
+            host.set_enabled(true, store_path.clone())?;
+            let ingress = host.ingress().ok_or("Learning host started without an ingress handle")?;
+            if let Err(error) = service.set_learning_ingress(Some(ingress)) {
+                let _ = host.set_enabled(false, store_path);
+                return Err(error);
+            }
+            Ok(())
+        }).await.map_err(|error| format!("Learning worker konnte nicht gestartet werden: {error}"))??;
+    }
     let runtime = runtime.inner().clone();
     let result = tauri::async_runtime::spawn_blocking(move || runtime.label_current_vehicle(&label))
         .await.map_err(|error| error.to_string())??;
