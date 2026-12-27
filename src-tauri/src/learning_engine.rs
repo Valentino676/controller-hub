@@ -717,9 +717,11 @@ impl LearningEngine {
                 QueuedObservation::Haptic(haptic) => self.update_model(haptic),
                 QueuedObservation::Typed(typed) => self.update_typed_model(typed),
                 QueuedObservation::VehicleLabel { scope, label, features, confidence } => {
-                    if let Ok(mut profiles) = self.vehicle_profiles.lock() {
-                        let _ = profiles.label_sample(scope, &label, features, confidence);
-                    }
+                    let mut profiles = match self.vehicle_profiles.lock() {
+                        Ok(profiles) => profiles,
+                        Err(poisoned) => poisoned.into_inner(),
+                    };
+                    let _ = profiles.label_sample(scope, &label, features, confidence);
                 },
             }
         }
@@ -854,6 +856,12 @@ impl LearningEngine {
     /// Conservative upper-bound estimate for memory owned by the fixed-capacity
     /// queue and model. The host still supplies the measured worker snapshot.
     pub fn estimated_memory_bytes(&self) -> usize {
+        let vehicle_profile_bytes = self.vehicle_profiles.lock().map(|store| {
+            store.profiles.iter().map(|profile|
+                size_of::<crate::learning_vehicle::VehicleProfile>()
+                    + profile.label.len() + profile.scope.game_id.len() + profile.scope.adapter_id.len()
+            ).sum::<usize>()
+        }).unwrap_or(MAX_STORE_BYTES);
         MAX_PENDING_OBSERVATIONS * size_of::<QueuedObservation>()
             + MAX_MODEL_ENTRIES * (size_of::<ModelEntry>() + size_of::<TypedModelEntry>())
             + MAX_PENDING_OBSERVATIONS * size_of::<LearningObservation>()
@@ -861,6 +869,7 @@ impl LearningEngine {
             + size_of::<AtomicU8>()
             + size_of::<WorkerCpuMonitor>()
             + size_of::<Self>()
+            + vehicle_profile_bytes
             + 4 * 1024
     }
 
