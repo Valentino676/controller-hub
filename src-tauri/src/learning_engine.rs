@@ -8,7 +8,7 @@
 use serde::{Deserialize, Serialize};
 use std::mem::size_of;
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{mpsc::{sync_channel, Receiver, SyncSender}, Arc, Mutex, TryLockError};
 use std::time::Instant;
 use crate::learning_types::{LearningModelKey, LearningObservation};
@@ -400,12 +400,20 @@ pub struct LearningIngress {
     queue: Arc<Mutex<VecDeque<QueuedObservation>>>,
     state: Arc<AtomicU8>,
     wake: SyncSender<()>,
+    proposals: Arc<Mutex<HashMap<u64, LearningProposal>>>,
 }
 
 impl LearningIngress {
     #[cfg(test)]
     pub(crate) fn pending_observation_count(&self) -> usize {
         self.queue.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).len()
+    }
+
+    /// Return a learned intensity cap only after the engine has collected the
+    /// required number of successful, explicitly positive user ratings.
+    pub fn confirmed_intensity_cap(&self, event_type: &str) -> Option<f32> {
+        let key = stable_event_key(event_type);
+        self.proposals.lock().ok()?.get(&key).map(|proposal| proposal.suggested_intensity)
     }
 
     /// Wake the dedicated host worker after an explicit stop request.
@@ -568,6 +576,7 @@ pub struct LearningEngine {
     store: LearningStore,
     resource_monitor: WorkerCpuMonitor,
     vehicle_profiles: Arc<Mutex<VehicleProfileStore>>,
+    proposals: Arc<Mutex<HashMap<u64, LearningProposal>>>,
 }
 
 impl Default for LearningEngine {
@@ -595,10 +604,12 @@ impl LearningEngine {
         let queue = Arc::new(Mutex::new(VecDeque::with_capacity(MAX_PENDING_OBSERVATIONS)));
         let state = Arc::new(AtomicU8::new(STATE_DISABLED));
         let (wake, receiver) = sync_channel(1);
+        let proposals = Arc::new(Mutex::new(HashMap::with_capacity(MAX_MODEL_ENTRIES)));
         let ingress = LearningIngress {
             queue: Arc::clone(&queue),
             state: Arc::clone(&state),
             wake,
+            proposals: Arc::clone(&proposals),
         };
         let engine = Self {
             queue,
@@ -607,6 +618,7 @@ impl LearningEngine {
             store: LearningStore::default(),
             resource_monitor: WorkerCpuMonitor::default(),
             vehicle_profiles,
+            proposals,
         };
         (engine, ingress, receiver)
     }
@@ -879,7 +891,18 @@ impl LearningEngine {
                 success_alpha * (observation.applied_intensity - entry.successful_intensity_ema);
             entry.successful_samples = entry.successful_samples.saturating_add(1);
         }
+        self.refresh_proposal(observation.event_key);
+    }
 
+    fn refresh_proposal(&self, event_key: u64) {
+        let proposal = self.proposal(event_key);
+        if let Ok(mut proposals) = self.proposals.lock() {
+            if let Some(proposal) = proposal {
+                proposals.insert(event_key, proposal);
+            } else {
+                proposals.remove(&event_key);
+            }
+        }
     }
 
     fn update_typed_model(&mut self, observation: LearningObservation) {
