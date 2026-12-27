@@ -95,7 +95,7 @@ jobs:
         run: npm run tauri build -- --config src-tauri/tauri.conf.json --bundles nsis
 
       - name: Build development FiveM test installer
-        if: github.ref_name == 'dev' || github.base_ref == 'dev' || github.base_ref == 'feature/fivem-enhanced-telemetry-haptics' || github.ref_name == 'feature/fivem-audio-telemetry-prototype' || github.ref_name == 'feature/gta-legacy-vehicle-reference'
+        if: github.ref_name == 'dev' || github.base_ref == 'dev' || github.ref_name == 'feature/universal-learning-data-model' || github.base_ref == 'feature/fivem-enhanced-telemetry-haptics' || github.ref_name == 'feature/fivem-audio-telemetry-prototype' || github.ref_name == 'feature/gta-legacy-vehicle-reference'
         run: npm run tauri build -- --config src-tauri/tauri.fivem-test.conf.json --features fivem-telemetry --bundles nsis
         env:
           VITE_XINPUT_ENABLED: "false"
@@ -120,7 +120,7 @@ jobs:
           retention-days: 14
 
       - name: Upload development FiveM test installer
-        if: github.ref_name == 'dev' || github.base_ref == 'dev' || github.base_ref == 'feature/fivem-enhanced-telemetry-haptics' || github.ref_name == 'feature/fivem-audio-telemetry-prototype' || github.ref_name == 'feature/gta-legacy-vehicle-reference'
+        if: github.ref_name == 'dev' || github.base_ref == 'dev' || github.ref_name == 'feature/universal-learning-data-model' || github.base_ref == 'feature/fivem-enhanced-telemetry-haptics' || github.ref_name == 'feature/fivem-audio-telemetry-prototype' || github.ref_name == 'feature/gta-legacy-vehicle-reference'
         uses: actions/upload-artifact@v4
         with:
           name: controller-hub-dev-fivem-windows-x64
