@@ -1777,6 +1777,28 @@ mod profile_mapping_mailbox_tests {
     use super::{ProfileMapping, ProfileMappingMailbox};
 
     #[test]
+    fn game_profile_is_serialized_into_the_helper_control_frame() {
+        let profile = crate::games::profile::GameProfile {
+            id: "mapping-test".into(),
+            display_name: "Mapping Test".into(),
+            executable_names: vec!["mapping-test.exe".into()],
+            preferred_strategy: "compatibility".into(),
+            deadzone_left: 0.125,
+            deadzone_right: 0.25,
+            invert_x: true,
+            invert_y: false,
+            audio_capture_enabled: false,
+        };
+        let mapping = ProfileMapping::from(&profile);
+        let frame = mapping.control_frame();
+        let payload = std::str::from_utf8(&frame[1..]).unwrap();
+
+        assert_eq!(frame[0], 0x7f);
+        assert!(payload.starts_with("CONFIG:0.125000:0.250000:1:0"));
+        assert!(frame[1 + payload.find('\0').unwrap_or(payload.len())..].iter().all(|byte| *byte == 0));
+    }
+
+    #[test]
     fn rapid_profile_updates_coalesce_to_the_latest_configuration() {
         let mailbox = ProfileMappingMailbox::default();
         mailbox.publish(ProfileMapping {
