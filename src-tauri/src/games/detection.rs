@@ -29,32 +29,37 @@ pub fn detect_running_compatibility_target(
         if name.eq_ignore_ascii_case("gtaiv.exe") || name.eq_ignore_ascii_case("gtaiv_eflc.exe") { 1 }
         else { 2 }
     });
-    let mut target = resolve_compatibility_target_for_processes(
+    let target = resolve_compatibility_target_for_processes(
         profiles,
         &executables,
         backend_available,
     );
-    if let Some(current) = target.as_mut() {
-        let active_profile_count = profiles.iter().filter(|profile| {
-            profile.executable_names.iter().any(|pattern| {
-                !pattern.eq_ignore_ascii_case("steam.exe")
-                    && executables.iter().any(|executable| executable_matches(pattern, executable))
-            })
-        }).count();
-        // A shared XInput route is not enough to choose between distinct
-        // active profiles: their deadzones/inversion settings may differ.
-        // Keep the route disabled rather than silently applying a default or
-        // whichever profile happens to appear first in the store.
-        if active_profile_count > 1
-            && current.strategy == super::compatibility::InputStrategy::XInputCompatibility
-        {
-            current.strategy = super::compatibility::InputStrategy::Unsupported;
-            current.reason = "Mehrere unterstützte Spielprofile sind gleichzeitig aktiv. Die Profilparameter sind nicht eindeutig; XInput bleibt deaktiviert, bis nur ein Profil aktiv ist.".into();
-        }
-    }
-    Ok(target)
+    Ok(reject_ambiguous_active_profiles(profiles, &executables, target))
 }
 
+
+fn reject_ambiguous_active_profiles(
+    profiles: &[GameProfile],
+    executables: &[String],
+    mut target: Option<super::compatibility::RunningCompatibilityTarget>,
+) -> Option<super::compatibility::RunningCompatibilityTarget> {
+    let Some(current) = target.as_mut() else { return target; };
+    let active_profile_count = profiles.iter().filter(|profile| {
+        profile.executable_names.iter().any(|pattern| {
+            !pattern.eq_ignore_ascii_case("steam.exe")
+                && executables.iter().any(|executable| executable_matches(pattern, executable))
+        })
+    }).count();
+    // A shared XInput route is not enough to choose between distinct
+    // active profiles: their deadzones/inversion settings may differ.
+    if active_profile_count > 1
+        && current.strategy == super::compatibility::InputStrategy::XInputCompatibility
+    {
+        current.strategy = super::compatibility::InputStrategy::Unsupported;
+        current.reason = "Mehrere unterstützte Spielprofile sind gleichzeitig aktiv. Die Profilparameter sind nicht eindeutig; XInput bleibt deaktiviert, bis nur ein Profil aktiv ist.".into();
+    }
+    target
+}
 
 fn resolve_compatibility_target_for_processes(
     profiles: &[GameProfile],
@@ -273,7 +278,7 @@ mod compatibility_route_tests {
 
 #[cfg(test)]
 mod profile_route_tests {
-    use super::{profile_fallback_decision, resolve_compatibility_target_for_processes};
+    use super::{profile_fallback_decision, reject_ambiguous_active_profiles, resolve_compatibility_target_for_processes};
     use crate::games::{compatibility::InputStrategy, profile::GameProfile};
 
     fn profile(preferred_strategy: &str) -> GameProfile {
@@ -352,23 +357,16 @@ mod profile_route_tests {
             audio_capture_enabled: false,
         };
         let profiles = vec![first, second];
-        let mut target = resolve_compatibility_target_for_processes(
+        let target = resolve_compatibility_target_for_processes(
             &profiles,
             &["first-game.exe".into(), "second-game.exe".into()],
             true,
+        );
+        let target = reject_ambiguous_active_profiles(
+            &profiles,
+            &["first-game.exe".into(), "second-game.exe".into()],
+            target,
         ).expect("active profiles should be detected");
-        let active_profile_count = profiles.iter().filter(|profile| {
-            profile.executable_names.iter().any(|pattern| {
-                ["first-game.exe", "second-game.exe"].iter()
-                    .any(|executable| super::executable_matches(pattern, executable))
-            })
-        }).count();
-        if active_profile_count > 1
-            && target.strategy == InputStrategy::XInputCompatibility
-        {
-            target.strategy = InputStrategy::Unsupported;
-            target.reason = "Mehrere unterstützte Spielprofile sind gleichzeitig aktiv.".into();
-        }
         assert_eq!(target.strategy, InputStrategy::Unsupported);
         assert!(target.reason.contains("Mehrere unterstützte Spielprofile"));
     }
