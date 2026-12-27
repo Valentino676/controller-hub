@@ -1161,7 +1161,7 @@ Protect-File $resultFile
 
     let escaped_result = result_file.to_string_lossy().replace('\'', "''");
     let script = format!(
-        "$ErrorActionPreference = 'Stop'; try {{ $inner = @'\n{inner}\n'@; $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($inner)); $adminShell = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @('-NoProfile','-NonInteractive','-EncodedCommand',$encoded) -WindowStyle Hidden -Verb RunAs -Wait -PassThru; if ($adminShell.ExitCode -ne 0) {{ throw ('Elevated helper command failed with exit code ' + $adminShell.ExitCode) }}; Get-Content -Raw -LiteralPath '{escaped_result}' | Write-Output }} catch {{ [Console]::Error.WriteLine('START_ERROR: ' + $_.Exception.Message); exit 23 }}"
+        "$ErrorActionPreference = 'Stop'; try {{ [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); $inner = @'\n{inner}\n'@; $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($inner)); $adminShell = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @('-NoProfile','-NonInteractive','-EncodedCommand',$encoded) -WindowStyle Hidden -Verb RunAs -Wait -PassThru; if ($adminShell.ExitCode -ne 0) {{ throw ('Elevated helper command failed with exit code ' + $adminShell.ExitCode) }} }} catch {{ [Console]::Error.WriteLine('START_ERROR: ' + $_.Exception.Message); exit 23 }}"
     );
 
     let output = Command::new(powershell_executable()?)
@@ -1176,10 +1176,14 @@ Protect-File $resultFile
             format!("Erhöhter Helper konnte nicht gestartet werden: {detail}")
         });
     }
-    serde_json::from_slice(&output.stdout).map_err(|error| {
+    // Read the UTF-8 result file directly. Do not pipe JSON through the
+    // unelevated PowerShell process: Windows PowerShell may transcode native
+    // stdout using the active console code page and corrupt non-ASCII text.
+    let result_bytes = std::fs::read(&result_file)
+        .map_err(|error| format!("Ergebnisdatei des erhöhten Helpers konnte nicht gelesen werden: {error}"))?;
+    serde_json::from_slice(&result_bytes).map_err(|error| {
         format!(
-            "Ergebnis des erhöhten Helpers ist ungültig: {error}. stdout={} stderr={}",
-            String::from_utf8_lossy(&output.stdout),
+            "Ergebnis des erhöhten Helpers ist ungültig: {error}. stderr={}",
             String::from_utf8_lossy(&output.stderr)
         )
     })
