@@ -7,7 +7,7 @@ use crate::games::event_core::{AcceptedGameEvent, AdapterDescriptor, AdapterInpu
 use serde_json::json;
 use crate::games::telemetry_runtime::FiveMTelemetryRuntime;
 use crate::learning_host::LearningHost;
-use crate::learning_types::{CombatActionKind, DataSource, EventContext as LearningEventContext, GameIdentity, LearningModuleId, LearningObservation, ObservationData, VehicleAttribution, LEARNING_DATA_SCHEMA_VERSION};
+use crate::learning_types::{CombatActionKind, DataSource, EventContext as LearningEventContext, GameContextKind, GameIdentity, LearningModuleId, LearningObservation, ObservationData, VehicleAttribution, LEARNING_DATA_SCHEMA_VERSION};
 use std::io::{BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{atomic::{AtomicBool, AtomicU64, Ordering}, Arc, Mutex};
@@ -635,6 +635,56 @@ fn ingest_normalized_event(
                 Err(error) => crate::diagnostics::record_async(
                     "game_bridge",
                     &format!("combat_learning_rejected error={error}"),
+                ),
+            }
+        }
+    }
+
+    // Emit only positive context evidence that the FiveM adapter actually
+    // observed. A vehicle.state event confirms in-vehicle context; a damage
+    // event confirms combat context. No exit/on-foot state is inferred.
+    let context_observation = match dispatched.accepted.event.event_type.as_str() {
+        "vehicle.state" => Some((LearningModuleId::GameContext, GameContextKind::InVehicle)),
+        "player.damage" => Some((LearningModuleId::GameContext, GameContextKind::Combat)),
+        _ => None,
+    };
+    if let Some((module_id, context_kind)) = context_observation {
+        if learning_host.module_enabled(module_id) {
+            let event = &dispatched.accepted.event;
+            let observation = LearningObservation {
+                schema_version: LEARNING_DATA_SCHEMA_VERSION,
+                game: GameIdentity {
+                    game_id: event.game_id.clone(),
+                    adapter_id: event.adapter_id.clone(),
+                    adapter_version: "1".into(),
+                },
+                context: LearningEventContext {
+                    event_type: event.event_type.clone(),
+                    session_id: event.context.session_id.clone()
+                        .unwrap_or_else(|| "fivem-bridge".into()),
+                    timestamp_ms: event.occurred_at_unix_ms.unwrap_or(timestamp),
+                    sequence: event.sequence.unwrap_or(sequence),
+                },
+                module_id,
+                source: DataSource::GameAdapter,
+                quality: event.quality.confidence.clamp(0.0, 1.0),
+                confidence: dispatched.accepted.effective_confidence.clamp(0.0, 1.0),
+                data: ObservationData::GameContext {
+                    context: context_kind,
+                    active: true,
+                },
+                feedback: None,
+            };
+            match learning_host.submit_observation(observation) {
+                Ok(crate::learning_engine::SubmitResult::Queued)
+                | Ok(crate::learning_engine::SubmitResult::Disabled) => {}
+                Ok(result) => crate::diagnostics::record_async(
+                    "game_bridge",
+                    &format!("context_learning_not_queued result={result:?}"),
+                ),
+                Err(error) => crate::diagnostics::record_async(
+                    "game_bridge",
+                    &format!("context_learning_rejected error={error}"),
                 ),
             }
         }
