@@ -388,6 +388,7 @@ export default function App() {
     try {
       await invoke("set_learning_module_enabled", { moduleId, enabled: !current.enabled });
       setLearningModules(await invoke<LearningModuleStatus[]>("get_learning_module_status"));
+      if (moduleId === "haptic" && current.enabled) setPendingHapticFeedback(null);
     } catch (error) {
       setLearningModuleMessage("Learning-Modul konnte nicht umgeschaltet werden: " + String(error));
     } finally {
