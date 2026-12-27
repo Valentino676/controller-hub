@@ -413,7 +413,7 @@ impl LearningIngress {
     /// required number of successful, explicitly positive user ratings.
     pub fn confirmed_intensity_cap(&self, event_type: &str) -> Option<f32> {
         let key = stable_event_key(event_type);
-        self.proposals.lock().ok()?.get(&key).map(|proposal| proposal.suggested_intensity)
+        self.proposals.try_lock().ok()?.get(&key).map(|proposal| proposal.suggested_intensity)
     }
 
     /// Wake the dedicated host worker after an explicit stop request.
@@ -863,7 +863,7 @@ impl LearningEngine {
             ).sum::<usize>()
         }).unwrap_or(MAX_STORE_BYTES);
         MAX_PENDING_OBSERVATIONS * size_of::<QueuedObservation>()
-            + MAX_MODEL_ENTRIES * (size_of::<ModelEntry>() + size_of::<TypedModelEntry>())
+            + MAX_MODEL_ENTRIES * (size_of::<ModelEntry>() + size_of::<TypedModelEntry>() + size_of::<LearningProposal>())
             + MAX_PENDING_OBSERVATIONS * size_of::<LearningObservation>()
             + size_of::<Mutex<VecDeque<QueuedObservation>>>()
             + size_of::<AtomicU8>()
@@ -1295,9 +1295,10 @@ mod tests {
         }
         while engine.process_pending_with_snapshot(safe_snapshot(), MAX_BATCH_SIZE) == ProcessResult::Processed(MAX_BATCH_SIZE) {}
         let bytes = engine.export_store().unwrap();
-        let (mut restored, _) = LearningEngine::new_with_ingress();
+        let (mut restored, restored_ingress) = LearningEngine::new_with_ingress();
         restored.import_store(&bytes).unwrap();
         assert!(restored.proposal(stable_event_key("impact")).is_some());
+        assert_eq!(restored_ingress.confirmed_intensity_cap("impact"), Some(0.6));
         assert!(bytes.len() <= MAX_STORE_BYTES);
         assert!(restored.import_store(br#"{"schemaVersion":1,"entries":[]}"#).is_err());
     }
