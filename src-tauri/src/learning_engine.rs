@@ -518,7 +518,7 @@ impl LearningIngress {
 /// The host must invoke process_pending_measured from one dedicated low-priority
 /// worker thread before any model update is allowed.
 pub struct LearningEngine {
-    queue: Arc<Mutex<VecDeque<Observation>>>,
+    queue: Arc<Mutex<VecDeque<QueuedObservation>>>,
     ingress: LearningIngress,
     state: Arc<AtomicU8>,
     store: LearningStore,
@@ -1141,6 +1141,56 @@ mod tests {
         assert!(restored.proposal(stable_event_key("impact")).is_some());
         assert!(bytes.len() <= MAX_STORE_BYTES);
         assert!(restored.import_store(br#"{"schemaVersion":1,"entries":[]}"#).is_err());
+    }
+
+    #[test]
+    fn typed_observations_use_the_central_bounded_worker_and_keep_game_models_separate() {
+        use crate::learning_types::{
+            DataSource, EventContext, GameIdentity, LearningModuleId, LearningObservation,
+            ObservationData, VehicleAttribution, LEARNING_DATA_SCHEMA_VERSION,
+        };
+        let (mut engine, ingress, _receiver) = LearningEngine::new_with_worker_wake();
+        engine.set_enabled(true);
+        let make = |game_id: &str| LearningObservation {
+            schema_version: LEARNING_DATA_SCHEMA_VERSION,
+            game: GameIdentity {
+                game_id: game_id.into(),
+                adapter_id: "fivem".into(),
+                adapter_version: "1.0.0".into(),
+            },
+            context: EventContext {
+                event_type: "vehicle.telemetry".into(),
+                session_id: "session-1".into(),
+                timestamp_ms: 1_700_000_000_000,
+                sequence: 1,
+            },
+            module_id: LearningModuleId::Vehicle,
+            source: DataSource::NativeTelemetry,
+            quality: 0.95,
+            confidence: 0.9,
+            data: ObservationData::Vehicle {
+                speed_mps: Some(20.0),
+                engine_rpm: Some(3_000.0),
+                acceleration_mps2: None,
+                lateral_load: None,
+                vehicle_class: None,
+                attribution: VehicleAttribution::SelfVehicle,
+            },
+            feedback: None,
+        };
+        let first = make("gta5");
+        let second = make("racing-game");
+        let first_key = LearningModelKey::from_game(&first.game, first.module_id);
+        let second_key = LearningModelKey::from_game(&second.game, second.module_id);
+        assert_eq!(ingress.submit_typed(first, &first_key), SubmitResult::Queued);
+        assert_eq!(ingress.submit_typed(second, &second_key), SubmitResult::Queued);
+        assert_eq!(engine.process_pending_with_snapshot(safe_snapshot(), MAX_BATCH_SIZE), ProcessResult::Processed(2));
+        assert_eq!(engine.store.typed_entries.len(), 2);
+        assert_ne!(engine.store.typed_entries[0].model_key, engine.store.typed_entries[1].model_key);
+        let bytes = engine.export_store().unwrap();
+        let (mut restored, _, _) = LearningEngine::new_with_worker_wake();
+        restored.import_store(&bytes).unwrap();
+        assert_eq!(restored.store.typed_entries.len(), 2);
     }
 
     #[test]
