@@ -21,15 +21,29 @@ function loadConfig(path) {
 
 const base = loadConfig('src-tauri/tauri.conf.json');
 const dev = loadConfig('src-tauri/tauri.dev.conf.json');
+const devValidation = loadConfig('src-tauri/tauri.dev-validation.conf.json');
 const release = loadConfig('src-tauri/tauri.release.conf.json');
 const fivemTest = loadConfig('src-tauri/tauri.fivem-test.conf.json');
-const configs = [base, dev, release, fivemTest];
+const configs = [base, dev, devValidation, release, fivemTest];
 
-if (base.identifier !== 'com.controllerhub.desktop' || dev.identifier !== 'com.controllerhub.desktop.dev' || fivemTest.identifier !== dev.identifier) {
+if (
+  base.identifier !== 'com.controllerhub.desktop' ||
+  dev.identifier !== 'com.controllerhub.desktop.dev' ||
+  devValidation.identifier !== dev.identifier ||
+  fivemTest.identifier !== dev.identifier
+) {
   fail('stable and development builds must use distinct, explicitly assigned application identifiers.');
 }
-if (base.productName !== 'Controller Hub' || dev.productName !== 'Controller Hub Dev' || fivemTest.productName !== dev.productName) {
-  fail('stable and development builds must have distinct product names.');
+if (
+  base.productName !== 'Controller Hub' ||
+  dev.productName !== 'Controller Hub Dev' ||
+  devValidation.productName !== dev.productName ||
+  fivemTest.productName !== dev.productName
+) {
+  fail('stable and development builds must use distinct product names.');
+}
+if (devValidation.bundle?.createUpdaterArtifacts !== false) {
+  fail('unsigned development validation config must disable updater artifact signing.');
 }
 
 for (const [index, config] of configs.entries()) {
@@ -92,6 +106,14 @@ if (
   !devEndpoints[0].endsWith('/releases/download/dev/latest.json')
 ) {
   fail('development updater endpoint must target the dedicated HTTPS dev release.');
+}
+
+const devValidationEndpoints = devValidation.plugins?.updater?.endpoints ?? [];
+if (
+  devValidationEndpoints.length !== 1 ||
+  devValidationEndpoints[0] !== devEndpoints[0]
+) {
+  fail('unsigned universal development validation build must use the dedicated dev update endpoint.');
 }
 
 const fivemEndpoints = fivemTest.plugins?.updater?.endpoints ?? [];
