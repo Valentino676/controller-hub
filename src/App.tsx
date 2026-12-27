@@ -193,6 +193,7 @@ export default function App() {
   const [telemetry, setTelemetry] = useState<FiveMTelemetrySnapshot | null>(null);
   const [telemetryMessage, setTelemetryMessage] = useState("");
   const [hudCaptureConsent, setHudCaptureConsent] = useState(false);
+  const [hudCaptureConsentLoaded, setHudCaptureConsentLoaded] = useState(false);
   const [hudCaptureBusy, setHudCaptureBusy] = useState(false);
   const [hudCaptureMessage, setHudCaptureMessage] = useState("");
   const [referenceEdition, setReferenceEdition] = useState<"legacy" | "enhanced">("legacy");
@@ -284,8 +285,15 @@ export default function App() {
     if (!FIVEM_ENABLED) return;
     let mounted = true;
     void invoke<HudCaptureConsent>("get_fivem_hud_capture_consent")
-      .then((consent) => { if (mounted) setHudCaptureConsent(consent.granted); })
-      .catch((error) => { if (mounted) setHudCaptureMessage("HUD-Freigabe konnte nicht geladen werden: " + String(error)); });
+      .then((consent) => {
+        if (mounted) {
+          setHudCaptureConsent(consent.granted);
+          setHudCaptureConsentLoaded(true);
+        }
+      })
+      .catch((error) => {
+        if (mounted) setHudCaptureMessage("HUD-Freigabe konnte nicht geladen werden: " + String(error));
+      });
     return () => { mounted = false; };
   }, []);
 
@@ -1452,7 +1460,7 @@ export default function App() {
                 <p className="tester-footnote">Erfasst ausschließlich ein sichtbares Fenster des verifizierten FiveM-Prozesses über Windows Graphics Capture. Der Windows-Aufnahmehinweis bleibt aktiv. Bilder werden nicht gespeichert. OCR liefert nur Geschwindigkeit, Drehzahl und Gang; es kann weder Fahrersitz noch Self-Learning oder adaptive Trigger freigeben.</p>
                 <div className="settings-row">
                   <div><strong>Lokale HUD-Aufnahme erlauben</strong><span>Deine Freigabe wird lokal gespeichert und kann jederzeit widerrufen werden.</span></div>
-                  <button type="button" className="console-primary-button" disabled={hudCaptureBusy} onClick={() => void updateHudCaptureConsent(!hudCaptureConsent)}>{hudCaptureBusy ? "Bitte warten …" : hudCaptureConsent ? "Freigabe widerrufen" : "Aufnahme freigeben"}</button>
+                  <button type="button" className="console-primary-button" disabled={!hudCaptureConsentLoaded || hudCaptureBusy} onClick={() => void updateHudCaptureConsent(!hudCaptureConsent)}>{!hudCaptureConsentLoaded ? "Freigabestatus wird geladen …" : hudCaptureBusy ? "Bitte warten …" : hudCaptureConsent ? "Freigabe widerrufen" : "Aufnahme freigeben"}</button>
                 </div>
                 <button className="test-action" disabled={!hudCaptureConsent || !telemetry?.running || hudCaptureBusy} onClick={() => void captureHudFrame()}>
                   {hudCaptureBusy ? "FiveM-Fenster wird erfasst …" : "HUD einmal auslesen"}
