@@ -18,7 +18,7 @@ The profile store is validated before use. Process-to-profile matching is case-i
 
 A failed profile or compatibility-target query is not treated as an empty process list. The frontend retains the last confirmed profile and helper route until a complete query succeeds.
 
-The running XInput session uses a one-slot profile mailbox. Rapid updates coalesce to the latest pending mapping instead of creating an unbounded queue. A failed pipe write terminates the stream worker and is surfaced through the helper/session status path.
+The running XInput session uses a one-slot profile mailbox. Rapid updates coalesce to the latest pending mapping instead of creating an unbounded queue. Each live profile update carries a monotonically increasing generation; the elevated helper acknowledges that generation only after parsing and applying the mapping. The caller waits for the matching acknowledgement with a bounded timeout. Pipe failures, helper protocol errors, and stream termination wake pending callers with an explicit failure instead of reporting a successful enqueue.
 
 ## Diagnostics and measurement boundaries
 
