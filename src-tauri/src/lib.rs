@@ -710,7 +710,11 @@ async fn start_fivem_telemetry(
         }
         Ok(migrated)
     }).await.map_err(|e| e.to_string())??;
-    host.set_vehicle_profiles(central)?;
+    // Do not replace an already-loaded model owned by the active Universal
+    // Learning Engine with the older FiveM migration snapshot.
+    if host.vehicle_profiles()?.profiles.is_empty() {
+        host.set_vehicle_profiles(central)?;
+    }
     drop(learning_guard);
     runtime.start(pid, process_started_at_100ns, audio_capture_allowed)?;
     runtime.snapshot()
