@@ -1194,6 +1194,14 @@ mod tests {
     }
 
     #[test]
+    fn legacy_schema_two_store_without_typed_entries_still_imports() {
+        let (mut engine, _) = LearningEngine::new_with_ingress();
+        engine.import_store(br#"{"schemaVersion":2,"entries":[]}"#).unwrap();
+        assert!(engine.store.entries.is_empty());
+        assert!(engine.store.typed_entries.is_empty());
+    }
+
+    #[test]
     fn cpu_peak_window_includes_all_twenty_one_100ms_buckets() {
         let mut monitor = WorkerCpuMonitor::default();
         // At 2.05 s the trailing 2 s overlaps bucket 0 through bucket 20.
