@@ -547,11 +547,10 @@ mod tests {
             adapter_id: "fivem.telemetry".into(),
             role: VehicleProfileRole::SelfVehicle,
         };
-        let profiles = host.label_vehicle_profile(
-            "gta-v", "fivem.telemetry", VehicleProfileRole::SelfVehicle,
-            "Coupe", [0.2; 7], 0.9,
-        ).unwrap();
-        assert_eq!(profiles.profiles.len(), 1);
+        let mut profiles = VehicleProfileStore::default();
+        profiles.label_sample(scope.clone(), "Coupe", [0.2; 7], 0.9).unwrap();
+        host.set_vehicle_profiles(profiles).unwrap();
+        assert_eq!(host.vehicle_profiles().unwrap().profiles.len(), 1);
         assert_eq!(host.classify_vehicle_profile(
             "gta-v", "fivem.telemetry", VehicleProfileRole::SelfVehicle, [0.2; 7]
         ).unwrap().label.as_deref(), Some("Coupe"));
