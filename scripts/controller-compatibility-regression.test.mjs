@@ -26,7 +26,7 @@ test("profile and controller query failures cannot bypass compatibility fail-clo
   const app = await read("src/App.tsx");
   assert.match(app, /get_running_game_profile"\)\.catch\(\(error\) =>/);
   assert.match(app, /get_controller_state"\)\.catch\(\(error\) => \(\{\s*devices: \[\],\s*input: null,/s);
-  assert.match(app, /get_running_compatibility_target"[\s\S]*?\.catch\(\(error\) => \(\{/);
+  assert.match(app, /get_running_compatibility_target"[\s\S]*?\.catch\(\(error\) => \{/);\n  assert.match(app, /compatibilityTargetQueryFailed = true/);\n  assert.match(app, /if \(profileQueryFailed \|\| compatibilityTargetQueryFailed\) return/);
 });
 
 test("FiveM telemetry is stopped independently when its process exits", async () => {
