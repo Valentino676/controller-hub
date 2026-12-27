@@ -64,7 +64,20 @@ impl LearningHost {
         }
     }
 
-    /// Enable or disable one learning module without changing the others.\n    pub fn set_module_enabled(&self, module: LearningModuleId, enabled: bool) {\n        self.inner.modules.set_enabled(module, enabled);\n    }\n\n    pub fn module_enabled(&self, module: LearningModuleId) -> bool {\n        self.inner.modules.is_enabled(module)\n    }\n\n    /// Validate and resolve an observation to its isolated game/module model.\n    pub fn admit_observation(&self, observation: &LearningObservation) -> Result<LearningModelKey, &'static str> {\n        self.inner.modules.admit(observation)\n    }\n\n    pub fn state_label(&self) -> &'static str {
+    /// Enable or disable one learning module without changing the others.
+    pub fn set_module_enabled(&self, module: LearningModuleId, enabled: bool) {
+        self.inner.modules.set_enabled(module, enabled);
+    }
+
+    pub fn module_enabled(&self, module: LearningModuleId) -> bool {
+        self.inner.modules.is_enabled(module)
+    }
+
+    /// Validate and resolve an observation to its isolated game/module model.
+    pub fn admit_observation(&self, observation: &LearningObservation) -> Result<LearningModelKey, &'static str> {
+        self.inner.modules.admit(observation)
+    }
+\n    pub fn state_label(&self) -> &'static str {
         match self.inner.state.load(Ordering::Acquire) {
             HOST_ENABLED => "enabled",
             HOST_PAUSED => "paused",
