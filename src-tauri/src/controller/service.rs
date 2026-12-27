@@ -1321,7 +1321,7 @@ mod tests {
     #[test]
     fn failed_hid_write_can_be_rated_but_is_not_positive_delivery() {
         let pending = std::sync::Arc::new(std::sync::Mutex::new(None));
-        super::record_haptic_completion(completion(false, Some(damage_context())), &pending, &std::sync::atomic::AtomicBool::new(true));
+        super::record_haptic_completion(completion(false, Some(damage_context())), &pending, &std::sync::atomic::AtomicBool::new(true), None);
         let item = pending.lock().unwrap();
         assert_eq!(item.as_ref().map(|value| value.technical.delivered), Some(false));
     }
@@ -1365,6 +1365,7 @@ mod tests {
             completion(true, Some(damage_context())),
             &service.pending_haptic_feedback,
             &std::sync::atomic::AtomicBool::new(true),
+            None,
         );
         assert!(service.submit_haptic_feedback(16, crate::learning_engine::UserFeedback::Positive).is_err());
         assert_eq!(service.pending_haptic_feedback().map(|item| item.request_id), Some(17));
