@@ -1872,6 +1872,20 @@ mod profile_mapping_mailbox_tests {
     }
 
     #[test]
+    fn profile_update_is_released_when_helper_stream_fails() {
+        let mailbox = ProfileMappingMailbox::default();
+        let generation = mailbox.publish(ProfileMapping {
+            left_deadzone: 0.10,
+            right_deadzone: 0.20,
+            invert_x: false,
+            invert_y: false,
+        });
+        mailbox.fail("simulated pipe failure".into());
+        let error = mailbox.wait_for_acknowledgement(generation, Duration::from_millis(5)).unwrap_err();
+        assert!(error.contains("simulated pipe failure"));
+    }
+
+    #[test]
     fn profile_update_times_out_without_helper_acknowledgement() {
         let mailbox = ProfileMappingMailbox::default();
         let generation = mailbox.publish(ProfileMapping {
