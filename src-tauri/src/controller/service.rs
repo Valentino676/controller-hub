@@ -968,7 +968,7 @@ impl HidRuntime {
 
                 // First supported milestone is USB-only. Ignore auxiliary HID
                 // collections and keep only the actual gamepad interface.
-                if !matches!(info.bus_type())
+                if !matches!(info.bus_type(), hidapi::BusType::Usb)
                     || info.usage_page() != 0x01
                     || info.usage() != 0x05
                 {
