@@ -4,6 +4,7 @@ mod controller;
 mod diagnostics;
 mod games;
 mod learning_engine;
+mod learning_vehicle;
 pub mod learning_types;
 pub mod learning_modules;
 mod learning_host;
