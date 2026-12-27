@@ -418,6 +418,9 @@ impl LearningIngress {
     /// Return a learned intensity cap only after the engine has collected the
     /// required number of successful, explicitly positive user ratings.
     pub fn confirmed_intensity_cap(&self, game_id: &str, adapter_id: &str, event_type: &str) -> Option<f32> {
+        if self.modules.as_ref().is_some_and(|modules| !modules.is_enabled(LearningModuleId::Haptic)) {
+            return None;
+        }
         let event_key = stable_event_key(event_type);
         let key = stable_scoped_event_key(game_id, adapter_id, event_key);
         let proposals = self.proposals.try_lock().ok()?;
@@ -426,6 +429,21 @@ impl LearningIngress {
             && proposal.model_key.adapter_id == adapter_id
             && proposal.event_key == event_key)
             .then_some(proposal.suggested_intensity)
+    }
+
+    /// Drop queued observations for a module immediately after the user disables it.
+    pub fn discard_module(&self, module: LearningModuleId) -> usize {
+        let mut queue = match self.queue.lock() {
+            Ok(queue) => queue,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let before = queue.len();
+        queue.retain(|queued| match queued {
+            QueuedObservation::Haptic(observation) => observation.model_key.module_id != module,
+            QueuedObservation::Typed(observation) => observation.module_id != module,
+            QueuedObservation::VehicleLabel { .. } => module != LearningModuleId::Vehicle,
+        });
+        before - queue.len()
     }
 
     /// Wake the dedicated host worker after an explicit stop request.
