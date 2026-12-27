@@ -1336,7 +1336,7 @@ mod tests {
     #[test]
     fn missing_event_context_never_creates_a_feedback_candidate() {
         let pending = std::sync::Arc::new(std::sync::Mutex::new(None));
-        super::record_haptic_completion(completion(true, None), &pending, &std::sync::atomic::AtomicBool::new(true));
+        super::record_haptic_completion(completion(true, None), &pending, &std::sync::atomic::AtomicBool::new(true), None);
         assert!(pending.lock().unwrap().is_none());
     }
 
@@ -1380,6 +1380,7 @@ mod tests {
             completion(true, Some(damage_context())),
             &service.pending_haptic_feedback,
             &std::sync::atomic::AtomicBool::new(true),
+            None,
         );
         assert!(service.pending_haptic_feedback().is_some());
         service.set_learning_ingress(None).unwrap();
@@ -1428,6 +1429,7 @@ mod tests {
             completion(true, Some(damage_context())),
             &service.pending_haptic_feedback,
             &std::sync::atomic::AtomicBool::new(true),
+            None,
         );
         assert!(service.submit_haptic_feedback(17, crate::learning_engine::UserFeedback::Positive).is_err());
         assert_eq!(service.pending_haptic_feedback().map(|item| item.request_id), Some(17));
