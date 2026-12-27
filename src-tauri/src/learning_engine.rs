@@ -915,20 +915,22 @@ impl LearningEngine {
             }
             None => return,
         };
-        let entry = &mut self.store.entries[index];
-        let weighted_quality = (observation.quality_score * observation.confidence).clamp(0.0, 1.0);
-        let alpha = 1.0 / (entry.total_samples.min(31) as f32 + 1.0);
-        entry.quality_ema += alpha * (weighted_quality - entry.quality_ema);
-        entry.latency_ema_ms += alpha * (observation.dispatch_latency_ms - entry.latency_ema_ms);
-        entry.total_samples = entry.total_samples.saturating_add(1);
+        {
+            let entry = &mut self.store.entries[index];
+            let weighted_quality = (observation.quality_score * observation.confidence).clamp(0.0, 1.0);
+            let alpha = 1.0 / (entry.total_samples.min(31) as f32 + 1.0);
+            entry.quality_ema += alpha * (weighted_quality - entry.quality_ema);
+            entry.latency_ema_ms += alpha * (observation.dispatch_latency_ms - entry.latency_ema_ms);
+            entry.total_samples = entry.total_samples.saturating_add(1);
 
-        // Intensity proposals require both a successful technical delivery and
-        // an explicit positive user rating. Missing feedback never counts as success.
-        if observation.positive_confirmation && weighted_quality >= MIN_POSITIVE_FEEDBACK {
-            let success_alpha = 1.0 / (entry.successful_samples.min(31) as f32 + 1.0);
-            entry.successful_intensity_ema +=
-                success_alpha * (observation.applied_intensity - entry.successful_intensity_ema);
-            entry.successful_samples = entry.successful_samples.saturating_add(1);
+            // Intensity proposals require both a successful technical delivery and
+            // an explicit positive user rating. Missing feedback never counts as success.
+            if observation.positive_confirmation && weighted_quality >= MIN_POSITIVE_FEEDBACK {
+                let success_alpha = 1.0 / (entry.successful_samples.min(31) as f32 + 1.0);
+                entry.successful_intensity_ema +=
+                    success_alpha * (observation.applied_intensity - entry.successful_intensity_ema);
+                entry.successful_samples = entry.successful_samples.saturating_add(1);
+            }
         }
         self.refresh_proposal(&observation.model_key, observation.event_key);
     }
