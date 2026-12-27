@@ -1071,6 +1071,7 @@ pub fn stable_event_key(event_type: &str) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::learning_vehicle::VehicleProfileRole;
     fn safe_snapshot() -> ResourceSnapshot {
         ResourceSnapshot {
             sample_age_ms: 0,
