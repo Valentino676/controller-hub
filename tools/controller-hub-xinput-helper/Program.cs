@@ -29,6 +29,11 @@ internal static class Program
 
     private static int Main(string[] args)
     {
+        // Start-Process redirects stdout/stderr to files. Force UTF-8 so the
+        // elevated broker can decode localized Windows exception messages
+        // deterministically instead of interpreting the active OEM code page.
+        Console.OutputEncoding = new System.Text.UTF8Encoding(false);
+        Console.InputEncoding = new System.Text.UTF8Encoding(false);
         if (args.Length == 1 && args[0] == "--self-test") return RunSelfTests();
         if (args.Length == 2 && args[0] == "--install-driver" && !string.IsNullOrWhiteSpace(args[1]))
             return InstallDriverOnly(args[1]);
