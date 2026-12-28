@@ -560,6 +560,8 @@ pub fn start(
     let recovery_dir = controller_hub_data.join("Recovery");
     let helper = helper_runtime_dir.join("controller-hub-xinput-helper.exe");
     let pid_file = helper_runtime_dir.join("helper-pid.txt");
+    let helper_stderr = helper_runtime_dir.join(format!("helper-stderr-{nonce}.txt"));
+    let helper_stdout = helper_runtime_dir.join(format!("helper-stdout-{nonce}.txt"));
 
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -590,6 +592,8 @@ $runtime = '__RUNTIME__'
 $recovery = '__RECOVERY__'
 $staged = '__STAGED__'
 $pidFile = '__PIDFILE__'
+$stderr = '__STDERR__'
+$stdout = '__STDOUT__'
 $app = '__APP__'
 $state = '__STATE__'
 $pipe = '__PIPE__'
@@ -755,6 +759,8 @@ Assert-NotReparseFile $source
 Assert-NotReparseFile $staged
 Assert-NotReparseFile $pidFile
 if (Test-Path -LiteralPath $pidFile) { Remove-Item -LiteralPath $pidFile -Force }
+if (Test-Path -LiteralPath $stderr) { Remove-Item -LiteralPath $stderr -Force }
+if (Test-Path -LiteralPath $stdout) { Remove-Item -LiteralPath $stdout -Force }
 if (Test-Path -LiteralPath $staged) { Remove-Item -LiteralPath $staged -Force }
 Copy-Item -LiteralPath $source -Destination $staged
 Protect-File $staged
@@ -762,7 +768,7 @@ $sourceHash = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
 $stagedHash = (Get-FileHash -LiteralPath $staged -Algorithm SHA256).Hash
 if ($sourceHash -ne $stagedHash) { throw 'Elevated helper staging hash mismatch.' }
 
-$helperProcess = Start-Process -FilePath $staged -ArgumentList @('--pipe', $pipe, '--app-path', ('"' + $app + '"'), '--mask-state', ('"' + $state + '"')) -WindowStyle Hidden -PassThru
+$helperProcess = Start-Process -FilePath $staged -ArgumentList @('--pipe', $pipe, '--app-path', ('"' + $app + '"'), '--mask-state', ('"' + $state + '"')) -RedirectStandardError $stderr -RedirectStandardOutput $stdout -WindowStyle Hidden -PassThru
 [System.IO.File]::WriteAllText($pidFile, [string]$helperProcess.Id, [System.Text.Encoding]::ASCII)
 Protect-File $pidFile
 "#;
@@ -774,6 +780,8 @@ Protect-File $pidFile
         .replace("__RECOVERY__", &escaped_recovery)
         .replace("__STAGED__", &escaped_helper)
         .replace("__PIDFILE__", &escaped_pid_file)
+        .replace("__STDERR__", &helper_stderr.to_string_lossy().replace('\'', "''"))
+        .replace("__STDOUT__", &helper_stdout.to_string_lossy().replace('\'', "''"))
         .replace("__APP__", &escaped_app)
         .replace("__STATE__", &escaped_mask_state)
         .replace("__PIPE__", &pipe_name);
@@ -829,8 +837,19 @@ Protect-File $pidFile
                 retain_helper_session(state, launched_pid, &mask_state);
                 return Err(format!("Keine Verbindung zum erhöhten XInput-Helfer. {last_error} Helper-Ende nicht bestätigt: {cleanup_error}"));
             }
+            let helper_detail = std::fs::read_to_string(&helper_stderr)
+                .ok()
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+                .or_else(|| std::fs::read_to_string(&helper_stdout)
+                    .ok()
+                    .map(|value| value.trim().to_string())
+                    .filter(|value| !value.is_empty()));
+            let detail = helper_detail
+                .map(|value| format!(" Helper-Ausgabe: {value}"))
+                .unwrap_or_default();
             return Err(format!(
-                "Keine Verbindung zum erhöhten XInput-Helfer. {last_error} Prozess-ID: {launched_pid}. Der Helper hat vor dem Aufbau des authentifizierten Kanals beendet."
+                "Keine Verbindung zum erhöhten XInput-Helfer. {last_error} Prozess-ID: {launched_pid}. Der Helper hat vor dem Aufbau des authentifizierten Kanals beendet.{detail}"
             ));
         }
     };
