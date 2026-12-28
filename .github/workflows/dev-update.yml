@@ -14,6 +14,7 @@ name: Publish signed Controller Hub development update
 # Pipeline breakdown: publish relative delayed-report detection and universal XInput forwarding metrics.
 # XInput staging diagnostics use a per-launch ProgramData path independent of runtime directory setup. [publish-dev]
 # XInput ACL validation checks write-capable bits only; read-only Users ACEs remain trusted.
+# Design update 2f2decd validated successfully on Windows 11; publish approved dev package. [publish-dev]
 
 on:
   push:
