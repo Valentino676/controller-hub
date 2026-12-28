@@ -755,7 +755,7 @@ $helperProcess = Start-Process -FilePath $staged -ArgumentList @('--pipe', $pipe
 [System.IO.File]::WriteAllText($pidFile, [string]$helperProcess.Id, [System.Text.Encoding]::ASCII)
 Protect-File $pidFile
 "#;
-    let escaped_diagnostic = diagnostic.to_string_lossy().replace('\\'', "''");
+    let escaped_diagnostic = diagnostic.to_string_lossy().replace('\'', "''");
     let elevated_script = elevated_script
         .replace("__DIAGNOSTIC__", &escaped_diagnostic)
         .replace("__SOURCE__", &escaped_source)
