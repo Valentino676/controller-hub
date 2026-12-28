@@ -1939,3 +1939,59 @@ html, body, #root { min-width: 0; width: 100%; }
   .haptic-v2-card { padding: 18px; }
   .haptic-v2-feature-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
 }
+
+
+/* Settings and system information — restrained PlayStation-inspired refinement. */
+.info-v2-title h1 span { margin-left: .18em; }
+.info-v2-title h1 { font-size: clamp(30px, 2.8vw, 42px); letter-spacing: -1.35px; }
+.info-v2-heading { min-height: 146px; }
+.info-list .settings-row { min-height: 96px; padding: 19px 21px; }
+.settings-page-v2 { width: min(100%, 1240px); padding-top: 54px; }
+.settings-page-heading { margin-bottom: 34px; }
+.settings-page-heading h1 { font-size: clamp(34px, 3.2vw, 46px); }
+.settings-page-heading p { max-width: 660px; }
+.settings-page-section-label { margin: 0 0 12px 2px; color: #7898bf; font-size: 9px; font-weight: 700; letter-spacing: 1.55px; }
+.settings-learning-card { width: 100%; max-width: 1040px; gap: 0; padding: 25px; border-color: rgba(112,145,190,.2); border-radius: 16px; background: linear-gradient(145deg, rgba(13,29,49,.96), rgba(7,18,34,.97)); }
+.settings-learning-card .settings-section-heading { display: flex; align-items: center; gap: 13px; padding: 0 0 20px; border-bottom: 1px solid rgba(112,145,190,.16); }
+.settings-section-icon { display: grid; flex: 0 0 46px; width: 46px; height: 46px; place-items: center; border: 1px solid rgba(105,151,207,.2); border-radius: 12px; color: #9bcaff; background: rgba(31,72,119,.2); }
+.settings-learning-card .settings-section-heading > div { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 5px; }
+.settings-learning-card .settings-section-heading strong { color: #edf3fc; font-size: 15px; font-weight: 650; }
+.settings-learning-card .settings-section-heading span { color: #91a4bf; font-size: 10px; }
+.settings-section-tag { padding: 6px 9px; border: 1px solid rgba(105,151,207,.2); border-radius: 6px; color: #a9c5e5; background: rgba(31,72,119,.14); font-size: 8px; font-weight: 700; letter-spacing: .9px; }
+.settings-learning-main { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding: 23px 0; }
+.settings-learning-copy { min-width: 0; max-width: 650px; }
+.settings-learning-copy > strong, .settings-feedback-row strong { color: #edf3fc; font-size: 12px; font-weight: 650; }
+.settings-learning-copy p { margin: 7px 0 0; color: #91a4bf; font-size: 10px; line-height: 1.65; }
+.settings-learning-main .console-primary-button { min-width: 150px; min-height: 39px; flex: 0 0 auto; }
+.settings-learning-status { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 15px 17px; border: 1px solid rgba(112,145,190,.15); border-radius: 11px; background: rgba(5,16,31,.45); }
+.settings-learning-status-copy { min-width: 0; }
+.settings-status-label { display: block; margin-bottom: 6px; color: #7189a7; font-size: 8px; font-weight: 700; letter-spacing: 1.1px; }
+.settings-learning-status-copy > strong { color: #dce8f7; font-size: 12px; }
+.settings-learning-status-copy p { margin: 5px 0 0; color: #899bb3; font-size: 10px; line-height: 1.55; }
+.settings-status-indicator { flex: 0 0 9px; width: 9px; height: 9px; border-radius: 50%; background: #718096; }
+.settings-status-indicator.is-active { background: #42c995; box-shadow: 0 0 0 4px rgba(66,201,149,.1), 0 0 12px rgba(66,201,149,.35); }
+.settings-status-indicator.has-error { background: #dc777d; box-shadow: 0 0 0 4px rgba(220,119,125,.1); }
+.settings-feedback-row { display: flex; align-items: center; justify-content: space-between; gap: 18px; margin-top: 13px; padding: 14px 16px; border: 1px solid rgba(112,145,190,.15); border-radius: 11px; background: rgba(5,16,31,.35); }
+.settings-feedback-row > div:first-child { display: flex; flex-direction: column; gap: 5px; }
+.settings-feedback-row span { color: #91a4bf; font-size: 10px; }
+.settings-feedback-row .haptic-feedback-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.settings-learning-card .output-feedback { margin: 12px 0 0; }
+@media (max-width: 760px) {
+  .info-intelligence-v2 { padding: 36px 18px 28px; }
+  .info-v2-heading { min-height: 128px; }
+  .info-v2-title { align-items: flex-start; gap: 12px; }
+  .info-v2-title > svg { width: 30px; height: 30px; }
+  .info-v2-title h1 { font-size: 27px; letter-spacing: -1px; }
+  .info-v2-title p { font-size: 11px; line-height: 1.55; }
+  .info-v2-controller-art { right: -24%; opacity: .08; }
+  .info-list { grid-template-columns: 1fr; gap: 10px; }
+  .info-list .settings-row { min-height: 78px; align-items: flex-start; padding: 16px; }
+  .settings-page-v2 { padding: 36px 18px 28px; }
+  .settings-learning-card { padding: 17px; }
+  .settings-learning-card .settings-section-heading { align-items: flex-start; }
+  .settings-section-tag { margin-left: auto; }
+  .settings-learning-main, .settings-feedback-row { align-items: stretch; flex-direction: column; gap: 14px; }
+  .settings-learning-main .console-primary-button { width: 100%; }
+  .settings-feedback-row .haptic-feedback-actions { width: 100%; }
+  .settings-feedback-row .haptic-feedback-actions button { flex: 1; }
+}
