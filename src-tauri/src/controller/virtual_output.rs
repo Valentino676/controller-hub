@@ -443,6 +443,50 @@ pub fn recover_hidhide_on_startup(app: &tauri::AppHandle) -> Result<Option<Strin
 }
 
 #[cfg(target_os = "windows")]
+fn open_windows_named_pipe(pipe_path: &str) -> std::io::Result<std::fs::File> {
+    use std::{ffi::OsStr, os::windows::{ffi::OsStrExt, io::FromRawHandle}, ptr};
+    use std::os::raw::c_void;
+
+    const GENERIC_READ: u32 = 0x8000_0000;
+    const GENERIC_WRITE: u32 = 0x4000_0000;
+    const OPEN_EXISTING: u32 = 3;
+    const INVALID_HANDLE_VALUE: *mut c_void = -1isize as *mut c_void;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateFileW(
+            file_name: *const u16,
+            desired_access: u32,
+            share_mode: u32,
+            security_attributes: *mut c_void,
+            creation_disposition: u32,
+            flags_and_attributes: u32,
+            template_file: *mut c_void,
+        ) -> *mut c_void;
+    }
+
+    let path: Vec<u16> = OsStr::new(pipe_path).encode_wide().chain(Some(0)).collect();
+    let handle = unsafe {
+        CreateFileW(
+            path.as_ptr(),
+            GENERIC_READ | GENERIC_WRITE,
+            0,
+            ptr::null_mut(),
+            OPEN_EXISTING,
+            0,
+            ptr::null_mut(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        return Err(std::io::Error::last_os_error());
+    }
+
+    // CreateFileW returns an owned client handle. File takes ownership and
+    // closes it exactly once when the bridge session ends.
+    Ok(unsafe { std::fs::File::from_raw_handle(handle) })
+}
+
+#[cfg(target_os = "windows")]
 pub fn start(
     app: tauri::AppHandle,
     controller: &ControllerService,
@@ -450,7 +494,7 @@ pub fn start(
     profile: &crate::games::profile::GameProfile,
 ) -> Result<String, String> {
     use std::{
-        fs::{File, OpenOptions},
+        fs::File,
         io::Write,
         process::Command,
         sync::mpsc,
@@ -819,7 +863,7 @@ Protect-File $pidFile
     let mut pipe: Option<File> = None;
     let mut last_error = String::new();
     while Instant::now() < deadline {
-        match OpenOptions::new().read(true).write(true).open(&pipe_path) {
+        match open_windows_named_pipe(&pipe_path) {
             Ok(file) => {
                 pipe = Some(file);
                 break;

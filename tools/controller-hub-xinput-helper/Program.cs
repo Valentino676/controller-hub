@@ -86,8 +86,21 @@ internal static class Program
             using var pipe = NamedPipeServerStreamAcl.Create(
                 args[1], PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
                 PipeOptions.Asynchronous, 4096, 4096, pipeSecurity);
-            using (var connectTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(30)))
+            Console.Error.WriteLine($"PIPE_READY name={args[1]} pid={Environment.ProcessId}");
+            try
+            {
+                // Keep the listener alive beyond the Rust retry window while the
+                // elevated bootstrap and client process finish initializing.
+                using var connectTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
                 pipe.WaitForConnectionAsync(connectTimeout.Token).GetAwaiter().GetResult();
+            }
+            catch (OperationCanceledException ex)
+            {
+                throw new TimeoutException(
+                    $"Named-pipe client did not connect within 60 seconds (pipe={args[1]}, helperPid={Environment.ProcessId}).",
+                    ex);
+            }
+            Console.Error.WriteLine($"PIPE_CONNECTED name={args[1]}");
 
             // The pipe DACL limits access to this user SID, but other processes
             // under the same account could still race the legitimate client.
