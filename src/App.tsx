@@ -1179,7 +1179,7 @@ export default function App() {
               </button>
               <section className="reference-panel reference-driver">
                 <div className="reference-panel-heading"><Layers3 size={25}/><h2>Treiber <small>(HIDMaestro)</small></h2></div>
-                <div className="reference-driver-status"><span className="reference-driver-current">Aktueller Treiber installiert</span><span className={"reference-driver-badge " + (driverInstallSucceeded ? "is-active" : "is-unverified")}>{driverInstallSucceeded ? <><CheckCircle2 size={15}/> Treiber aktiv</> : <>Status prüfen</>}</span></div>
+                <div className="reference-driver-status"><span className="reference-driver-current">{driverInstallSucceeded ? "Aktueller Treiber installiert" : "Treiberstatus prüfen"}</span><span className={"reference-driver-badge " + (driverInstallSucceeded ? "is-active" : "is-unverified")}>{driverInstallSucceeded ? <><CheckCircle2 size={15}/> Treiber aktiv</> : <>Nicht bestätigt</>}</span></div>
                 <button onClick={()=>setActive("updates")}><RefreshCw size={16}/>Treiber verwalten</button>
               </section>
               <section className="reference-panel reference-updates">
