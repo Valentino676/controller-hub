@@ -1056,6 +1056,9 @@ async fn delete_game_profile(
 #[derive(Debug, Clone, Copy, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ControllerCompatibilitySettings {
+    // Keep the public JSON spelling aligned with the TypeScript API. Serde's
+    // automatic camelCase conversion lowercases the "I" in XInput.
+    #[serde(rename = "universalXInputEnabled", alias = "universalXinputEnabled")]
     universal_xinput_enabled: bool,
 }
 
@@ -1683,5 +1686,26 @@ mod haptic_settings_validation_tests {
             }).unwrap();
             assert_eq!(settings.intensity, intensity);
         }
+    }
+}
+
+#[cfg(test)]
+mod controller_compatibility_settings_tests {
+    use super::ControllerCompatibilitySettings;
+
+    #[test]
+    fn settings_round_trip_uses_frontend_xinput_spelling() {
+        let settings = ControllerCompatibilitySettings { universal_xinput_enabled: false };
+        let json = serde_json::to_string(&settings).unwrap();
+        assert_eq!(json, r#"{"universalXInputEnabled":false}"#);
+        let decoded: ControllerCompatibilitySettings = serde_json::from_str(&json).unwrap();
+        assert!(!decoded.universal_xinput_enabled);
+    }
+
+    #[test]
+    fn settings_reader_accepts_legacy_serde_camel_case_spelling() {
+        let decoded: ControllerCompatibilitySettings =
+            serde_json::from_str(r#"{"universalXinputEnabled":true}"#).unwrap();
+        assert!(decoded.universal_xinput_enabled);
     }
 }
