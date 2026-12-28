@@ -186,9 +186,9 @@ internal static class HidHideMask
     private static string NormalizeWindowsPath(string path)
     {
         var fullPath = Path.GetFullPath(path);
-        if (fullPath.StartsWith(@"\\?\\UNC\\", StringComparison.OrdinalIgnoreCase))
+        if (fullPath.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase))
             return @"\\" + fullPath.Substring(8);
-        if (fullPath.StartsWith(@"\\?\\", StringComparison.OrdinalIgnoreCase))
+        if (fullPath.StartsWith(@"\\?\", StringComparison.OrdinalIgnoreCase))
             return fullPath.Substring(4);
         return fullPath;
     }
@@ -205,11 +205,11 @@ internal static class HidHideMask
 
     public static bool SelfTestExtendedLengthProgramFilesPathIsAccepted()
     {
-        const string ordinary = @"C:\\Program Files\\Controller Hub Dev\\Controller Hub.exe";
-        const string extended = @"\\?\\C:\\Program Files\\Controller Hub Dev\\Controller Hub.exe";
-        return IsPathWithinDirectory(extended, @"C:\\Program Files") &&
-            IsPathWithinDirectory(ordinary, @"C:\\Program Files") &&
-            !IsPathWithinDirectory(extended, @"C:\\Program Files (x86)");
+        const string ordinary = @"C:\Program Files\Controller Hub Dev\Controller Hub.exe";
+        const string extended = @"\\?\C:\Program Files\Controller Hub Dev\Controller Hub.exe";
+        return IsPathWithinDirectory(extended, @"C:\Program Files") &&
+            IsPathWithinDirectory(ordinary, @"C:\Program Files") &&
+            !IsPathWithinDirectory(extended, @"C:\Program Files (x86)");
     }
 
     public static void EnsureControllerHubAppPathIsProtected(string appPath)
