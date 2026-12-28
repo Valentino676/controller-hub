@@ -210,6 +210,7 @@ export default function App() {
   const [updateProgress, setUpdateProgress] = useState(0);
   const [driverBusy, setDriverBusy] = useState(false);
   const [driverMessage, setDriverMessage] = useState("");
+  const driverInstallSucceeded = /erfolgreich|alreadycurrent|sdk erkannt/i.test(driverMessage) && !/fehlgeschlagen|error|failed/i.test(driverMessage);
   const [hidhideBusy, setHidhideBusy] = useState(false);
   const [hidhideMessage, setHidhideMessage] = useState("");
   const [latencyRunning, setLatencyRunning] = useState(false);
@@ -1178,7 +1179,7 @@ export default function App() {
               </button>
               <section className="reference-panel reference-driver">
                 <div className="reference-panel-heading"><Layers3 size={25}/><h2>Treiber <small>(HIDMaestro)</small></h2></div>
-                <p className="reference-driver-status"><i/> {driverMessage || "Treiberstatus unter Updates prüfen."}</p>
+                <div className="reference-driver-status"><span className="reference-driver-current">Aktueller Treiber installiert</span><span className={"reference-driver-badge " + (driverInstallSucceeded ? "is-active" : "is-unverified")}>{driverInstallSucceeded ? <><CheckCircle2 size={15}/> Treiber aktiv</> : <>Status prüfen</>}</span></div>
                 <button onClick={()=>setActive("updates")}><RefreshCw size={16}/>Treiber verwalten</button>
               </section>
               <section className="reference-panel reference-updates">
