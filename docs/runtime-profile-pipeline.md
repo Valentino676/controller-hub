@@ -38,3 +38,7 @@ CPU and RAM consumption are not currently exposed as runtime telemetry. No idle 
 ## Validation
 
 Automated tests cover worker reuse/start-stop, disconnect/reconnect state reset, stale report clearing, bounded telemetry samples, process identity/PID reuse, incomplete process snapshots, profile ambiguity, and profile mailbox coalescing. Windows CI validates compilation and the automated test suite. Real USB device behavior, physical report cadence, DualSense Edge parity, actual helper pipe recovery, and end-to-end latency remain hardware validation items.
+
+## Elevated helper result transport
+
+The Windows elevated-helper broker writes its structured result to a protected result file as UTF-8 without a byte-order mark. The unelevated PowerShell process no longer pipes that JSON through console stdout, which could transcode non-ASCII Windows error messages using the active console code page. Rust reads and deserializes the result file bytes directly. The helper's redirected stdout and stderr are explicitly UTF-8, and the broker decodes those files with strict UTF-8 validation. This keeps localized diagnostics intact and prevents corrupted text from making an otherwise valid JSON response unparsable.
