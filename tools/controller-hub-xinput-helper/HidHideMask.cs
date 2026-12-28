@@ -186,22 +186,35 @@ internal static class HidHideMask
             throw new InvalidOperationException("Controller-Hub-Anwendungspfad ist ungültig.");
 
         var fullPath = Path.GetFullPath(appPath);
+        // The helper is elevated and may run with a different process bitness
+        // or environment view than the UI. Include both Windows-known folders
+        // and the canonical machine-wide environment variables.
         var installRoots = new[]
         {
             Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
-            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86)
-        }.Where(path => !string.IsNullOrWhiteSpace(path));
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
+            Environment.GetEnvironmentVariable("ProgramW6432"),
+            Environment.GetEnvironmentVariable("ProgramFiles"),
+            Environment.GetEnvironmentVariable("ProgramFiles(x86)")
+        }
+        .Where(path => !string.IsNullOrWhiteSpace(path))
+        .Select(path => Path.GetFullPath(path!))
+        .Distinct(StringComparer.OrdinalIgnoreCase)
+        .ToArray();
 
-        var normalizedRoots = installRoots.Select(Path.GetFullPath).ToArray();
-        var installRoot = normalizedRoots.FirstOrDefault(root =>
+        var installRoot = installRoots.FirstOrDefault(root =>
         {
             var prefix = root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
                 + Path.DirectorySeparatorChar;
             return fullPath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
         });
         if (installRoot is null)
+        {
+            var roots = installRoots.Length == 0 ? "<keine>" : string.Join("; ", installRoots);
             throw new InvalidOperationException(
-                "Erhöhte Controller-Hub-Funktionen benötigen eine Per-Machine-Installation unter Program Files.");
+                "Erhöhte Controller-Hub-Funktionen benötigen eine Per-Machine-Installation unter Program Files. " +
+                $"Diagnose: übergebener Anwendungspfad='{fullPath}'; erkannte Program-Files-Wurzeln='{roots}'.");
+        }
 
         var trustedWriters = new HashSet<SecurityIdentifier>
         {
