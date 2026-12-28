@@ -839,18 +839,28 @@ export default function App() {
 
   const updateAudioCaptureConsent = async (enabled: boolean) => {
     if (!editingProfile || audioConsentBusy) return;
+    const profileId = editingProfile.id;
+    const isPersisted = profiles.some((profile) => profile.id === profileId);
+    // A newly-created profile does not exist in profiles.json yet. Keep the
+    // user's choice in the editor and apply consent only after saveProfile persists it.
+    if (!isPersisted) {
+      setEditingProfile((current) => current && current.id === profileId
+        ? { ...current, audioCaptureEnabled: enabled }
+        : current);
+      return;
+    }
     setAudioConsentBusy(true);
     setProfileError("");
     try {
       await invoke("set_game_audio_capture_consent", {
-        profileId: editingProfile.id,
+        profileId,
         enabled,
       });
-      setEditingProfile((current) => current && current.id === editingProfile.id
+      setEditingProfile((current) => current && current.id === profileId
         ? { ...current, audioCaptureEnabled: enabled }
         : current);
       setProfiles((current) => current.map((profile) =>
-        profile.id === editingProfile.id ? { ...profile, audioCaptureEnabled: enabled } : profile
+        profile.id === profileId ? { ...profile, audioCaptureEnabled: enabled } : profile
       ));
     } catch (error) {
       setProfileError("Audio-Freigabe konnte nicht geändert werden: " + String(error));
@@ -878,10 +888,19 @@ export default function App() {
     if (!editingProfile) return;
     try {
       await invoke("save_game_profile", { profile: editingProfile });
+      // New-profile audio consent is deliberately applied after persistence,
+      // because the backend consent command only updates existing profiles.
+      if (editingProfile.audioCaptureEnabled) {
+        await invoke("set_game_audio_capture_consent", {
+          profileId: editingProfile.id,
+          enabled: true,
+        });
+      }
       setProfiles((current) => {
-        const existingIndex = current.findIndex((profile) => profile.id === editingProfile.id);
-        if (existingIndex < 0) return [...current, editingProfile];
-        return current.map((profile) => profile.id === editingProfile.id ? editingProfile : profile);
+        const savedProfile = { ...editingProfile };
+        const existingIndex = current.findIndex((profile) => profile.id === savedProfile.id);
+        if (existingIndex < 0) return [...current, savedProfile];
+        return current.map((profile) => profile.id === savedProfile.id ? savedProfile : profile);
       });
       setEditingProfile(null);
       setProfileError("");
