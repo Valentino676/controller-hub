@@ -15,6 +15,14 @@ internal static class Program
         Microsoft.Win32.SafeHandles.SafePipeHandle pipe,
         out uint clientProcessId);
 
+    [System.Runtime.InteropServices.DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool OpenProcessToken(
+        IntPtr processHandle,
+        uint desiredAccess,
+        out Microsoft.Win32.SafeHandles.SafeAccessTokenHandle tokenHandle);
+
+    private const uint TokenQuery = 0x0008;
+
     private static bool TryGetExpectedClientPid(string pipeName, out int processId)
     {
         processId = 0;
@@ -73,8 +81,20 @@ internal static class Program
                 throw new UnauthorizedAccessException("Der XInput-Helfer benötigt Administratorrechte.");
             HidHideMask.EnsureHelperRuntimeIsProtected();
 
-            var userSid = WindowsIdentity.GetCurrent().User
-                ?? throw new UnauthorizedAccessException("Die Benutzer-SID konnte nicht ermittelt werden.");
+            // UAC can elevate with alternate administrator credentials. The
+            // elevated helper identity may therefore differ from the unelevated
+            // Controller Hub user. Build the pipe DACL from the exact client PID
+            // encoded in the pipe name; the connected PID and executable path are
+            // still authenticated below before any controller operation begins.
+            using var expectedClient = Process.GetProcessById(expectedClientPid);
+            if (!OpenProcessToken(expectedClient.Handle, TokenQuery, out var clientToken))
+                throw new System.ComponentModel.Win32Exception(
+                    System.Runtime.InteropServices.Marshal.GetLastWin32Error(),
+                    "Das Benutzer-Token des erwarteten Controller-Hub-Prozesses konnte nicht gelesen werden.");
+            using var clientTokenLifetime = clientToken;
+            using var clientIdentity = new WindowsIdentity(clientToken);
+            var userSid = clientIdentity.User
+                ?? throw new UnauthorizedAccessException("Die Benutzer-SID des Controller-Hub-Prozesses konnte nicht ermittelt werden.");
             var pipeSecurity = new PipeSecurity();
             pipeSecurity.SetAccessRule(new PipeAccessRule(
                 userSid, PipeAccessRights.ReadWrite, AccessControlType.Allow));
