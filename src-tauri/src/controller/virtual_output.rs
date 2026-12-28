@@ -633,17 +633,28 @@ Protect-Directory $root
 Protect-Directory $runtime
 Protect-Directory $recovery
 
-function Assert-TrustedSourcePath([string]$path, [string]$appPath) {
+function Normalize-WindowsPath([string]$path) {
     $fullPath = [System.IO.Path]::GetFullPath($path)
-    $fullAppPath = [System.IO.Path]::GetFullPath($appPath)
+    if ($fullPath.StartsWith('\\?\UNC\', [System.StringComparison]::OrdinalIgnoreCase)) {
+        return '\\' + $fullPath.Substring(8)
+    }
+    if ($fullPath.StartsWith('\\?\', [System.StringComparison]::OrdinalIgnoreCase)) {
+        return $fullPath.Substring(4)
+    }
+    return $fullPath
+}
+
+function Assert-TrustedSourcePath([string]$path, [string]$appPath) {
+    $fullPath = Normalize-WindowsPath $path
+    $fullAppPath = Normalize-WindowsPath $appPath
     if (-not (Test-Path -LiteralPath $fullPath -PathType Leaf) -or
         -not (Test-Path -LiteralPath $fullAppPath -PathType Leaf)) {
         throw 'Bundled helper source or installed application is missing.'
     }
 
-    $roots = @($env:ProgramFiles, ${env:ProgramFiles(x86)}) |
+    $roots = @($env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:ProgramW6432) |
         Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
-        ForEach-Object { [System.IO.Path]::GetFullPath($_).TrimEnd('\', '/') }
+        ForEach-Object { (Normalize-WindowsPath $_).TrimEnd('\', '/') }
     $root = $null
     foreach ($candidate in $roots) {
         $prefix = $candidate + [System.IO.Path]::DirectorySeparatorChar
@@ -683,7 +694,7 @@ function Assert-TrustedSourcePath([string]$path, [string]$appPath) {
             }
         }
         if ([string]::Equals(
-            [System.IO.Path]::GetFullPath($currentPath).TrimEnd('\', '/'),
+            (Normalize-WindowsPath $currentPath).TrimEnd('\', '/'),
             $root,
             [System.StringComparison]::OrdinalIgnoreCase)) {
             break
