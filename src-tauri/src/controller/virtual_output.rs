@@ -747,8 +747,7 @@ Protect-File $pidFile
         "$ErrorActionPreference = 'Stop'; try {{ $inner = @'\n{elevated_script}\n'@; $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($inner)); $adminShell = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @('-NoProfile','-NonInteractive','-EncodedCommand',$encoded) -WindowStyle Hidden -Verb RunAs -Wait -PassThru; if ($adminShell.ExitCode -ne 0) {{ throw ('Elevated helper staging failed with exit code ' + $adminShell.ExitCode) }}; $pidValue = (Get-Content -Raw -LiteralPath '{escaped_pid_file}').Trim(); if ($pidValue -notmatch '^[1-9][0-9]*$') {{ throw 'Elevated helper did not return a valid process ID.' }}; Write-Output ('PID:' + $pidValue) }} catch {{ [Console]::Error.WriteLine('START_ERROR: ' + $_.Exception.Message); exit 23 }}"
     );
 
-    let powershell = powershell_executable()?;
-    let launch = Command::new(&powershell)
+    let launch = hidden_powershell_command()?
         .args(["-NoProfile", "-NonInteractive", "-Command", &script])
         .output()
         .map_err(|error| format!("UAC-Helfer konnte nicht gestartet werden: {error}"))?;
@@ -931,6 +930,18 @@ Protect-File $pidFile
             Err(format!("DualSense-Eingabedaten konnten nicht an XInput übertragen werden: {error}.{detail}"))
         }
     }
+}
+
+#[cfg(target_os = "windows")]
+fn hidden_powershell_command() -> Result<std::process::Command, String> {
+    use std::os::windows::process::CommandExt;
+
+    // PowerShell is an implementation detail of the privileged helper
+    // bootstrap and process checks. Never create a user-visible console for it.
+    // The UAC consent prompt remains managed by Windows and is not suppressed.
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    Ok(std::process::Command::new(powershell_executable()?)
+        .creation_flags(CREATE_NO_WINDOW))
 }
 
 #[cfg(target_os = "windows")]
@@ -1165,7 +1176,7 @@ Protect-File $resultFile
         "$ErrorActionPreference = 'Stop'; try {{ [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); $inner = @'\n{inner}\n'@; $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($inner)); $adminShell = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList @('-NoProfile','-NonInteractive','-EncodedCommand',$encoded) -WindowStyle Hidden -Verb RunAs -Wait -PassThru; if ($adminShell.ExitCode -ne 0) {{ throw ('Elevated helper command failed with exit code ' + $adminShell.ExitCode) }} }} catch {{ [Console]::Error.WriteLine('START_ERROR: ' + $_.Exception.Message); exit 23 }}"
     );
 
-    let output = Command::new(powershell_executable()?)
+    let output = hidden_powershell_command()?
         .args(["-NoProfile", "-NonInteractive", "-Command", &script])
         .output()
         .map_err(|error| format!("Windows-UAC konnte nicht gestartet werden: {error}"))?;
@@ -1193,8 +1204,7 @@ Protect-File $resultFile
 #[cfg(target_os = "windows")]
 fn process_query(script: &str, process_label: &str) -> Result<bool, String> {
     use std::process::Command;
-    let powershell = powershell_executable()?;
-    let output = Command::new(&powershell)
+    let output = hidden_powershell_command()?
         .args(["-NoProfile", "-NonInteractive", "-Command", script])
         .output()
         .map_err(|error| format!("{process_label}-Status konnte nicht geprüft werden: {error}"))?;
@@ -1219,8 +1229,7 @@ fn wait_for_helper_processes_exit(timeout_seconds: u32) -> Result<(), String> {
     let script = format!(
         "$p = @(Get-Process -Name controller-hub-xinput-helper -ErrorAction SilentlyContinue); if ($p.Count -gt 0) {{ $ids = @($p | ForEach-Object {{ $_.Id }}); Wait-Process -Id $ids -Timeout {timeout_seconds} -ErrorAction SilentlyContinue }}; if (@(Get-Process -Name controller-hub-xinput-helper -ErrorAction SilentlyContinue).Count -gt 0) {{ exit 1 }} else {{ exit 0 }}"
     );
-    let powershell = powershell_executable()?;
-    let output = Command::new(&powershell)
+    let output = hidden_powershell_command()?
         .args(["-NoProfile", "-NonInteractive", "-Command", &script])
         .output()
         .map_err(|error| format!("Helper-Prozessstatus konnte nicht abgewartet werden: {error}"))?;
@@ -1304,8 +1313,7 @@ fn wait_for_helper_exit(pid: u32, timeout_seconds: u32) -> Result<(), String> {
     let script = format!(
         "$p = Get-Process -Id {pid} -ErrorAction SilentlyContinue; if ($null -ne $p -and $p.ProcessName -eq 'controller-hub-xinput-helper') {{ Wait-Process -Id {pid} -Timeout {timeout_seconds} -ErrorAction SilentlyContinue }}; $p = Get-Process -Id {pid} -ErrorAction SilentlyContinue; if ($null -ne $p -and $p.ProcessName -eq 'controller-hub-xinput-helper') {{ exit 1 }} else {{ exit 0 }}"
     );
-    let powershell = powershell_executable()?;
-    let result = Command::new(&powershell)
+    let result = hidden_powershell_command()?
         .args(["-NoProfile", "-NonInteractive", "-Command", &script])
         .output()
         .map_err(|error| format!("Helper-Prozessstatus konnte nicht geprüft werden: {error}"))?;
