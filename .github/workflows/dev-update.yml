@@ -265,3 +265,5 @@ jobs:
           $tag = "dev-version/$env:VERSION"
           git tag $tag
           git push origin $tag
+
+# Release trigger: ensure the approved [publish-dev] commit is evaluated by the push path filter.
