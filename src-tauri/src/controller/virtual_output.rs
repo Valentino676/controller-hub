@@ -463,9 +463,20 @@ fn open_windows_named_pipe(pipe_path: &str) -> std::io::Result<std::fs::File> {
             flags_and_attributes: u32,
             template_file: *mut c_void,
         ) -> *mut c_void;
+        fn WaitNamedPipeW(pipe_name: *const u16, timeout_ms: u32) -> i32;
     }
 
     let path: Vec<u16> = OsStr::new(pipe_path).encode_wide().chain(Some(0)).collect();
+    // WaitNamedPipeW is the documented client-side rendezvous for an
+    // existing server instance. CreateFileW alone can report
+    // ERROR_FILE_NOT_FOUND while the elevated server is still publishing its
+    // instance; wait briefly here, then let the outer retry loop handle the
+    // remaining startup window.
+    let available = unsafe { WaitNamedPipeW(path.as_ptr(), 500) };
+    if available == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+
     let handle = unsafe {
         CreateFileW(
             path.as_ptr(),
