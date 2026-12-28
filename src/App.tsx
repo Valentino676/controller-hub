@@ -5,7 +5,7 @@ import { relaunch } from "@tauri-apps/plugin-process";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
 import {
-  Activity, Battery, BrainCircuit, ChevronRight, Download, Gamepad2, Home, Layers3,
+  Activity, Battery, BrainCircuit, CheckCircle2, ChevronRight, Download, Gamepad2, Home, Layers3,
   RefreshCw, Settings, ShieldCheck, SlidersHorizontal, Usb, Zap, Minus, Square, X, Gauge
 } from "lucide-react";
 
