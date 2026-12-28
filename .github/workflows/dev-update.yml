@@ -267,3 +267,5 @@ jobs:
           $tag = "dev-version/$env:VERSION"
           git tag $tag
           git push origin $tag
+
+# Publish trigger: validated XInput ACL correction is included in this signed dev build. [publish-dev]
