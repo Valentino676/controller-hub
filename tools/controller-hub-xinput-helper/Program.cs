@@ -92,7 +92,7 @@ internal static class Program
                     System.Runtime.InteropServices.Marshal.GetLastWin32Error(),
                     "Das Benutzer-Token des erwarteten Controller-Hub-Prozesses konnte nicht gelesen werden.");
             using var clientTokenLifetime = clientToken;
-            using var clientIdentity = new WindowsIdentity(clientToken);
+            using var clientIdentity = new WindowsIdentity(clientToken.DangerousGetHandle());
             var userSid = clientIdentity.User
                 ?? throw new UnauthorizedAccessException("Die Benutzer-SID des Controller-Hub-Prozesses konnte nicht ermittelt werden.");
             var pipeSecurity = new PipeSecurity();
