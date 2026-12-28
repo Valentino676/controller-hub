@@ -13,6 +13,7 @@ name: Publish signed Controller Hub development update
 # Latency Lab: publish native USB-HID receive timing telemetry and 60 Hz tester refresh.
 # Pipeline breakdown: publish relative delayed-report detection and universal XInput forwarding metrics.
 # XInput staging diagnostics use a per-launch ProgramData path independent of runtime directory setup. [publish-dev]
+# XInput ACL validation checks write-capable bits only; read-only Users ACEs remain trusted.
 
 on:
   push:
