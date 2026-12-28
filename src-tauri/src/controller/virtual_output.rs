@@ -560,6 +560,10 @@ pub fn start(
     let recovery_dir = controller_hub_data.join("Recovery");
     let helper = helper_runtime_dir.join("controller-hub-xinput-helper.exe");
     let pid_file = helper_runtime_dir.join("helper-pid.txt");
+    // Keep diagnostics in ProgramData itself so failures while creating or protecting
+    // ControllerHub\\HelperRuntime can still be reported to the unelevated app.
+    // A per-launch filename prevents stale errors from earlier attempts being reused.
+    let diagnostic = program_data.join(format!("ControllerHub-XInput-StagingError-{nonce}.txt"));
 
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -589,7 +593,7 @@ $pidFile = '__PIDFILE__'
 $app = '__APP__'
 $state = '__STATE__'
 $pipe = '__PIPE__'
-$diagnostic = Join-Path (Split-Path -Parent $runtime) 'helper-staging-error.txt'
+$diagnostic = '__DIAGNOSTIC__'
 if (Test-Path -LiteralPath $diagnostic) { Remove-Item -LiteralPath $diagnostic -Force }
 trap {
     try { [System.IO.File]::WriteAllText($diagnostic, $_.Exception.ToString(), [System.Text.Encoding]::UTF8) } catch {}
@@ -751,7 +755,9 @@ $helperProcess = Start-Process -FilePath $staged -ArgumentList @('--pipe', $pipe
 [System.IO.File]::WriteAllText($pidFile, [string]$helperProcess.Id, [System.Text.Encoding]::ASCII)
 Protect-File $pidFile
 "#;
+    let escaped_diagnostic = diagnostic.to_string_lossy().replace('\\', "\\").replace(''', "''");
     let elevated_script = elevated_script
+        .replace("__DIAGNOSTIC__", &escaped_diagnostic)
         .replace("__SOURCE__", &escaped_source)
         .replace("__RUNTIME__", &escaped_runtime)
         .replace("__RECOVERY__", &escaped_recovery)
@@ -770,7 +776,6 @@ Protect-File $pidFile
         .map_err(|error| format!("UAC-Helfer konnte nicht gestartet werden: {error}"))?;
     if !launch.status.success() {
         let stderr = String::from_utf8_lossy(&launch.stderr).trim().to_string();
-        let diagnostic = controller_hub_data.join("helper-staging-error.txt");
         let staging_detail = std::fs::read_to_string(&diagnostic)
             .ok()
             .map(|value| value.trim().to_string())
