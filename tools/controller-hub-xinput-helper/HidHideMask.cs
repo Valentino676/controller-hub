@@ -180,12 +180,44 @@ internal static class HidHideMask
         }
     }
 
+    // Windows may report executable paths in extended-length form (\\?\\C:\\...).
+    // Normalize that prefix before comparing with ordinary Known Folder paths.
+    // UNC paths retain their UNC semantics after removing the extended prefix.
+    private static string NormalizeWindowsPath(string path)
+    {
+        var fullPath = Path.GetFullPath(path);
+        if (fullPath.StartsWith(@"\\?\\UNC\\", StringComparison.OrdinalIgnoreCase))
+            return @"\\" + fullPath.Substring(8);
+        if (fullPath.StartsWith(@"\\?\\", StringComparison.OrdinalIgnoreCase))
+            return fullPath.Substring(4);
+        return fullPath;
+    }
+
+    private static bool IsPathWithinDirectory(string path, string directory)
+    {
+        var normalizedPath = NormalizeWindowsPath(path);
+        var normalizedDirectory = NormalizeWindowsPath(directory)
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        return normalizedPath.StartsWith(
+            normalizedDirectory + Path.DirectorySeparatorChar,
+            StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static bool SelfTestExtendedLengthProgramFilesPathIsAccepted()
+    {
+        const string ordinary = @"C:\\Program Files\\Controller Hub Dev\\Controller Hub.exe";
+        const string extended = @"\\?\\C:\\Program Files\\Controller Hub Dev\\Controller Hub.exe";
+        return IsPathWithinDirectory(extended, @"C:\\Program Files") &&
+            IsPathWithinDirectory(ordinary, @"C:\\Program Files") &&
+            !IsPathWithinDirectory(extended, @"C:\\Program Files (x86)");
+    }
+
     public static void EnsureControllerHubAppPathIsProtected(string appPath)
     {
         if (!Path.IsPathFullyQualified(appPath) || !File.Exists(appPath))
             throw new InvalidOperationException("Controller-Hub-Anwendungspfad ist ungültig.");
 
-        var fullPath = Path.GetFullPath(appPath);
+        var fullPath = NormalizeWindowsPath(appPath);
         // The helper is elevated and may run with a different process bitness
         // or environment view than the UI. Include both Windows-known folders
         // and the canonical machine-wide environment variables.
@@ -198,16 +230,12 @@ internal static class HidHideMask
             Environment.GetEnvironmentVariable("ProgramFiles(x86)")
         }
         .Where(path => !string.IsNullOrWhiteSpace(path))
-        .Select(path => Path.GetFullPath(path!))
+        .Select(path => NormalizeWindowsPath(path!))
         .Distinct(StringComparer.OrdinalIgnoreCase)
         .ToArray();
 
         var installRoot = installRoots.FirstOrDefault(root =>
-        {
-            var prefix = root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
-                + Path.DirectorySeparatorChar;
-            return fullPath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
-        });
+            IsPathWithinDirectory(fullPath, root));
         if (installRoot is null)
         {
             var roots = installRoots.Length == 0 ? "<keine>" : string.Join("; ", installRoots);
