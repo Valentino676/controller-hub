@@ -19,8 +19,8 @@ fn relaunch_from_machine_install() -> Result<bool, String> {
         .map_err(|error| format!("Windows-ProgramFiles-Verzeichnis konnte nicht aufgelöst werden: {error}"))?;
 
     let current_lower = current.to_string_lossy().to_ascii_lowercase();
-    let root_lower = program_files.to_string_lossy().trim_end_matches(['\\\\', '/']).to_ascii_lowercase();
-    if current_lower.starts_with(&(root_lower + "\\\\")) {
+    let root_lower = program_files.to_string_lossy().trim_end_matches(|c| c == 92 as char || c == 47 as char).to_ascii_lowercase();
+    if current_lower.starts_with(&(root_lower.clone() + &(92 as char).to_string())) {
         return Ok(false);
     }
 
@@ -39,7 +39,7 @@ fn relaunch_from_machine_install() -> Result<bool, String> {
         let candidate = candidate.canonicalize()
             .map_err(|error| format!("Per-Machine-Programmdatei konnte nicht aufgelöst werden: {error}"))?;
         let candidate_lower = candidate.to_string_lossy().to_ascii_lowercase();
-        if !candidate_lower.starts_with(&(root_lower.clone() + "\\\\")) {
+        if !candidate_lower.starts_with(&(root_lower.clone() + &(92 as char).to_string())) {
             continue;
         }
         let mut command = Command::new(&candidate);
