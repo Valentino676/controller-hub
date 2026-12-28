@@ -702,7 +702,12 @@ function Assert-TrustedSourcePath([string]$path, [string]$appPath) {
         }
         $acl = Get-Acl -LiteralPath $currentPath
         foreach ($rule in $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) {
+            # CREATOR OWNER and similar ACEs can be marked inherit-only (IO):
+            # they apply only to child objects, not to the current path being checked.
+            # Treating their FullControl mask as effective here falsely rejects the
+            # standard Program Files ACL even though the current object is not writable.
             if ($rule.AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Allow -and
+                (($rule.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly) -eq 0) -and
                 -not ($trustedWriters -contains $rule.IdentityReference.Value) -and
                 (($rule.FileSystemRights -band $forbidden) -ne 0)) {
                 throw "Bundled helper source path is writable by an untrusted user: $currentPath"
