@@ -560,13 +560,13 @@ pub fn start(
     let recovery_dir = controller_hub_data.join("Recovery");
     let helper = helper_runtime_dir.join("controller-hub-xinput-helper.exe");
     let pid_file = helper_runtime_dir.join("helper-pid.txt");
-    let helper_stderr = helper_runtime_dir.join(format!("helper-stderr-{nonce}.txt"));
-    let helper_stdout = helper_runtime_dir.join(format!("helper-stdout-{nonce}.txt"));
 
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
+    let helper_stderr = helper_runtime_dir.join(format!("helper-stderr-{nonce}.txt"));
+    let helper_stdout = helper_runtime_dir.join(format!("helper-stdout-{nonce}.txt"));
     let pipe_name = format!("controllerhub-xinput-{}-{nonce}", std::process::id());
     // Keep diagnostics in ProgramData itself so failures while creating or protecting
     // ControllerHub\\HelperRuntime can still be reported to the unelevated app.
