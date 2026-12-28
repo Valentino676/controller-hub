@@ -706,6 +706,7 @@ function Assert-TrustedSourcePath([string]$path, [string]$appPath) {
             # they apply only to child objects, not to the current path being checked.
             # Treating their FullControl mask as effective here falsely rejects the
             # standard Program Files ACL even though the current object is not writable.
+            # All non-inherit-only write-capable Allow ACEs remain subject to the rejection below.
             if ($rule.AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Allow -and
                 (($rule.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly) -eq 0) -and
                 -not ($trustedWriters -contains $rule.IdentityReference.Value) -and
