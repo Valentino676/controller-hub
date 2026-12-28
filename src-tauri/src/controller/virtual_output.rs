@@ -589,6 +589,12 @@ $pidFile = '__PIDFILE__'
 $app = '__APP__'
 $state = '__STATE__'
 $pipe = '__PIPE__'
+$diagnostic = Join-Path (Split-Path -Parent $runtime) 'helper-staging-error.txt'
+if (Test-Path -LiteralPath $diagnostic) { Remove-Item -LiteralPath $diagnostic -Force }
+trap {
+    try { [System.IO.File]::WriteAllText($diagnostic, $_.Exception.ToString(), [System.Text.Encoding]::UTF8) } catch {}
+    exit 1
+}
 
 function Protect-Directory([string]$path) {
     if (Test-Path -LiteralPath $path) {
@@ -763,7 +769,13 @@ Protect-File $pidFile
         .output()
         .map_err(|error| format!("UAC-Helfer konnte nicht gestartet werden: {error}"))?;
     if !launch.status.success() {
-        let detail = String::from_utf8_lossy(&launch.stderr).trim().to_string();
+        let stderr = String::from_utf8_lossy(&launch.stderr).trim().to_string();
+        let diagnostic = controller_hub_data.join("helper-staging-error.txt");
+        let staging_detail = std::fs::read_to_string(&diagnostic)
+            .ok()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
+        let detail = staging_detail.unwrap_or(stderr);
         return Err(if detail.is_empty() {
             "Die Administratorfreigabe wurde abgebrochen oder der Helfer konnte nicht gestartet werden.".into()
         } else {
