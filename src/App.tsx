@@ -1616,10 +1616,10 @@ export default function App() {
         ) : active === "info" ? (
           <div className="console-page info-page info-intelligence-v2">
             <div className="info-v2-heading">
-              <div className="console-eyebrow">CONTROLLER HUB / <span>SYSTEM STATUS</span></div>
+              <div className="console-eyebrow">CONTROLLER HUB / <span>SYSTEMSTATUS</span></div>
               <div className="info-v2-title">
                 <Info size={43} strokeWidth={1.8} />
-                <div><h1>SYSTEM <span>INFORMATION</span></h1><p>Systeminformationen und Status deiner Controller-Hub-Installation.</p></div>
+                <div><h1>SYSTEM<span>INFORMATIONEN</span></h1><p>Technische Informationen und der aktuelle Zustand deiner Controller-Hub-Installation.</p></div>
               </div>
               <div className="info-v2-controller-art" aria-hidden="true"><Gamepad2 size={190} strokeWidth={1.05} /></div>
             </div>
@@ -1627,20 +1627,30 @@ export default function App() {
             <div className="settings-list info-list">
               <div className="settings-row info-connection-row"><div><strong>Controller-Verbindung</strong><span>Native DualSense-Erkennung über USB</span></div><b>{connected ? "Verbunden" : "Nicht verbunden"}</b></div>
               <div className="settings-row"><div><strong>Controller-Backend</strong><span>Windows HID Input Engine</span></div><b>{status?.controllerBackend ?? "HID"}</b></div>
-              {learningStatus && <div className="settings-row"><div><strong>Learning-Status</strong><span>{learningStatus.error || (learningStatus.state === "paused" ? "Wegen Ressourcenlimit pausiert. Keine automatische Reaktivierung." : learningMessage || (learningStatus.state === "enabled" ? "Worker aktiv; wartet zwischen Ereignissen ohne Polling." : "Kein Learning-Worker aktiv."))}</span></div><b>{learningStatus.state === "enabled" ? "Aktiv" : learningStatus.state === "paused" ? "Pausiert" : learningStatus.state === "error" ? "Fehler" : "Deaktiviert"}</b></div>}
               <div className="settings-row"><div><strong>Automatische Updates</strong><span>Signierte Development-Updates</span></div><b>Aktiviert</b></div>
               {FIVEM_ENABLED && <div className="settings-row"><div><strong>FiveM-Telemetrie</strong><span>FiveM wird unabhängig vom universellen Controller-Modus erkannt. Fahrzeug- und Audio-Telemetrie wird separat gestartet und beendet; FiveM steuert den universellen XInput-Modus nicht.</span></div><b>Optional</b></div>}
               <div className="settings-row"><div><strong>Version</strong><span>Installierter Entwicklungsstand</span></div><b>{status?.appVersion ?? "0.1.2"}</b></div>
             </div>
           </div>
         ) : (
-          <div className="console-page">
-            <div className="console-page-heading"><div className="console-eyebrow">CONTROLLER HUB / SYSTEM</div><h1>Einstellungen</h1><p>Hier kommen die eigentlichen Controller-Hub-Einstellungen hin.</p></div>
-            <section className="settings-section-card">
-              <div className="settings-section-heading"><BrainCircuit size={25}/><div><strong>Universelle Learning Engine</strong><span>Optionales lokales Lernen und Haptik-Bewertung.</span></div></div>
-              <div className="settings-row"><div><strong>Learning Engine</strong><span>Startet nur nach deiner Aktivierung. Eine Haptik wird erst nach deiner ausdrücklichen Bewertung als Lernbeobachtung übernommen; rohe Game-Payloads werden nicht gespeichert.</span></div><button type="button" className="console-primary-button" disabled={engineLearningBusy || !learningStatus} onClick={() => void toggleLearningEngine()}>{engineLearningBusy ? "Bitte warten …" : learningStatus?.state === "enabled" ? "Deaktivieren" : learningStatus?.state === "paused" ? "Explizit fortsetzen" : "Aktivieren"}</button></div>
-              {learningStatus && <div className="settings-row"><div><strong>Learning-Status</strong><span>{learningStatus.error || (learningStatus.state === "paused" ? "Wegen Ressourcenlimit pausiert. Keine automatische Reaktivierung." : learningMessage || (learningStatus.state === "enabled" ? "Worker aktiv; wartet zwischen Ereignissen ohne Polling." : "Kein Learning-Worker aktiv."))}</span></div><b>{learningStatus.state === "enabled" ? "Aktiv" : learningStatus.state === "paused" ? "Pausiert" : learningStatus.state === "error" ? "Fehler" : "Deaktiviert"}</b></div>}
-              {learningStatus?.state === "enabled" && pendingHapticFeedback && <div className="settings-row"><div><strong>Letzte Haptik bewerten</strong><span>{pendingHapticFeedback.eventType} · noch {Math.max(1, Math.ceil(pendingHapticFeedback.expiresInMs / 1000))} s verfügbar</span></div><div className="haptic-feedback-actions"><button type="button" className="console-primary-button" disabled={hapticFeedbackBusy} onClick={() => void submitHapticFeedback("positive")}>Passt</button><button type="button" className="console-primary-button" disabled={hapticFeedbackBusy} onClick={() => void submitHapticFeedback("neutral")}>Neutral</button><button type="button" className="console-primary-button" disabled={hapticFeedbackBusy} onClick={() => void submitHapticFeedback("negative")}>Nicht gut</button></div></div>}
+          <div className="console-page settings-page-v2">
+            <div className="console-page-heading settings-page-heading">
+              <div className="console-eyebrow">CONTROLLER HUB / KONFIGURATION</div>
+              <h1>Einstellungen</h1>
+              <p>Verwalte optionale Funktionen und das Verhalten der Controller-Hub-Systemdienste.</p>
+            </div>
+            <div className="settings-page-section-label">SYSTEMFUNKTIONEN</div>
+            <section className="settings-section-card settings-learning-card">
+              <div className="settings-section-heading"><span className="settings-section-icon"><BrainCircuit size={23}/></span><div><strong>Universelle Learning Engine</strong><span>Lokales Lernen und kontrollierte Haptik-Bewertung</span></div><span className="settings-section-tag">OPTIONAL</span></div>
+              <div className="settings-learning-main">
+                <div className="settings-learning-copy"><strong>Learning Engine</strong><p>Die Engine startet ausschließlich nach deiner Aktivierung. Haptik-Beobachtungen werden erst nach deiner ausdrücklichen Bewertung übernommen. Rohe Game-Payloads werden nicht gespeichert.</p></div>
+                <button type="button" className="console-primary-button" disabled={engineLearningBusy || !learningStatus} onClick={() => void toggleLearningEngine()}>{engineLearningBusy ? "Bitte warten …" : learningStatus?.state === "enabled" ? "Deaktivieren" : learningStatus?.state === "paused" ? "Explizit fortsetzen" : "Aktivieren"}</button>
+              </div>
+              <div className="settings-learning-status">
+                <div className="settings-learning-status-copy"><span className="settings-status-label">AKTUELLER STATUS</span><strong>{learningStatus?.state === "enabled" ? "Aktiv" : learningStatus?.state === "paused" ? "Pausiert" : learningStatus?.state === "error" ? "Fehler" : learningStatus ? "Deaktiviert" : "Wird geladen"}</strong><p>{learningStatus?.error || (learningStatus?.state === "paused" ? "Wegen Ressourcenlimit pausiert. Keine automatische Reaktivierung." : learningMessage || (learningStatus?.state === "enabled" ? "Der Worker wartet ereignisbasiert auf neue Lernereignisse." : learningStatus ? "Es läuft derzeit kein Learning-Worker." : "Der Systemstatus wird abgefragt."))}</p></div>
+                <span className={"settings-status-indicator " + (learningStatus?.state === "enabled" ? "is-active" : learningStatus?.state === "error" ? "has-error" : "")} />
+              </div>
+              {learningStatus?.state === "enabled" && pendingHapticFeedback && <div className="settings-feedback-row"><div><strong>Haptik bewerten</strong><span>{pendingHapticFeedback.eventType} · noch {Math.max(1, Math.ceil(pendingHapticFeedback.expiresInMs / 1000))} Sekunden verfügbar</span></div><div className="haptic-feedback-actions"><button type="button" className="console-primary-button" disabled={hapticFeedbackBusy} onClick={() => void submitHapticFeedback("positive")}>Passt</button><button type="button" className="console-primary-button" disabled={hapticFeedbackBusy} onClick={() => void submitHapticFeedback("neutral")}>Neutral</button><button type="button" className="console-primary-button" disabled={hapticFeedbackBusy} onClick={() => void submitHapticFeedback("negative")}>Nicht gut</button></div></div>}
               {hapticFeedbackMessage && <p className="output-feedback">{hapticFeedbackMessage}</p>}
             </section>
           </div>
