@@ -940,8 +940,9 @@ fn hidden_powershell_command() -> Result<std::process::Command, String> {
     // bootstrap and process checks. Never create a user-visible console for it.
     // The UAC consent prompt remains managed by Windows and is not suppressed.
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    Ok(std::process::Command::new(powershell_executable()?)
-        .creation_flags(CREATE_NO_WINDOW))
+    let mut command = std::process::Command::new(powershell_executable()?);
+    command.creation_flags(CREATE_NO_WINDOW);
+    Ok(command)
 }
 
 #[cfg(target_os = "windows")]
