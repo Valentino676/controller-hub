@@ -5,7 +5,7 @@ import { relaunch } from "@tauri-apps/plugin-process";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
 import {
-  Activity, Battery, BrainCircuit, CheckCircle2, ChevronRight, Download, Gamepad2, Home, Layers3,
+  Activity, Battery, BrainCircuit, CheckCircle2, ChevronRight, Download, Gamepad2, Home, Info, Layers3,
   RefreshCw, Settings, ShieldCheck, SlidersHorizontal, Usb, Zap, Minus, Square, X, Gauge
 } from "lucide-react";
 
@@ -108,6 +108,7 @@ const nav = [
   ...(FIVEM_ENABLED ? [{ id: "latency", label: "Latency Lab", Icon: Activity }] : []),
   { id: "updates", label: "Updates", Icon: Download },
   { id: "settings", label: "Einstellungen", Icon: Settings },
+  { id: "info", label: "Info", Icon: Info },
 ];
 
 const testerButtonGroups = [
@@ -1612,9 +1613,9 @@ export default function App() {
             </section>}
             <section className="update-channel-card"><div><strong>Development Channel</strong><span>Signierte Entwicklungsversionen und neue Funktionen vor dem öffentlichen Release.</span></div><span className="channel-state">AKTIV</span></section>
           </div>
-        ) : (
+        ) : active === "info" ? (
           <div className="console-page">
-            <div className="console-page-heading"><div className="console-eyebrow">CONTROLLER HUB / SYSTEM</div><h1>Einstellungen</h1><p>Systeminformationen und Controller-Hub-Konfiguration.</p></div>
+            <div className="console-page-heading"><div className="console-eyebrow">CONTROLLER HUB / SYSTEM</div><h1>Info</h1><p>Systeminformationen und Status deiner Controller-Hub-Installation.</p></div>
             <div className="settings-list">
               <div className="settings-row"><div><strong>Controller-Verbindung</strong><span>Native DualSense-Erkennung über USB</span></div><b>{connected ? "Verbunden" : "Nicht verbunden"}</b></div>
               <div className="settings-row"><div><strong>Controller-Backend</strong><span>Windows HID Input Engine</span></div><b>{status?.controllerBackend ?? "HID"}</b></div>
@@ -1626,6 +1627,15 @@ export default function App() {
               {FIVEM_ENABLED && <div className="settings-row"><div><strong>FiveM-Telemetrie</strong><span>FiveM wird unabhängig vom universellen Controller-Modus erkannt. Fahrzeug- und Audio-Telemetrie wird separat gestartet und beendet; FiveM steuert den universellen XInput-Modus nicht.</span></div><b>Optional</b></div>}
               <div className="settings-row"><div><strong>Version</strong><span>Installierter Entwicklungsstand</span></div><b>{status?.appVersion ?? "0.1.2"}</b></div>
             </div>
+          </div>
+        ) : (
+          <div className="console-page">
+            <div className="console-page-heading"><div className="console-eyebrow">CONTROLLER HUB / SYSTEM</div><h1>Einstellungen</h1><p>Hier kommen die eigentlichen Controller-Hub-Einstellungen hin.</p></div>
+            <section className="console-empty-card">
+              <Settings size={30}/>
+              <strong>Einstellungen folgen</strong>
+              <span>Dieser Bereich ist für die individuellen System- und Controller-Einstellungen vorgesehen.</span>
+            </section>
           </div>
         )}
         {runtimeError && <div className="runtime-error-banner">{runtimeError}</div>}
