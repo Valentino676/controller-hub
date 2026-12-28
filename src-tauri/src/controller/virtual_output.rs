@@ -859,7 +859,7 @@ Protect-File $pidFile
         )),
     };
     let pipe_path = format!(r"\\.\pipe\{pipe_name}");
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + Duration::from_secs(50);
     let mut pipe: Option<File> = None;
     let mut last_error = String::new();
     while Instant::now() < deadline {
@@ -869,7 +869,7 @@ Protect-File $pidFile
                 break;
             }
             Err(error) => {
-                last_error = error.to_string();
+                last_error = format!("{} (Pipe: {})", error, pipe_path);
                 std::thread::sleep(Duration::from_millis(150));
             }
         }
