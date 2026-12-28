@@ -12,7 +12,7 @@ name: Publish signed Controller Hub development update
 # DualSense HID recovery: clear stale connection state after enumeration/open failures.
 # Latency Lab: publish native USB-HID receive timing telemetry and 60 Hz tester refresh.
 # Pipeline breakdown: publish relative delayed-report detection and universal XInput forwarding metrics.
-# Windows elevated-helper JSON and redirected diagnostics use deterministic UTF-8 transport. [publish-dev]
+# XInput staging diagnostics use a per-launch ProgramData path independent of runtime directory setup. [publish-dev]
 
 on:
   push:
