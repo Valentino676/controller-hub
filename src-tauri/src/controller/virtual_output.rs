@@ -1020,7 +1020,6 @@ fn run_elevated_helper_command(
     app: &tauri::AppHandle,
     arguments: &[String],
 ) -> Result<ElevatedHelperCommandResult, String> {
-    use std::process::Command;
     use tauri::Manager;
 
     if arguments.is_empty() {
@@ -1203,7 +1202,6 @@ Protect-File $resultFile
 
 #[cfg(target_os = "windows")]
 fn process_query(script: &str, process_label: &str) -> Result<bool, String> {
-    use std::process::Command;
     let output = hidden_powershell_command()?
         .args(["-NoProfile", "-NonInteractive", "-Command", script])
         .output()
@@ -1225,7 +1223,6 @@ fn helper_process_exists() -> Result<bool, String> {
 
 #[cfg(target_os = "windows")]
 fn wait_for_helper_processes_exit(timeout_seconds: u32) -> Result<(), String> {
-    use std::process::Command;
     let script = format!(
         "$p = @(Get-Process -Name controller-hub-xinput-helper -ErrorAction SilentlyContinue); if ($p.Count -gt 0) {{ $ids = @($p | ForEach-Object {{ $_.Id }}); Wait-Process -Id $ids -Timeout {timeout_seconds} -ErrorAction SilentlyContinue }}; if (@(Get-Process -Name controller-hub-xinput-helper -ErrorAction SilentlyContinue).Count -gt 0) {{ exit 1 }} else {{ exit 0 }}"
     );
@@ -1309,7 +1306,6 @@ fn read_pipe_line(
 
 #[cfg(target_os = "windows")]
 fn wait_for_helper_exit(pid: u32, timeout_seconds: u32) -> Result<(), String> {
-    use std::process::Command;
     let script = format!(
         "$p = Get-Process -Id {pid} -ErrorAction SilentlyContinue; if ($null -ne $p -and $p.ProcessName -eq 'controller-hub-xinput-helper') {{ Wait-Process -Id {pid} -Timeout {timeout_seconds} -ErrorAction SilentlyContinue }}; $p = Get-Process -Id {pid} -ErrorAction SilentlyContinue; if ($null -ne $p -and $p.ProcessName -eq 'controller-hub-xinput-helper') {{ exit 1 }} else {{ exit 0 }}"
     );
