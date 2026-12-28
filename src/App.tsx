@@ -1614,10 +1614,11 @@ export default function App() {
             <section className="update-channel-card"><div><strong>Development Channel</strong><span>Signierte Entwicklungsversionen und neue Funktionen vor dem öffentlichen Release.</span></div><span className="channel-state">AKTIV</span></section>
           </div>
         ) : active === "info" ? (
-          <div className="console-page">
+          <div className="console-page info-page">
             <div className="console-page-heading"><div className="console-eyebrow">CONTROLLER HUB / SYSTEM</div><h1>Info</h1><p>Systeminformationen und Status deiner Controller-Hub-Installation.</p></div>
-            <div className="settings-list">
-              <div className="settings-row"><div><strong>Controller-Verbindung</strong><span>Native DualSense-Erkennung über USB</span></div><b>{connected ? "Verbunden" : "Nicht verbunden"}</b></div>
+            <div className="info-section-label">SYSTEMÜBERSICHT</div>
+            <div className="settings-list info-list">
+              <div className="settings-row info-connection-row"><div><strong>Controller-Verbindung</strong><span>Native DualSense-Erkennung über USB</span></div><b>{connected ? "Verbunden" : "Nicht verbunden"}</b></div>
               <div className="settings-row"><div><strong>Controller-Backend</strong><span>Windows HID Input Engine</span></div><b>{status?.controllerBackend ?? "HID"}</b></div>
               <div className="settings-row"><div><strong>Universelle Learning Engine</strong><span>Optionales lokales Lernen. Startet nur nach deiner Aktivierung. Eine Haptik wird erst nach deiner ausdrücklichen Bewertung als Lernbeobachtung übernommen; rohe Game-Payloads werden nicht gespeichert.</span></div><button type="button" className="console-primary-button" disabled={engineLearningBusy || !learningStatus} onClick={() => void toggleLearningEngine()}>{engineLearningBusy ? "Bitte warten …" : learningStatus?.state === "enabled" ? "Deaktivieren" : learningStatus?.state === "paused" ? "Explizit fortsetzen" : "Aktivieren"}</button></div>
               {learningStatus && <div className="settings-row"><div><strong>Learning-Status</strong><span>{learningStatus.error || (learningStatus.state === "paused" ? "Wegen Ressourcenlimit pausiert. Keine automatische Reaktivierung." : learningMessage || (learningStatus.state === "enabled" ? "Worker aktiv; wartet zwischen Ereignissen ohne Polling." : "Kein Learning-Worker aktiv."))}</span></div><b>{learningStatus.state === "enabled" ? "Aktiv" : learningStatus.state === "paused" ? "Pausiert" : learningStatus.state === "error" ? "Fehler" : "Deaktiviert"}</b></div>}
