@@ -1614,8 +1614,15 @@ export default function App() {
             <section className="update-channel-card"><div><strong>Development Channel</strong><span>Signierte Entwicklungsversionen und neue Funktionen vor dem öffentlichen Release.</span></div><span className="channel-state">AKTIV</span></section>
           </div>
         ) : active === "info" ? (
-          <div className="console-page info-page">
-            <div className="console-page-heading"><div className="console-eyebrow">CONTROLLER HUB / SYSTEM</div><h1>Info</h1><p>Systeminformationen und Status deiner Controller-Hub-Installation.</p></div>
+          <div className="console-page info-page info-intelligence-v2">
+            <div className="info-v2-heading">
+              <div className="console-eyebrow">CONTROLLER HUB / <span>SYSTEM STATUS</span></div>
+              <div className="info-v2-title">
+                <Info size={43} strokeWidth={1.8} />
+                <div><h1>SYSTEM <span>INFORMATION</span></h1><p>Systeminformationen und Status deiner Controller-Hub-Installation.</p></div>
+              </div>
+              <div className="info-v2-controller-art" aria-hidden="true"><Gamepad2 size={190} strokeWidth={1.05} /></div>
+            </div>
             <div className="info-section-label">SYSTEMÜBERSICHT</div>
             <div className="settings-list info-list">
               <div className="settings-row info-connection-row"><div><strong>Controller-Verbindung</strong><span>Native DualSense-Erkennung über USB</span></div><b>{connected ? "Verbunden" : "Nicht verbunden"}</b></div>
