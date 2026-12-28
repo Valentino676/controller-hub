@@ -1138,7 +1138,11 @@ body { background: var(--hub-bg); }
 .reference-latency { cursor:pointer; }
 .reference-latency-value { display:block; margin:0 0 8px 28px; color:#00e78c; font-size:31px; letter-spacing:-1px; }
 .reference-latency-meta { margin-left:28px; color:#c2d1e4; font-size:11px; line-height:1.5; }
-.reference-driver p,.reference-updates p { min-height:28px; margin:0 0 12px 37px; color:#c2d1e4; font-size:11px; line-height:1.45; }
+.reference-driver-status { display:flex; flex-wrap:wrap; align-items:center; gap:9px; margin:2px 0 14px 37px; }
+.reference-driver-current { color:#e7f1ff; font-size:12px; font-weight:650; }
+.reference-driver-badge { display:inline-flex; align-items:center; gap:6px; min-height:27px; padding:0 10px; border:1px solid rgba(148,163,184,.28); border-radius:999px; color:#b9c8da; background:rgba(100,116,139,.13); font-size:11px; font-weight:650; }
+.reference-driver-badge.is-active { color:#75f0b2; border-color:rgba(34,197,94,.42); background:rgba(22,163,74,.16); }
+.reference-driver-badge.is-unverified { color:#c6d2e2; }
 .reference-driver button,.reference-updates button { min-height:35px; margin-left:37px; }
 @media(max-width:1120px) {
  .reference-top-grid { grid-template-columns:1fr; }
