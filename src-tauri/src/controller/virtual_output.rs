@@ -560,16 +560,16 @@ pub fn start(
     let recovery_dir = controller_hub_data.join("Recovery");
     let helper = helper_runtime_dir.join("controller-hub-xinput-helper.exe");
     let pid_file = helper_runtime_dir.join("helper-pid.txt");
-    // Keep diagnostics in ProgramData itself so failures while creating or protecting
-    // ControllerHub\\HelperRuntime can still be reported to the unelevated app.
-    // A per-launch filename prevents stale errors from earlier attempts being reused.
-    let diagnostic = program_data.join(format!("ControllerHub-XInput-StagingError-{nonce}.txt"));
 
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
     let pipe_name = format!("controllerhub-xinput-{}-{nonce}", std::process::id());
+    // Keep diagnostics in ProgramData itself so failures while creating or protecting
+    // ControllerHub\\HelperRuntime can still be reported to the unelevated app.
+    // A per-launch filename prevents stale errors from earlier attempts being reused.
+    let diagnostic = program_data.join(format!("ControllerHub-XInput-StagingError-{nonce}.txt"));
     let app_executable = std::env::current_exe()
         .map_err(|error| format!("Controller-Hub-Anwendungspfad konnte nicht ermittelt werden: {error}"))?;
     ensure_per_machine_install(&app_executable)?;
@@ -755,7 +755,7 @@ $helperProcess = Start-Process -FilePath $staged -ArgumentList @('--pipe', $pipe
 [System.IO.File]::WriteAllText($pidFile, [string]$helperProcess.Id, [System.Text.Encoding]::ASCII)
 Protect-File $pidFile
 "#;
-    let escaped_diagnostic = diagnostic.to_string_lossy().replace('\\', "\\").replace(''', "''");
+    let escaped_diagnostic = diagnostic.to_string_lossy().replace('\\'', "''");
     let elevated_script = elevated_script
         .replace("__DIAGNOSTIC__", &escaped_diagnostic)
         .replace("__SOURCE__", &escaped_source)
