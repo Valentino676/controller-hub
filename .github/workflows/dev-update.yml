@@ -1,4 +1,5 @@
 # Approved development publication trigger for the validated HidHide install-path fix.
+# Publication explicitly approved by the user after successful Windows CI validation.
 name: Publish signed Controller Hub development update
 # [publish-dev] Rebuild the signed development installer after source changes.
 # Trigger note: workflow-file changes are included in the dev push path filter.
