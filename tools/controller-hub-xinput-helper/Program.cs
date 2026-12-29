@@ -18,7 +18,7 @@ internal static class Program
         // asynchronous connection setup, and the supplied per-client SID DACL.
         // This removes the previous manual CreateNamedPipeW/SafePipeHandle
         // hand-off from the connection-critical path.
-        return new NamedPipeServerStream(
+        return NamedPipeServerStreamAcl.Create(
             pipeName,
             PipeDirection.InOut,
             1,
