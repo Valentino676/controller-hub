@@ -888,6 +888,7 @@ Protect-File $pidFile
     // UAC may start the elevated .NET helper under a separate token. Keep
     // the client rendezvous window comfortably longer than helper initialization
     // so a slow first launch cannot abandon the pipe before it is created.
+    // The helper deliberately retains its listener for 150 seconds.
     let deadline = Instant::now() + Duration::from_secs(120);
     let mut pipe: Option<File> = None;
     let mut last_error = String::new();
