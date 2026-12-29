@@ -420,8 +420,9 @@ internal static class HidHideMask
                 "HidHide ist installiert, aber Device Hiding ist ausgeschaltet und enthält bereits andere Geräte. Controller Hub aktiviert den globalen Filter nicht automatisch, um deine bestehenden Controller-Einstellungen nicht zu verändern.");
 
         var existingApps = ParseCommandList(Run(cli, "--app-list"), "--app-reg");
-        var appAlreadyAllowed = existingApps.Contains(appPath, StringComparer.OrdinalIgnoreCase);
-        var helperAlreadyAllowed = existingApps.Contains(helperPath, StringComparer.OrdinalIgnoreCase);
+        var missingAppExceptions = FindMissingAppExceptions(existingApps, appPath, helperPath);
+        var appAlreadyAllowed = !missingAppExceptions.Contains(appPath, StringComparer.OrdinalIgnoreCase);
+        var helperAlreadyAllowed = !missingAppExceptions.Contains(helperPath, StringComparer.OrdinalIgnoreCase);
         var inventoryText = Run(cli, "--dev-gaming");
         using var inventory = JsonDocument.Parse(inventoryText);
         var paths = FindDualSensePaths(inventory.RootElement);
@@ -463,8 +464,11 @@ internal static class HidHideMask
         try
         {
             var args = new List<string>();
-            if (!appAlreadyAllowed) { args.Add("--app-reg"); args.Add(appPath); }
-            if (!helperAlreadyAllowed) { args.Add("--app-reg"); args.Add(helperPath); }
+            foreach (var exceptionPath in missingAppExceptions)
+            {
+                args.Add("--app-reg");
+                args.Add(exceptionPath);
+            }
             foreach (var devicePath in addedPaths)
             {
                 args.Add("--dev-hide");
@@ -914,6 +918,25 @@ internal static class HidHideMask
         if (parsed.Contains(expected)) return false;
         output += $"\r\n--app-reg \"{expected}\"";
         return ParseCommandList(output, "--app-reg").Contains(expected);
+    }
+
+    public static bool SelfTestHidHideExceptionsIncludeElevatedHelper()
+    {
+        const string ui = @"C:\Program Files\Controller Hub\Controller Hub.exe";
+        const string helper = @"C:\ProgramData\ControllerHub\HelperRuntime\controller-hub-xinput-helper.exe";
+        var existing = new HashSet<string>(new[] { ui.ToUpperInvariant() }, StringComparer.OrdinalIgnoreCase);
+        var missing = FindMissingAppExceptions(existing, ui, helper);
+        return missing.Length == 1 &&
+            string.Equals(missing[0], helper, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string[] FindMissingAppExceptions(IEnumerable<string> existing, params string[] required)
+    {
+        var current = new HashSet<string>(existing, StringComparer.OrdinalIgnoreCase);
+        return required
+            .Where(path => !current.Contains(path))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
     }
 
     private static HashSet<string> ParseCommandList(string output, string command)
