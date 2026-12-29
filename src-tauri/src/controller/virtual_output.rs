@@ -450,7 +450,7 @@ fn open_windows_named_pipe(pipe_path: &str) -> std::io::Result<std::fs::File> {
     const GENERIC_READ: u32 = 0x8000_0000;
     const GENERIC_WRITE: u32 = 0x4000_0000;
     const OPEN_EXISTING: u32 = 3;
-        const INVALID_HANDLE_VALUE: *mut c_void = -1isize as *mut c_void;
+    const INVALID_HANDLE_VALUE: *mut c_void = -1isize as *mut c_void;
 
     #[link(name = "kernel32")]
     extern "system" {
@@ -463,12 +463,25 @@ fn open_windows_named_pipe(pipe_path: &str) -> std::io::Result<std::fs::File> {
             flags_and_attributes: u32,
             template_file: *mut c_void,
         ) -> *mut c_void;
+        fn WaitNamedPipeW(pipe_name: *const u16, timeout_ms: u32) -> i32;
+        fn GetCurrentProcessId() -> u32;
+        fn ProcessIdToSessionId(process_id: u32, session_id: *mut u32) -> i32;
     }
 
     let path: Vec<u16> = OsStr::new(pipe_path).encode_wide().chain(Some(0)).collect();
-    // Open the server instance directly. WaitNamedPipeW can return
-    // ERROR_FILE_NOT_FOUND during instance publication and adds no value to
-    // the outer bounded retry loop. CreateFileW is the authoritative connect.
+    // Capture the pipe rendezvous result independently from CreateFileW. This
+    // distinguishes a pipe that is not visible in this logon/session namespace
+    // from a pipe that exists but rejects or cannot accept the client handle.
+    let wait_available = unsafe { WaitNamedPipeW(path.as_ptr(), 0) };
+    let wait_error = if wait_available == 0 {
+        std::io::Error::last_os_error().raw_os_error().unwrap_or_default()
+    } else {
+        0
+    };
+    let mut session_id = 0u32;
+    let process_id = unsafe { GetCurrentProcessId() };
+    let session_known = unsafe { ProcessIdToSessionId(process_id, &mut session_id) } != 0;
+
     let handle = unsafe {
         CreateFileW(
             path.as_ptr(),
@@ -485,9 +498,13 @@ fn open_windows_named_pipe(pipe_path: &str) -> std::io::Result<std::fs::File> {
         return Err(std::io::Error::new(
             error.kind(),
             format!(
-                "CreateFileW konnte die XInput-Named-Pipe nicht öffnen (Win32-Code {}): {}",
+                "CreateFileW konnte die XInput-Named-Pipe nicht öffnen (Win32-Code {}: {}).                  WaitNamedPipeW={} (Win32-Code {}), clientPid={}, clientSessionId={}",
                 error.raw_os_error().unwrap_or_default(),
-                error
+                error,
+                if wait_available != 0 { "available" } else { "not-available" },
+                wait_error,
+                process_id,
+                if session_known { session_id.to_string() } else { "unknown".to_string() },
             ),
         ));
     }
