@@ -971,7 +971,7 @@ export default function App() {
   const checkForUpdates = async () => {
     if (!UPDATER_ENABLED) {
       setUpdateState("disabled");
-      setUpdateMessage("Der signierte Update-Dienst wird vor der ersten Release-Version aktiviert.");
+      setUpdateMessage("Der Update-Dienst ist für diesen Build nicht aktiviert.");
       return;
     }
     setUpdateState("checking");
@@ -991,6 +991,17 @@ export default function App() {
       setUpdateMessage(`Update-Prüfung fehlgeschlagen: ${String(e)}`);
     }
   };
+
+  // Check the configured channel shortly after startup so users are informed
+  // about signed updates without having to discover the Updates page first.
+  // The check is intentionally read-only; installation remains an explicit action.
+  useEffect(() => {
+    if (!UPDATER_ENABLED) return;
+    const startupCheck = window.setTimeout(() => {
+      void checkForUpdates();
+    }, 1500);
+    return () => window.clearTimeout(startupCheck);
+  }, []);
 
   const installAvailableUpdate = async () => {
     if (!availableUpdate) return;
