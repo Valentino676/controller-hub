@@ -1,4 +1,5 @@
 # Approved development publication trigger for the validated Controller Hub dev update, including helper diagnostics and Settings/Info UI changes.
+# Publication authorization: validated Windows CI passed; signed dev package is approved for release.
 # Publication explicitly approved by the user after successful Windows CI validation.
 # XInput pipe ACL now derives the allowed SID from the unelevated Controller Hub client process; Windows 11 validation passed. [publish-dev]
 name: Publish signed Controller Hub development update
