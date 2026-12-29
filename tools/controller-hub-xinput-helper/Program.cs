@@ -32,6 +32,9 @@ internal static class Program
         uint defaultTimeout,
         ref NativeSecurityAttributes securityAttributes);
 
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", EntryPoint = "WaitNamedPipeW", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+    private static extern bool WaitNamedPipeW(string pipeName, uint timeoutMilliseconds);
+
     private static string BuildPipePath(string pipeName) => @"\\.\pipe\" + pipeName;
 
     private static NamedPipeServerStream CreatePipeServer(string pipeName, PipeSecurity pipeSecurity)
@@ -181,11 +184,22 @@ internal static class Program
             var helperSessionId = Process.GetCurrentProcess().SessionId;
             var expectedClientSid = userSid.Value;
             var expectedClientSessionId = expectedClient.SessionId;
-            var pipePath = @"\\.\pipe\\" + args[1];
+            var pipePath = BuildPipePath(args[1]);
             Console.Error.WriteLine(
                 $"PIPE_PREPARE name={args[1]} fullPath={pipePath} expectedClientPid={expectedClientPid} expectedClientSessionId={expectedClientSessionId} expectedClientSid={expectedClientSid} helperPid={Environment.ProcessId} helperSessionId={helperSessionId} helperSid={helperSid}");
 
             using var pipe = CreatePipeServer(args[1], pipeSecurity);
+            // Probe the exact native name from the elevated server process before
+            // waiting for the unelevated client. This separates pipe creation/
+            // namespace failures from cross-token client visibility failures.
+            if (!WaitNamedPipeW(BuildPipePath(args[1]), 0))
+            {
+                var probeError = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
+                throw new System.ComponentModel.Win32Exception(
+                    probeError,
+                    $"PIPE_SELF_PROBE_FAILED: Der erhöhte Helper kann seine eigene Named Pipe nicht auflösen (Win32-Code {probeError}).");
+            }
+            Console.Error.WriteLine($"PIPE_SELF_PROBE_OK name={args[1]} fullPath={BuildPipePath(args[1])}");
             var pipeDacl = pipe.GetAccessControl()
                 .GetSecurityDescriptorSddlForm(AccessControlSections.Access);
             Console.Error.WriteLine(
