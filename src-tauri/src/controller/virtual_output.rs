@@ -450,7 +450,7 @@ fn open_windows_named_pipe(pipe_path: &str) -> std::io::Result<std::fs::File> {
     const GENERIC_READ: u32 = 0x8000_0000;
     const GENERIC_WRITE: u32 = 0x4000_0000;
     const OPEN_EXISTING: u32 = 3;
-    const INVALID_HANDLE_VALUE: *mut c_void = -1isize as *mut c_void;
+        const INVALID_HANDLE_VALUE: *mut c_void = -1isize as *mut c_void;
 
     #[link(name = "kernel32")]
     extern "system" {
@@ -463,20 +463,12 @@ fn open_windows_named_pipe(pipe_path: &str) -> std::io::Result<std::fs::File> {
             flags_and_attributes: u32,
             template_file: *mut c_void,
         ) -> *mut c_void;
-        fn WaitNamedPipeW(pipe_name: *const u16, timeout_ms: u32) -> i32;
     }
 
     let path: Vec<u16> = OsStr::new(pipe_path).encode_wide().chain(Some(0)).collect();
-    // WaitNamedPipeW is the documented client-side rendezvous for an
-    // existing server instance. CreateFileW alone can report
-    // ERROR_FILE_NOT_FOUND while the elevated server is still publishing its
-    // instance; wait briefly here, then let the outer retry loop handle the
-    // remaining startup window.
-    let available = unsafe { WaitNamedPipeW(path.as_ptr(), 500) };
-    if available == 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-
+    // Open the server instance directly. WaitNamedPipeW can return
+    // ERROR_FILE_NOT_FOUND during instance publication and adds no value to
+    // the outer bounded retry loop. CreateFileW is the authoritative connect.
     let handle = unsafe {
         CreateFileW(
             path.as_ptr(),
@@ -489,11 +481,17 @@ fn open_windows_named_pipe(pipe_path: &str) -> std::io::Result<std::fs::File> {
         )
     };
     if handle == INVALID_HANDLE_VALUE {
-        return Err(std::io::Error::last_os_error());
+        let error = std::io::Error::last_os_error();
+        return Err(std::io::Error::new(
+            error.kind(),
+            format!(
+                "CreateFileW konnte die XInput-Named-Pipe nicht öffnen (Win32-Code {}): {}",
+                error.raw_os_error().unwrap_or_default(),
+                error
+            ),
+        ));
     }
 
-    // CreateFileW returns an owned client handle. File takes ownership and
-    // closes it exactly once when the bridge session ends.
     Ok(unsafe { std::fs::File::from_raw_handle(handle) })
 }
 
