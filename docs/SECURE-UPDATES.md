@@ -10,7 +10,7 @@ Controller Hub uses the official Tauri v2 updater plugin and signed Windows NSIS
 4. The Windows installer applies the update and the app relaunches.
 5. Profiles and settings stay in the per-user app config directory.
 
-The Windows updater package is an NSIS archive (`.nsis.zip`) accompanied by a `.sig` signature. Tauri also produces the normal setup `.exe` as a build output. Users who are already on the relevant update channel do not need to download or run that setup executable for each update; the app installs the signed updater package itself.
+For this Tauri v2 Windows NSIS build, the signed updater artifact is the normal `*-setup.exe` installer accompanied by its `.sig` signature; the app installs that signed setup artifact in place. This project uses `createUpdaterArtifacts: true`, so it does not publish a separate `.nsis.zip` updater archive (that archive format is produced by Tauri's `v1Compatible` mode). Users already on the relevant update channel do not need to download or run the setup executable manually for each update; Controller Hub downloads and applies the signed artifact itself.
 
 ## Signing is mandatory
 
@@ -34,13 +34,12 @@ Keep a secure offline backup of the private key. Existing signed installations a
 
 Normal pushes to `main` run frontend validation and Rust tests, and may build an unsigned validation installer. They do not publish a release or updater package.
 
-To publish a development update intentionally:
+To publish a development update intentionally, either:
 
-1. Open **Actions → Publish signed Controller Hub development update**.
-2. Select **Run workflow**.
-3. Enter the next development version prefix, currently `0.3.1-dev.1.1`. The workflow appends an increasing sequence number automatically.
-4. Run the workflow. It builds and signs the app using `tauri.dev.conf.json`, then updates the prerelease with tag `dev` and its `latest.json` feed.
-5. The installed development-channel app checks this feed from its **Updates prüfen** button and can install the update in place.
+- Open **Actions → Publish signed Controller Hub development update**, select **Run workflow**, and enter the next development version prefix; or
+- Push a commit to `dev` whose message contains `[publish-dev]`.
+
+The workflow appends an increasing sequence number automatically, builds and signs the app using `tauri.dev.conf.json`, then updates the prerelease with tag `dev` and its `latest.json` feed. The installed development-channel app checks this feed automatically shortly after startup and can also check it from **Updates prüfen**.
 
 The workflow is manual by design; code pushes alone do not publish development updates. Each time you deliberately run it, GitHub builds a fresh signed update package. This is required because the application code must be compiled into a new package before it can be installed. It does not require the user to reinstall the setup executable each time.
 
