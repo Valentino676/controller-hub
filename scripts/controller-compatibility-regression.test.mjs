@@ -79,3 +79,14 @@ test("FiveM telemetry feature is independent from universal XInput", async () =>
   assert.match(workflow, /VITE_XINPUT_ENABLED: "false"[\s\S]*VITE_FIVEM_ENABLED: "true"/);
   assert.doesNotMatch(fivemConfig, /controller-hub-xinput-helper|HidHide_1\.5|HIDMaestro/);
 });
+
+test("signed updater checks for updates on startup without installing automatically", async () => {
+  const app = await read("src/App.tsx");
+  const startupCheck = app.match(/\/\/ Check the configured channel[\s\S]*?}, \[\]\);/);
+  assert.ok(startupCheck, "startup updater check must be present");
+  assert.match(startupCheck[0], /if \(!UPDATER_ENABLED\) return/);
+  assert.match(startupCheck[0], /void checkForUpdates\(\)/);
+  assert.doesNotMatch(startupCheck[0], /installAvailableUpdate|downloadAndInstall/);
+  assert.match(app, /await availableUpdate\.downloadAndInstall/);
+  assert.match(app, /await relaunch\(\)/);
+});
