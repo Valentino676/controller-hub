@@ -634,8 +634,28 @@ internal static class Program
         return Math.Clamp((value + 1.0f) * 0.5f, 0.0f, 1.0f);
     }
 
+    private static bool SelfTestPipeMediumIntegrity()
+    {
+        try
+        {
+            using var pipe = new NamedPipeServerStream(
+                "controllerhub-xinput-selftest-" + Guid.NewGuid().ToString("N"),
+                PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
+                PipeOptions.Asynchronous, 4096, 4096);
+            SetPipeMediumIntegrity(pipe.SafePipeHandle);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine("PIPE_INTEGRITY_SELF_TEST_FAILED: " + ex);
+            return false;
+        }
+    }
+
     private static int RunSelfTests()
     {
+        if (!SelfTestPipeMediumIntegrity())
+            return Fail("Die Named-Pipe-Integritätsstufe konnte nicht sicher auf Medium gesetzt werden.");
         if (!HidHideMask.SelfTestCorruptRecoveryState())
             return Fail("Beschädigte HidHide-Wiederherstellungsdaten wurden nicht sicher beibehalten.");
         if (!HidHideMask.SelfTestLegacyRecoveryStateDefaultsRestartPaths())
