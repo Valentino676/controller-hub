@@ -656,6 +656,8 @@ internal static class Program
             return Fail("HidHide-Recovery stellt eine vorbestehende Benutzermaskierung nicht durch Neustart aller betroffenen DualSense-Geräteknoten wieder her.");
         if (!HidHideMask.SelfTestAppListUsesExactPathMatching())
             return Fail("HidHide-App-Ausnahmen werden nicht anhand exakter Programmdateipfade geprüft.");
+        if (!HidHideMask.SelfTestHidHideExceptionsIncludeElevatedHelper())
+            return Fail("Der erhöhte HIDMaestro-Helper fehlt in der HidHide-Ausnahmeliste.");
         if (!HidHideMask.SelfTestFindDualSensePathsIncludesUsbAndExcludesBluetooth())
             return Fail("HidHide-Gerätefilter hat USB- und Bluetooth-DualSense nicht sicher getrennt.");
         if (!HidHideMask.SelfTestRejectsOversizedRecoveryPathSet())
