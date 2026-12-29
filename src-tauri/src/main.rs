@@ -18,9 +18,17 @@ fn relaunch_from_machine_install() -> Result<bool, String> {
         .canonicalize()
         .map_err(|error| format!("Windows-ProgramFiles-Verzeichnis konnte nicht aufgelöst werden: {error}"))?;
 
-    let current_lower = current.to_string_lossy().to_ascii_lowercase();
     let root_lower = program_files.to_string_lossy().trim_end_matches(|c| c == 92 as char || c == 47 as char).to_ascii_lowercase();
-    if current_lower.starts_with(&(root_lower.clone() + &(92 as char).to_string())) {
+    let expected_product_dir = if env!("CARGO_PKG_VERSION").contains("-dev.") {
+        "Controller Hub Dev"
+    } else {
+        "Controller Hub"
+    };
+    let expected_install_dir = program_files.join(expected_product_dir);
+    let expected_install_lower = expected_install_dir.to_string_lossy().to_ascii_lowercase();
+    let current_lower = current.to_string_lossy().to_ascii_lowercase();
+    let expected_prefix = expected_install_lower.trim_end_matches(|c| c == 92 as char || c == 47 as char);
+    if current_lower.starts_with(&(expected_prefix.to_string() + &(92 as char).to_string())) {
         return Ok(false);
     }
 
@@ -28,30 +36,29 @@ fn relaunch_from_machine_install() -> Result<bool, String> {
         return Err("Dateiname der laufenden Controller-Hub-Anwendung fehlt.".into());
     };
 
-    // Old per-user shortcuts can continue launching the AppData copy after a
-    // machine-wide installation. Prefer the matching executable in the
-    // canonical per-machine product directories before initializing services.
-    for product_dir in ["Controller Hub Dev", "Controller Hub"] {
-        let candidate = program_files.join(product_dir).join(file_name);
-        if !candidate.is_file() {
-            continue;
-        }
-        let candidate = candidate.canonicalize()
-            .map_err(|error| format!("Per-Machine-Programmdatei konnte nicht aufgelöst werden: {error}"))?;
-        let candidate_lower = candidate.to_string_lossy().to_ascii_lowercase();
-        if !candidate_lower.starts_with(&(root_lower.clone() + &(92 as char).to_string())) {
-            continue;
-        }
-        let mut command = Command::new(&candidate);
-        command.args(std::env::args_os().skip(1))
-            .current_dir(candidate.parent().unwrap_or(&program_files))
-            .creation_flags(CREATE_NO_WINDOW);
-        command.spawn()
-            .map_err(|error| format!("Per-Machine-Installation konnte nicht gestartet werden: {error}"))?;
-        return Ok(true);
+    // Do not accept an arbitrary Program Files location as canonical. Stable
+    // and Dev have separate product directories; a stale shortcut or a copy
+    // from the other channel must be redirected to this build's own install.
+    let candidate = expected_install_dir.join(file_name);
+    if !candidate.is_file() {
+        return Ok(false);
     }
-
-    Ok(false)
+    let candidate = candidate.canonicalize()
+        .map_err(|error| format!("Per-Machine-Programmdatei konnte nicht aufgelöst werden: {error}"))?;
+    let candidate_lower = candidate.to_string_lossy().to_ascii_lowercase();
+    if !candidate_lower.starts_with(&(root_lower + &(92 as char).to_string())) {
+        return Err("Die kanonische Controller-Hub-Installation liegt nicht unter Program Files.".into());
+    }
+    if current == candidate {
+        return Ok(false);
+    }
+    let mut command = Command::new(&candidate);
+    command.args(std::env::args_os().skip(1))
+        .current_dir(candidate.parent().unwrap_or(&program_files))
+        .creation_flags(CREATE_NO_WINDOW);
+    command.spawn()
+        .map_err(|error| format!("Per-Machine-Installation konnte nicht gestartet werden: {error}"))?;
+    Ok(true)
 }
 
 fn main() {
