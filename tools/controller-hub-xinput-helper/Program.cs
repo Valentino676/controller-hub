@@ -658,6 +658,8 @@ internal static class Program
             return Fail("HidHide-App-Ausnahmen werden nicht anhand exakter Programmdateipfade geprüft.");
         if (!HidHideMask.SelfTestHidHideExceptionsIncludeElevatedHelper())
             return Fail("Der erhöhte HIDMaestro-Helper fehlt in der HidHide-Ausnahmeliste.");
+        if (!HidHideMask.SelfTestAppliedConfigurationRequiresAllThreeParts())
+            return Fail("HidHide-Aktivierung bestätigt nicht alle App-Ausnahmen, Geräte-Maskierungen und den globalen Filter.");
         if (!HidHideMask.SelfTestFindDualSensePathsIncludesUsbAndExcludesBluetooth())
             return Fail("HidHide-Gerätefilter hat USB- und Bluetooth-DualSense nicht sicher getrennt.");
         if (!HidHideMask.SelfTestRejectsOversizedRecoveryPathSet())
