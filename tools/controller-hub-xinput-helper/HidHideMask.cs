@@ -52,8 +52,13 @@ internal static class HidHideMask
     {
         // Persist every affected device node, not only entries newly added to
         // HidHide. A pre-existing user mask still needs a PnP refresh when the
-        // temporary Controller Hub application exception is removed.
+        // temporary Controller Hub application exceptions are removed.
         public string[] RestartDevicePaths { get; init; } = Array.Empty<string>();
+        // The elevated helper is the process that opens the hidden physical HID
+        // device through HIDMaestro. It must be allow-listed independently from
+        // the unelevated UI process. Null keeps older recovery journals readable.
+        public string? HelperPath { get; init; }
+        public bool AddedHelperApp { get; init; }
     }
 
     private static string ExpectedRecoveryStatePath() =>
@@ -398,6 +403,10 @@ internal static class HidHideMask
         var recoveryStatusPath = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(statePath))!, "hidhide-recovery-status.txt");
         if (File.Exists(recoveryStatusPath)) File.Delete(recoveryStatusPath);
 
+        EnsureHelperRuntimeIsProtected();
+        var helperPath = Process.GetCurrentProcess().MainModule?.FileName
+            ?? throw new InvalidOperationException("Der erhöhte XInput-Helper-Pfad konnte für die HidHide-Ausnahmeliste nicht gelesen werden.");
+
         var cli = FindCli();
         var cloakEnabled = ReadState(cli, "--cloak-state") == "--cloak-on";
         var inverseEnabled = ReadState(cli, "--inv-state") == "--inv-on";
@@ -411,7 +420,8 @@ internal static class HidHideMask
                 "HidHide ist installiert, aber Device Hiding ist ausgeschaltet und enthält bereits andere Geräte. Controller Hub aktiviert den globalen Filter nicht automatisch, um deine bestehenden Controller-Einstellungen nicht zu verändern.");
 
         var existingApps = ParseCommandList(Run(cli, "--app-list"), "--app-reg");
-        var appAlreadyAllowed = existingApps.Contains(appPath);
+        var appAlreadyAllowed = existingApps.Contains(appPath, StringComparer.OrdinalIgnoreCase);
+        var helperAlreadyAllowed = existingApps.Contains(helperPath, StringComparer.OrdinalIgnoreCase);
         var inventoryText = Run(cli, "--dev-gaming");
         using var inventory = JsonDocument.Parse(inventoryText);
         var paths = FindDualSensePaths(inventory.RootElement);
@@ -424,7 +434,9 @@ internal static class HidHideMask
             .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         var state = new MaskState(addedPaths, appPath, !appAlreadyAllowed, !cloakEnabled)
         {
-            RestartDevicePaths = paths.ToArray()
+            RestartDevicePaths = paths.ToArray(),
+            HelperPath = helperPath,
+            AddedHelperApp = !helperAlreadyAllowed
         };
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(statePath))!);
         // Persist ownership atomically before touching the global HidHide
@@ -452,6 +464,7 @@ internal static class HidHideMask
         {
             var args = new List<string>();
             if (!appAlreadyAllowed) { args.Add("--app-reg"); args.Add(appPath); }
+            if (!helperAlreadyAllowed) { args.Add("--app-reg"); args.Add(helperPath); }
             foreach (var devicePath in addedPaths)
             {
                 args.Add("--dev-hide");
@@ -515,7 +528,9 @@ internal static class HidHideMask
                 path.Length > 512 || !IsSupportedDualSenseInstancePath(path)) ||
             string.IsNullOrWhiteSpace(state.AppPath) ||
             state.AppPath.Length > 1024 ||
-            !Path.IsPathFullyQualified(state.AppPath))
+            !Path.IsPathFullyQualified(state.AppPath) ||
+            (state.HelperPath is not null &&
+                (state.HelperPath.Length > 1024 || !Path.IsPathFullyQualified(state.HelperPath))))
             throw new InvalidOperationException(
                 "Die gespeicherte HidHide-Sitzung enthält ungültige oder nicht zum DualSense gehörende Wiederherstellungspfade.");
         return state;
@@ -585,10 +600,16 @@ internal static class HidHideMask
                 args.Add(devicePath);
             }
         }
-        if (state.AddedApp && currentApps.Contains(state.AppPath))
+        if (state.AddedApp && currentApps.Contains(state.AppPath, StringComparer.OrdinalIgnoreCase))
         {
             args.Add("--app-unreg");
             args.Add(state.AppPath);
+        }
+        if (state.AddedHelperApp && !string.IsNullOrWhiteSpace(state.HelperPath) &&
+            currentApps.Contains(state.HelperPath, StringComparer.OrdinalIgnoreCase))
+        {
+            args.Add("--app-unreg");
+            args.Add(state.HelperPath);
         }
 
         // Do not turn off a global cloak unless at least one entry recorded
@@ -618,9 +639,12 @@ internal static class HidHideMask
         var remainingDevicesAfter = ParseCommandList(Run(cli, "--dev-list"), "--dev-hide");
         if (state.AddedDevicePaths.Any(path => remainingDevicesAfter.Contains(path, StringComparer.OrdinalIgnoreCase)))
             throw new InvalidOperationException("HidHide meldet nach der Wiederherstellung weiterhin mindestens einen von Controller Hub hinzugefügten Gerätepfad als maskiert.");
-        if (state.AddedApp &&
-            ParseCommandList(Run(cli, "--app-list"), "--app-reg").Contains(state.AppPath))
-            throw new InvalidOperationException("Die Controller-Hub-Ausnahme konnte nicht aus HidHide entfernt werden.");
+        var remainingApps = ParseCommandList(Run(cli, "--app-list"), "--app-reg");
+        if (state.AddedApp && remainingApps.Contains(state.AppPath, StringComparer.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Die Controller-Hub-UI-Ausnahme konnte nicht aus HidHide entfernt werden.");
+        if (state.AddedHelperApp && !string.IsNullOrWhiteSpace(state.HelperPath) &&
+            remainingApps.Contains(state.HelperPath, StringComparer.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Die Controller-Hub-Helper-Ausnahme konnte nicht aus HidHide entfernt werden.");
         if (shouldDisableCloak && remainingDevicesAfter.Count == 0 &&
             ReadState(cli, "--cloak-state") == "--cloak-on")
             throw new InvalidOperationException("Der von Controller Hub aktivierte HidHide-Gerätefilter konnte nicht deaktiviert werden.");
