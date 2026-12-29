@@ -342,3 +342,12 @@ test('every Rust feature-matrix command fails immediately when its test run fail
     }
   }
 });
+
+test('startup relaunch selects only the matching stable or development install directory', () => {
+  const main = readFileSync(resolve('src-tauri/src/main.rs'), 'utf8');
+  assert.match(main, /env!\("CARGO_PKG_VERSION"\)\.contains\("-dev\."\)/);
+  assert.match(main, /"Controller Hub Dev"/);
+  assert.match(main, /"Controller Hub"/);
+  assert.match(main, /expected_install_dir\.join\(file_name\)/);
+  assert.doesNotMatch(main, /for product_dir in \["Controller Hub Dev", "Controller Hub"\]/);
+});
