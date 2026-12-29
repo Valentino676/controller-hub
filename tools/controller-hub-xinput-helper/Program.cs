@@ -15,6 +15,71 @@ internal static class Program
         Microsoft.Win32.SafeHandles.SafePipeHandle pipe,
         out uint clientProcessId);
 
+    [System.Runtime.InteropServices.DllImport("advapi32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true, EntryPoint = "ConvertStringSecurityDescriptorToSecurityDescriptorW")]
+    private static extern bool ConvertStringSecurityDescriptorToSecurityDescriptor(
+        string stringSecurityDescriptor,
+        uint stringSDRevision,
+        out IntPtr securityDescriptor,
+        out uint securityDescriptorSize);
+
+    [System.Runtime.InteropServices.DllImport("advapi32.dll", SetLastError = true)]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool GetSecurityDescriptorSacl(
+        IntPtr securityDescriptor,
+        [System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)] out bool saclPresent,
+        out IntPtr sacl,
+        [System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)] out bool saclDefaulted);
+
+    [System.Runtime.InteropServices.DllImport("advapi32.dll", SetLastError = true)]
+    private static extern uint SetSecurityInfo(
+        Microsoft.Win32.SafeHandles.SafePipeHandle handle,
+        int objectType,
+        uint securityInfo,
+        IntPtr owner,
+        IntPtr group,
+        IntPtr dacl,
+        IntPtr sacl);
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    private static extern IntPtr LocalFree(IntPtr memory);
+
+    private static void SetPipeMediumIntegrity(Microsoft.Win32.SafeHandles.SafePipeHandle pipeHandle)
+    {
+        const int SeFileObject = 1;
+        const uint LabelSecurityInformation = 0x00000010;
+        IntPtr descriptor = IntPtr.Zero;
+        try
+        {
+            // The helper runs elevated (High IL), while Controller Hub runs at
+            // Medium IL. Explicitly label the pipe Medium so NoWriteUp does not
+            // block the legitimate unelevated client. Set only LABEL_SECURITY_INFORMATION:
+            // the per-user DACL configured below remains unchanged.
+            if (!ConvertStringSecurityDescriptorToSecurityDescriptor(
+                "S:(ML;;NW;;;ME)", 1, out descriptor, out _))
+                throw new System.ComponentModel.Win32Exception(
+                    System.Runtime.InteropServices.Marshal.GetLastWin32Error(),
+                    "Die Medium-Integritätsbeschreibung für die XInput-Pipe konnte nicht erstellt werden.");
+
+            if (!GetSecurityDescriptorSacl(descriptor, out var present, out var sacl, out _) ||
+                !present || sacl == IntPtr.Zero)
+                throw new System.ComponentModel.Win32Exception(
+                    System.Runtime.InteropServices.Marshal.GetLastWin32Error(),
+                    "Die Integritäts-SACL für die XInput-Pipe konnte nicht gelesen werden.");
+
+            var result = SetSecurityInfo(
+                pipeHandle, SeFileObject, LabelSecurityInformation,
+                IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, sacl);
+            if (result != 0)
+                throw new System.ComponentModel.Win32Exception(
+                    unchecked((int)result),
+                    "Die XInput-Pipe konnte nicht auf mittlere Integrität gesetzt werden.");
+        }
+        finally
+        {
+            if (descriptor != IntPtr.Zero) LocalFree(descriptor);
+        }
+    }
+
     [System.Runtime.InteropServices.DllImport("advapi32.dll", SetLastError = true)]
     private static extern bool OpenProcessToken(
         IntPtr processHandle,
@@ -106,6 +171,8 @@ internal static class Program
             using var pipe = NamedPipeServerStreamAcl.Create(
                 args[1], PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
                 PipeOptions.Asynchronous, 4096, 4096, pipeSecurity);
+            SetPipeMediumIntegrity(pipe.SafePipeHandle);
+            Console.Error.WriteLine($"PIPE_INTEGRITY level=Medium policy=NoWriteUp name={args[1]}");
             Console.Error.WriteLine($"PIPE_READY name={args[1]} pid={Environment.ProcessId}");
             try
             {
