@@ -981,9 +981,9 @@ internal static class HidHideMask
 
     public static bool SelfTestAppliedConfigurationRequiresAllThreeParts()
     {
-        const string app = @"C:\\Program Files\\Controller Hub\\Controller Hub.exe";
-        const string helper = @"C:\\ProgramData\\ControllerHub\\HelperRuntime\\controller-hub-xinput-helper.exe";
-        const string device = @"HID\\VID_054C&PID_0CE6&MI_03\\USB-GAMEPAD";
+        const string app = @"C:\Program Files\Controller Hub\Controller Hub.exe";
+        const string helper = @"C:\ProgramData\ControllerHub\HelperRuntime\controller-hub-xinput-helper.exe";
+        const string device = @"HID\VID_054C&PID_0CE6&MI_03\USB-GAMEPAD";
         try
         {
             EnsureAppliedConfiguration(
