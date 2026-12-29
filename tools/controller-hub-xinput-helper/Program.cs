@@ -10,80 +10,23 @@ internal static class Program
 {
     private const int ReportLength = 64;
 
-    private const uint PipeAccessDuplex = 0x00000003;
-    private const uint FileFlagOverlapped = 0x40000000;
-
-    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
-    private struct NativeSecurityAttributes
-    {
-        public int Length;
-        public IntPtr SecurityDescriptor;
-        public int InheritHandle;
-    }
-
-    [System.Runtime.InteropServices.DllImport("kernel32.dll", EntryPoint = "CreateNamedPipeW", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
-    private static extern Microsoft.Win32.SafeHandles.SafePipeHandle CreateNamedPipeW(
-        string pipeName,
-        uint openMode,
-        uint pipeMode,
-        uint maxInstances,
-        uint outputBufferSize,
-        uint inputBufferSize,
-        uint defaultTimeout,
-        ref NativeSecurityAttributes securityAttributes);
-
-    [System.Runtime.InteropServices.DllImport("kernel32.dll", EntryPoint = "WaitNamedPipeW", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
-    private static extern bool WaitNamedPipeW(string pipeName, uint timeoutMilliseconds);
-
     private static string BuildPipePath(string pipeName) => @"\\.\pipe\" + pipeName;
 
     private static NamedPipeServerStream CreatePipeServer(string pipeName, PipeSecurity pipeSecurity)
     {
-        var securityDescriptor = pipeSecurity.GetSecurityDescriptorBinaryForm();
-        var descriptorPointer = System.Runtime.InteropServices.Marshal.AllocHGlobal(securityDescriptor.Length);
-        try
-        {
-            System.Runtime.InteropServices.Marshal.Copy(
-                securityDescriptor, 0, descriptorPointer, securityDescriptor.Length);
-            var securityAttributes = new NativeSecurityAttributes
-            {
-                Length = System.Runtime.InteropServices.Marshal.SizeOf<NativeSecurityAttributes>(),
-                SecurityDescriptor = descriptorPointer,
-                InheritHandle = 0
-            };
-
-            var pipeHandle = CreateNamedPipeW(
-                BuildPipePath(pipeName),
-                PipeAccessDuplex | FileFlagOverlapped,
-                0, // PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT
-                1,
-                4096,
-                4096,
-                0,
-                ref securityAttributes);
-            if (pipeHandle.IsInvalid)
-            {
-                var error = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
-                pipeHandle.Dispose();
-                throw new System.ComponentModel.Win32Exception(
-                    error, "CreateNamedPipeW konnte den XInput-Kanal nicht erzeugen.");
-            }
-
-            try
-            {
-                return new NamedPipeServerStream(
-                    PipeDirection.InOut, true, false, pipeHandle);
-            }
-            catch
-            {
-                pipeHandle.Dispose();
-                throw;
-            }
-        }
-        finally
-        {
-            System.Runtime.InteropServices.Marshal.FreeHGlobal(descriptorPointer);
-        }
+        // Use the managed constructor so .NET owns native handle creation,
+        // asynchronous connection setup, and the supplied per-client SID DACL.
+        // This removes the previous manual CreateNamedPipeW/SafePipeHandle
+        // hand-off from the connection-critical path.
+        return new NamedPipeServerStream(
+            pipeName,
+            PipeDirection.InOut,
+            1,
+            PipeTransmissionMode.Byte,
+            PipeOptions.Asynchronous,
+            4096,
+            4096,
+            pipeSecurity);
     }
 
     [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
@@ -189,17 +132,7 @@ internal static class Program
                 $"PIPE_PREPARE name={args[1]} fullPath={pipePath} expectedClientPid={expectedClientPid} expectedClientSessionId={expectedClientSessionId} expectedClientSid={expectedClientSid} helperPid={Environment.ProcessId} helperSessionId={helperSessionId} helperSid={helperSid}");
 
             using var pipe = CreatePipeServer(args[1], pipeSecurity);
-            // Probe the exact native name from the elevated server process before
-            // waiting for the unelevated client. This separates pipe creation/
-            // namespace failures from cross-token client visibility failures.
-            if (!WaitNamedPipeW(BuildPipePath(args[1]), 0))
-            {
-                var probeError = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
-                throw new System.ComponentModel.Win32Exception(
-                    probeError,
-                    $"PIPE_SELF_PROBE_FAILED: Der erhöhte Helper kann seine eigene Named Pipe nicht auflösen (Win32-Code {probeError}).");
-            }
-            Console.Error.WriteLine($"PIPE_SELF_PROBE_OK name={args[1]} fullPath={BuildPipePath(args[1])}");
+            Console.Error.WriteLine($"PIPE_SERVER_CREATED name={args[1]} fullPath={BuildPipePath(args[1])}");
             var pipeDacl = pipe.GetAccessControl()
                 .GetSecurityDescriptorSddlForm(AccessControlSections.Access);
             Console.Error.WriteLine(
