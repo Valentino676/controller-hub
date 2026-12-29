@@ -476,6 +476,20 @@ internal static class HidHideMask
             }
             if (!cloakEnabled) args.Add("--cloak-on");
             if (args.Count > 0) Run(cli, args.ToArray());
+
+            // A successful CLI exit is not proof that the global filter and
+            // every exception/device rule reached the driver. Read the live
+            // configuration back before restarting any device stack.
+            var appliedApps = ParseCommandList(Run(cli, "--app-list"), "--app-reg");
+            var appliedDevices = ParseCommandList(Run(cli, "--dev-list"), "--dev-hide");
+            var appliedCloakEnabled = ReadState(cli, "--cloak-state") == "--cloak-on";
+            EnsureAppliedConfiguration(
+                new[] { appPath, helperPath },
+                appliedApps,
+                paths,
+                appliedDevices,
+                appliedCloakEnabled);
+
             // HidHide requires the HID child and its exact USB base-container
             // instance to be hidden for XInput clients. Restart only paths
             // returned for the matched DualSense, never an unrelated USB parent.
@@ -937,6 +951,67 @@ internal static class HidHideMask
             .Where(path => !current.Contains(path))
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToArray();
+    }
+
+    private static void EnsureAppliedConfiguration(
+        IEnumerable<string> requiredApps,
+        IEnumerable<string> appliedApps,
+        IEnumerable<string> requiredDevices,
+        IEnumerable<string> appliedDevices,
+        bool cloakEnabled)
+    {
+        var apps = new HashSet<string>(appliedApps, StringComparer.OrdinalIgnoreCase);
+        var devices = new HashSet<string>(appliedDevices, StringComparer.OrdinalIgnoreCase);
+        var missingApps = requiredApps.Where(path => !apps.Contains(path)).ToArray();
+        var missingDevices = requiredDevices.Where(path => !devices.Contains(path)).ToArray();
+        if (missingApps.Length > 0 || missingDevices.Length > 0 || !cloakEnabled)
+        {
+            var details = new List<string>();
+            if (missingApps.Length > 0)
+                details.Add("fehlende App-Ausnahmen: " + string.Join("; ", missingApps));
+            if (missingDevices.Length > 0)
+                details.Add("fehlende Geräte-Maskierungen: " + string.Join("; ", missingDevices));
+            if (!cloakEnabled)
+                details.Add("globaler HidHide-Filter ist nicht aktiv");
+            throw new InvalidOperationException(
+                "HidHide-Konfiguration wurde nach dem Anwenden nicht vollständig zurückgelesen: " +
+                string.Join(" | ", details));
+        }
+    }
+
+    public static bool SelfTestAppliedConfigurationRequiresAllThreeParts()
+    {
+        const string app = @"C:\\Program Files\\Controller Hub\\Controller Hub.exe";
+        const string helper = @"C:\\ProgramData\\ControllerHub\\HelperRuntime\\controller-hub-xinput-helper.exe";
+        const string device = @"HID\\VID_054C&PID_0CE6&MI_03\\USB-GAMEPAD";
+        try
+        {
+            EnsureAppliedConfiguration(
+                new[] { app, helper }, new[] { app, helper },
+                new[] { device }, new[] { device }, true);
+            EnsureAppliedConfiguration(
+                new[] { app, helper }, new[] { app },
+                new[] { device }, new[] { device }, true);
+            return false;
+        }
+        catch (InvalidOperationException) { }
+        try
+        {
+            EnsureAppliedConfiguration(
+                new[] { app, helper }, new[] { app, helper },
+                new[] { device }, Array.Empty<string>(), true);
+            return false;
+        }
+        catch (InvalidOperationException) { }
+        try
+        {
+            EnsureAppliedConfiguration(
+                new[] { app, helper }, new[] { app, helper },
+                new[] { device }, new[] { device }, false);
+            return false;
+        }
+        catch (InvalidOperationException) { }
+        return true;
     }
 
     private static HashSet<string> ParseCommandList(string output, string command)
