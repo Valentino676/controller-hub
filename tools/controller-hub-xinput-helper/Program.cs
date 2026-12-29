@@ -138,21 +138,21 @@ internal static class Program
             Console.Error.WriteLine(
                 $"PIPE_SECURITY name={args[1]} daclSddl={pipeDacl}");
             Console.Error.WriteLine(
-                $"PIPE_READY name={args[1]} pid={Environment.ProcessId} sessionId={helperSessionId} userSid={helperSid} expectedClientPid={expectedClientPid} expectedClientSessionId={expectedClientSessionId} expectedClientSid={expectedClientSid}");
+                $"PIPE_READY_UTC={DateTimeOffset.UtcNow:O} name={args[1]} pid={Environment.ProcessId} sessionId={helperSessionId} userSid={helperSid} expectedClientPid={expectedClientPid} expectedClientSessionId={expectedClientSessionId} expectedClientSid={expectedClientSid}");
             try
             {
                 // Keep the listener alive beyond the Rust retry window while the
                 // elevated bootstrap and client process finish initializing.
-                using var connectTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+                using var connectTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(150));
                 pipe.WaitForConnectionAsync(connectTimeout.Token).GetAwaiter().GetResult();
             }
             catch (OperationCanceledException ex)
             {
                 throw new TimeoutException(
-                    $"Named-pipe client did not connect within 60 seconds (pipe={args[1]}, helperPid={Environment.ProcessId}).",
+                    $"Named-pipe client did not connect within 150 seconds (pipe={args[1]}, helperPid={Environment.ProcessId}).",
                     ex);
             }
-            Console.Error.WriteLine($"PIPE_CONNECTED name={args[1]}");
+            Console.Error.WriteLine($"PIPE_CONNECTED_UTC={DateTimeOffset.UtcNow:O} name={args[1]}");
 
             // The pipe DACL limits access to this user SID, but other processes
             // under the same account could still race the legitimate client.
