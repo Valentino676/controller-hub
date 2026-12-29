@@ -26,8 +26,7 @@ internal static class Program
             PipeOptions.Asynchronous,
             4096,
             4096,
-            pipeSecurity,
-            HandleInheritability.None);
+            pipeSecurity);
     }
 
     [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
