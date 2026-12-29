@@ -623,6 +623,29 @@ internal static class Program
         if (!TryGetExpectedClientPid("controllerhub-xinput-123-456789", out var expectedPid) || expectedPid != 123 ||
             TryGetExpectedClientPid("controllerhub-xinput-invalid-456789", out _))
             return Fail("Helper-Pipe akzeptiert keine eindeutige erwartete Client-Prozess-ID.");
+        try
+        {
+            var pipeTestName = "controllerhub-selftest-" + Guid.NewGuid().ToString("N");
+            var currentSid = WindowsIdentity.GetCurrent().User
+                ?? throw new InvalidOperationException("Current user SID is unavailable.");
+            var pipeTestSecurity = new PipeSecurity();
+            pipeTestSecurity.SetAccessRule(new PipeAccessRule(
+                currentSid, PipeAccessRights.ReadWrite, AccessControlType.Allow));
+            using var server = CreatePipeServer(pipeTestName, pipeTestSecurity);
+            var connection = server.WaitForConnectionAsync();
+            using var client = new NamedPipeClientStream(
+                ".", pipeTestName, PipeDirection.InOut, PipeOptions.None);
+            client.Connect(5000);
+            connection.GetAwaiter().GetResult();
+            server.WriteByte(0x5a);
+            server.Flush();
+            if (client.ReadByte() != 0x5a)
+                return Fail("Named-pipe client/server handshake did not transfer its test byte.");
+        }
+        catch (Exception error)
+        {
+            return Fail("Named-pipe server/client handshake failed: " + error.GetType().Name + ": " + error.Message);
+        }
         if (!HidHideMask.SelfTestDisconnectedRecoverySkipsDeviceRestart())
             return Fail("HidHide-Wiederherstellung ohne angeschlossenen Controller hat unerwartet einen Gerätestart ausgelöst.");
         if (!HidHideMask.SelfTestActivationRequiresEveryDeviceNodePresent())
