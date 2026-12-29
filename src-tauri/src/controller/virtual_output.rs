@@ -442,6 +442,10 @@ pub fn recover_hidhide_on_startup(app: &tauri::AppHandle) -> Result<Option<Strin
     Ok(Some(status))
 }
 
+fn pipe_server_pid_matches(expected: u32, actual: u32) -> bool {
+    expected != 0 && actual != 0 && expected == actual
+}
+
 #[cfg(target_os = "windows")]
 fn open_windows_named_pipe(
     pipe_path: &str,
@@ -527,7 +531,7 @@ fn open_windows_named_pipe(
             format!("Der Windows-Serverprozess der XInput-Pipe konnte nicht authentifiziert werden: {error}"),
         ));
     }
-    if server_pid != expected_server_pid {
+    if !pipe_server_pid_matches(expected_server_pid, server_pid) {
         unsafe { CloseHandle(handle); }
         return Err(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
@@ -971,16 +975,14 @@ Protect-File $pidFile
     
 #[cfg(test)]
 mod pipe_server_authentication_tests {
-    fn server_pid_matches(expected: u32, actual: u32) -> bool {
-        expected != 0 && actual != 0 && expected == actual
-    }
+    use super::pipe_server_pid_matches;
 
     #[test]
     fn accepts_only_the_kernel_authenticated_helper_pid() {
-        assert!(server_pid_matches(4100, 4100));
-        assert!(!server_pid_matches(4100, 4101));
-        assert!(!server_pid_matches(0, 4100));
-        assert!(!server_pid_matches(4100, 0));
+        assert!(pipe_server_pid_matches(4100, 4100));
+        assert!(!pipe_server_pid_matches(4100, 4101));
+        assert!(!pipe_server_pid_matches(0, 4100));
+        assert!(!pipe_server_pid_matches(4100, 0));
     }
 }
 
