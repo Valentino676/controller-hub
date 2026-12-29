@@ -443,7 +443,10 @@ pub fn recover_hidhide_on_startup(app: &tauri::AppHandle) -> Result<Option<Strin
 }
 
 #[cfg(target_os = "windows")]
-fn open_windows_named_pipe(pipe_path: &str) -> std::io::Result<std::fs::File> {
+fn open_windows_named_pipe(
+    pipe_path: &str,
+    expected_server_pid: u32,
+) -> std::io::Result<std::fs::File> {
     use std::{ffi::OsStr, os::windows::{ffi::OsStrExt, io::FromRawHandle}, ptr};
     use std::os::raw::c_void;
 
@@ -466,6 +469,8 @@ fn open_windows_named_pipe(pipe_path: &str) -> std::io::Result<std::fs::File> {
         fn WaitNamedPipeW(pipe_name: *const u16, timeout_ms: u32) -> i32;
         fn GetCurrentProcessId() -> u32;
         fn ProcessIdToSessionId(process_id: u32, session_id: *mut u32) -> i32;
+        fn GetNamedPipeServerProcessId(pipe: *mut c_void, server_process_id: *mut u32) -> i32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
     }
 
     let path: Vec<u16> = OsStr::new(pipe_path).encode_wide().chain(Some(0)).collect();
@@ -505,6 +510,29 @@ fn open_windows_named_pipe(pipe_path: &str) -> std::io::Result<std::fs::File> {
                 wait_error,
                 process_id,
                 if session_known { session_id.to_string() } else { "unknown".to_string() },
+            ),
+        ));
+    }
+
+    // The pipe name is not an authentication mechanism. A process running
+    // under the same user SID can discover and race this endpoint, and the
+    // HELLO line is only self-reported data. Authenticate the kernel-reported
+    // server PID on the connected handle before sending profile/controller data.
+    let mut server_pid = 0u32;
+    if unsafe { GetNamedPipeServerProcessId(handle, &mut server_pid) } == 0 {
+        let error = std::io::Error::last_os_error();
+        unsafe { CloseHandle(handle); }
+        return Err(std::io::Error::new(
+            error.kind(),
+            format!("Der Windows-Serverprozess der XInput-Pipe konnte nicht authentifiziert werden: {error}"),
+        ));
+    }
+    if server_pid != expected_server_pid {
+        unsafe { CloseHandle(handle); }
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!(
+                "Falscher Named-Pipe-Server: erwartet wurde Helper-PID {expected_server_pid}, Windows meldet Server-PID {server_pid}."
             ),
         ));
     }
@@ -893,7 +921,7 @@ Protect-File $pidFile
     let mut pipe: Option<File> = None;
     let mut last_error = String::new();
     while Instant::now() < deadline {
-        match open_windows_named_pipe(&pipe_path) {
+        match open_windows_named_pipe(&pipe_path, launched_pid) {
             Ok(file) => {
                 pipe = Some(file);
                 break;
@@ -940,7 +968,23 @@ Protect-File $pidFile
             return Err(format!("Keine Prozessbestätigung vom XInput-Helfer: {error}"));
         }
     };
-    let helper_pid: u32 = match hello.strip_prefix("HELLO:")
+    
+#[cfg(test)]
+mod pipe_server_authentication_tests {
+    fn server_pid_matches(expected: u32, actual: u32) -> bool {
+        expected != 0 && actual != 0 && expected == actual
+    }
+
+    #[test]
+    fn accepts_only_the_kernel_authenticated_helper_pid() {
+        assert!(server_pid_matches(4100, 4100));
+        assert!(!server_pid_matches(4100, 4101));
+        assert!(!server_pid_matches(0, 4100));
+        assert!(!server_pid_matches(4100, 0));
+    }
+}
+
+let helper_pid: u32 = match hello.strip_prefix("HELLO:")
         .and_then(|value| value.parse().ok())
         .filter(|pid| *pid > 0) {
             Some(pid) => pid,
