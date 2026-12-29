@@ -299,7 +299,7 @@ test('stable updater build cannot invoke the FiveM-only shutdown command', () =>
   assert.ok(updaterStart >= 0 && updaterEnd > updaterStart, 'updater handler must exist');
   const updater = app.slice(updaterStart, updaterEnd);
   assert.doesNotMatch(updater, /start_fivem_xinput|stop_fivem_xinput/);
-  assert.match(updater, /if \(compatibilityRunning\)\s*\{\s*await invoke\("stop_xinput_compatibility"\);\s*\}/);
+  assert.match(updater, /if \(XINPUT_ENABLED\)\s*\{\s*await invoke\("stop_xinput_compatibility"\);\s*\}/);
   const release = readFileSync(resolve('.github/workflows/release.yml'), 'utf8');
   assert.match(release, /VITE_FIVEM_ENABLED:\s*"false"/);
   assert.doesNotMatch(release, /--features fivem-xinput/);
