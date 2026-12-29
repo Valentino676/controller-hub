@@ -269,5 +269,3 @@ jobs:
           $tag = "dev-version/$env:VERSION"
           git tag $tag
           git push origin $tag
-
-# Publish the validated XInput pipe identity and ACL diagnostics from the current dev head.
