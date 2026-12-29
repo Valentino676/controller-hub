@@ -103,14 +103,24 @@ internal static class Program
             // SeSecurityPrivilege, which is not guaranteed in an elevated UAC token.
             // The default named-pipe integrity label is sufficient for the medium-
             // integrity Controller Hub client; the DACL still limits access to this SID.
-            using var pipe = NamedPipeServerStreamAcl.Create(
-                args[1], PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
-                PipeOptions.Asynchronous, 4096, 4096, pipeSecurity);
             var helperIdentity = WindowsIdentity.GetCurrent();
             var helperSid = helperIdentity.User?.Value ?? "unknown";
             var helperSessionId = Process.GetCurrentProcess().SessionId;
+            var expectedClientSid = userSid.Value;
+            var expectedClientSessionId = expectedClient.SessionId;
+            var pipePath = @"\\.\pipe\\" + args[1];
             Console.Error.WriteLine(
-                $"PIPE_READY name={args[1]} pid={Environment.ProcessId} sessionId={helperSessionId} userSid={helperSid}");
+                $"PIPE_PREPARE name={args[1]} fullPath={pipePath} expectedClientPid={expectedClientPid} expectedClientSessionId={expectedClientSessionId} expectedClientSid={expectedClientSid} helperPid={Environment.ProcessId} helperSessionId={helperSessionId} helperSid={helperSid}");
+
+            using var pipe = NamedPipeServerStreamAcl.Create(
+                args[1], PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
+                PipeOptions.Asynchronous, 4096, 4096, pipeSecurity);
+            var pipeDacl = pipe.GetAccessControl()
+                .GetSecurityDescriptorSddlForm(AccessControlSections.Access);
+            Console.Error.WriteLine(
+                $"PIPE_SECURITY name={args[1]} daclSddl={pipeDacl}");
+            Console.Error.WriteLine(
+                $"PIPE_READY name={args[1]} pid={Environment.ProcessId} sessionId={helperSessionId} userSid={helperSid} expectedClientPid={expectedClientPid} expectedClientSessionId={expectedClientSessionId} expectedClientSid={expectedClientSid}");
             try
             {
                 // Keep the listener alive beyond the Rust retry window while the
