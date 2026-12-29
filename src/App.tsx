@@ -1006,9 +1006,11 @@ export default function App() {
     let downloaded = 0;
     let total = 0;
     try {
-      // Close the XInput pipe and wait for the elevated helper to release
-      // HIDMaestro and its executable before NSIS replaces bundled files.
-      if (compatibilityRunning) {
+      // Always ask the native XInput service to confirm a safe shutdown before
+      // NSIS starts. The frontend flag can be stale after a helper crash or
+      // reconnect, while the installer hook independently blocks active helpers.
+      // Builds without the XInput feature do not expose this command.
+      if (XINPUT_ENABLED) {
         await invoke("stop_xinput_compatibility");
       }
       await availableUpdate.downloadAndInstall((event) => {
