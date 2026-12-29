@@ -106,7 +106,11 @@ internal static class Program
             using var pipe = NamedPipeServerStreamAcl.Create(
                 args[1], PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
                 PipeOptions.Asynchronous, 4096, 4096, pipeSecurity);
-            Console.Error.WriteLine($"PIPE_READY name={args[1]} pid={Environment.ProcessId}");
+            var helperIdentity = WindowsIdentity.GetCurrent();
+            var helperSid = helperIdentity.User?.Value ?? "unknown";
+            var helperSessionId = Process.GetCurrentProcess().SessionId;
+            Console.Error.WriteLine(
+                $"PIPE_READY name={args[1]} pid={Environment.ProcessId} sessionId={helperSessionId} userSid={helperSid}");
             try
             {
                 // Keep the listener alive beyond the Rust retry window while the
