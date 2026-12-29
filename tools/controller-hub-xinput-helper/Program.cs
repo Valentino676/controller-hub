@@ -12,7 +12,6 @@ internal static class Program
 
     private const uint PipeAccessDuplex = 0x00000003;
     private const uint FileFlagOverlapped = 0x40000000;
-    private const uint PipeUnlimitedInstances = 255;
 
     [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
     private struct NativeSecurityAttributes
@@ -33,7 +32,7 @@ internal static class Program
         uint defaultTimeout,
         ref NativeSecurityAttributes securityAttributes);
 
-    private static string BuildPipePath(string pipeName) => @"\\.\\pipe\\" + pipeName;
+    private static string BuildPipePath(string pipeName) => @"\\.\pipe\" + pipeName;
 
     private static NamedPipeServerStream CreatePipeServer(string pipeName, PipeSecurity pipeSecurity)
     {
@@ -70,7 +69,7 @@ internal static class Program
             try
             {
                 return new NamedPipeServerStream(
-                    PipeDirection.InOut, isAsync: true, isConnected: false, pipeHandle);
+                    PipeDirection.InOut, true, false, pipeHandle);
             }
             catch
             {
