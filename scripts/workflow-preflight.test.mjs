@@ -322,7 +322,7 @@ test('server-free FiveM drive assist uses bounded HID handoff and resets before 
   const lib = readFileSync(resolve('src-tauri/src/lib.rs'), 'utf8');
   const app = readFileSync(resolve('src/App.tsx'), 'utf8');
   assert.match(service, /controller-hub-local-drive-assist/);
-  assert.match(service, /local_assist_sender\.try_send\(input\.clone\(\)\)/);
+  assert.match(service, /if let \(Some\(enabled\), Some\(sender\)\)[\s\S]*?sender\.try_send\(input\.clone\(\)\)/);
   assert.match(service, /Duration::from_millis\(150\)/);
   assert.match(service, /local_drive_assist_enabled\.store\(false, Ordering::Release\)/);
   assert.match(lib, /set_fivem_local_drive_assist/);
