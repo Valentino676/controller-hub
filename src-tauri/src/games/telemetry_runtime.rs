@@ -631,7 +631,7 @@ impl FiveMTelemetryRuntime {
         let slot = self.session.lock().map_err(|_| "FiveM-Telemetrie-Sperre beschädigt.".to_owned())?;
         let session = slot.as_ref().ok_or("Keine aktive FiveM-Telemetrie.")?;
         let timestamp = now_ms(session.started_at);
-        let features = session.latest_features.ok_or("Für das Fahrzeuglernen liegt noch kein gültiges Audio-Feature-Sample vor.")?;
+        session.latest_features.ok_or("Für das Fahrzeuglernen liegt noch kein gültiges Audio-Feature-Sample vor.")?;
         // The current single process-loopback stream is a mixed scene. Without
         // source separation, ambient labels would falsely claim one passing car.
         let _ = (label, timestamp);
