@@ -109,6 +109,56 @@ internal static class Program
         out Microsoft.Win32.SafeHandles.SafeAccessTokenHandle tokenHandle);
 
     private const uint TokenQuery = 0x0008;
+    private const int TokenStatisticsClass = 10;
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct NativeTokenStatistics
+    {
+        public NativeLuid TokenId;
+        public NativeLuid AuthenticationId;
+        public long ExpirationTime;
+        public int TokenType;
+        public int ImpersonationLevel;
+        public uint DynamicCharged;
+        public uint DynamicAvailable;
+        public uint GroupCount;
+        public uint PrivilegeCount;
+        public NativeLuid ModifiedId;
+    }
+
+    [System.Runtime.InteropServices.DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool GetTokenInformation(
+        Microsoft.Win32.SafeHandles.SafeAccessTokenHandle tokenHandle,
+        int tokenInformationClass,
+        IntPtr tokenInformation,
+        int tokenInformationLength,
+        out int returnLength);
+
+    private static string GetTokenAuthenticationId(
+        Microsoft.Win32.SafeHandles.SafeAccessTokenHandle tokenHandle)
+    {
+        GetTokenInformation(tokenHandle, TokenStatisticsClass, IntPtr.Zero, 0, out var requiredLength);
+        var sizingError = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
+        if (requiredLength < System.Runtime.InteropServices.Marshal.SizeOf<NativeTokenStatistics>())
+            throw new System.ComponentModel.Win32Exception(
+                sizingError, "Die Logon-ID des Prozess-Tokens konnte nicht abgefragt werden.");
+
+        var buffer = System.Runtime.InteropServices.Marshal.AllocHGlobal(requiredLength);
+        try
+        {
+            if (!GetTokenInformation(
+                    tokenHandle, TokenStatisticsClass, buffer, requiredLength, out _))
+                throw new System.ComponentModel.Win32Exception(
+                    System.Runtime.InteropServices.Marshal.GetLastWin32Error(),
+                    "Die Logon-ID des Prozess-Tokens konnte nicht gelesen werden.");
+            var statistics = System.Runtime.InteropServices.Marshal.PtrToStructure<NativeTokenStatistics>(buffer);
+            return $"{statistics.AuthenticationId.HighPart:X8}:{statistics.AuthenticationId.LowPart:X8}";
+        }
+        finally
+        {
+            System.Runtime.InteropServices.Marshal.FreeHGlobal(buffer);
+        }
+    }
     private const uint TokenAdjustPrivileges = 0x0020;
     private const uint SePrivilegeEnabled = 0x00000002;
     private const int ErrorNotAllAssigned = 1300;
@@ -299,16 +349,23 @@ internal static class Program
             var pipeSecurity = new PipeSecurity();
             pipeSecurity.SetAccessRule(new PipeAccessRule(
                 userSid, PipeAccessRights.ReadWrite, AccessControlType.Allow));
-            // Keep the explicit per-user DACL above. Do not write a mandatory-label
-            // SACL here: creating a named pipe with a custom SACL can require the
-            // SeSecurityPrivilege, which is not guaranteed in an elevated UAC token.
-            // The default named-pipe integrity label is sufficient for the medium-
-            // integrity Controller Hub client; the DACL still limits access to this SID.
+            // The explicit DACL and mandatory-integrity SACL are applied together
+            // by CreatePipeServer. Keep this comment aligned with that native path.
             var helperIdentity = WindowsIdentity.GetCurrent();
             var helperSid = helperIdentity.User?.Value ?? "unknown";
             var helperSessionId = Process.GetCurrentProcess().SessionId;
             var expectedClientSid = userSid.Value;
             var expectedClientSessionId = expectedClient.SessionId;
+            var clientAuthenticationId = GetTokenAuthenticationId(clientToken);
+            using var helperProcess = Process.GetCurrentProcess();
+            if (!OpenProcessToken(helperProcess.Handle, TokenQuery, out var helperToken))
+                throw new System.ComponentModel.Win32Exception(
+                    System.Runtime.InteropServices.Marshal.GetLastWin32Error(),
+                    "Das eigene Helper-Token konnte zur Logon-ID-Prüfung nicht geöffnet werden.");
+            using var helperTokenLifetime = helperToken;
+            var helperAuthenticationId = GetTokenAuthenticationId(helperToken);
+            Console.Error.WriteLine(
+                $"PIPE_TOKEN_CONTEXT name={args[1]} clientAuthenticationId={clientAuthenticationId} helperAuthenticationId={helperAuthenticationId} sameLogonSession={string.Equals(clientAuthenticationId, helperAuthenticationId, StringComparison.Ordinal)}");
             var pipePath = BuildPipePath(args[1]);
             Console.Error.WriteLine(
                 $"PIPE_PREPARE name={args[1]} fullPath={pipePath} expectedClientPid={expectedClientPid} expectedClientSessionId={expectedClientSessionId} expectedClientSid={expectedClientSid} helperPid={Environment.ProcessId} helperSessionId={helperSessionId} helperSid={helperSid}");
