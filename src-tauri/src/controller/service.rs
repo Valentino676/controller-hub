@@ -1304,7 +1304,6 @@ impl HidRuntime {
     }
 }
 
-#[cfg(feature = "fivem-telemetry")]
 fn disarm_local_drive_assist(
     enabled: &AtomicBool,
     sender: &mpsc::SyncSender<ControllerInput>,
