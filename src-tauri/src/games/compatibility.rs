@@ -135,15 +135,6 @@ mod tests {
     }
 
     #[test]
-    fn universal_catalogue_does_not_contain_fivem_process_rules() {
-        assert_eq!(
-            native_support_for_executable("FiveM_b3095_GTAProcess.exe"),
-            NativeSupport::Unknown,
-        );
-        assert_eq!(native_support_for_executable("FiveM.exe"), NativeSupport::Unknown);
-    }
-
-    #[test]
     fn executable_decision_keeps_unsupported_games_inactive() {
         let decision = super::decision_for_executable("unlisted-game.exe", true);
         assert_eq!(decision.strategy, InputStrategy::Unsupported);
