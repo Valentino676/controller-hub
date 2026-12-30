@@ -610,7 +610,7 @@ internal static class Program
             // location and every parent ACL/reparse boundary before hashing
             // and launching it; a caller-supplied path must not cross the UAC
             // boundary from a user-writable directory.
-            HidHideMask.EnsureControllerHubAppPathIsProtected(installerPath);
+            HidHideMask.EnsureProtectedProgramFilesExecutable(installerPath);
             var result = HidHideSetup.Install(installerPath);
             Console.WriteLine(result);
             return result.Contains("Neustart", StringComparison.OrdinalIgnoreCase) ? 3010 : 0;
@@ -643,7 +643,7 @@ internal static class Program
             var fullUninstallerPath = Path.GetFullPath(uninstallerPath);
             if (!fullUninstallerPath.StartsWith(resourceRoot, StringComparison.OrdinalIgnoreCase))
                 throw new UnauthorizedAccessException("HIDMaestro-Uninstaller muss aus dem geschützten Controller-Hub-Ressourcenordner stammen.");
-            HidHideMask.EnsureControllerHubAppPathIsProtected(fullUninstallerPath);
+            HidHideMask.EnsureProtectedProgramFilesExecutable(fullUninstallerPath);
 
             var installerDirectory = Path.GetDirectoryName(fullUninstallerPath)
                 ?? throw new InvalidOperationException("Uninstaller-Verzeichnis ist ungültig.");
@@ -901,6 +901,8 @@ internal static class Program
             return Fail("HidHide-Recovery akzeptiert einen übergroßen Datensatz.");
         if (!HidHideMask.SelfTestRejectsUnprotectedAppPath())
             return Fail("Der erhöhte Helper akzeptiert eine App außerhalb von Program Files.");
+        if (!HidHideMask.SelfTestAppInstallIdentityRequiresExactStableOrDevExecutable())
+            return Fail("Der erhöhte Helper akzeptiert keinen exakten Stable-/Dev-Installationspfad oder lehnt ihn fälschlich ab.");
         if (!HidHideMask.SelfTestRejectsUnprotectedInstallerPath())
             return Fail("Der erhöhte Helper akzeptiert einen HidHide-Installer aus einem benutzerbeschreibbaren Pfad.");
         if (!HidHideSetup.IsRebootRequired(3010) ||
