@@ -447,6 +447,65 @@ fn pipe_server_pid_matches(expected: u32, actual: u32) -> bool {
 }
 
 #[cfg(target_os = "windows")]
+fn current_token_authentication_id() -> Option<String> {
+    use std::{ffi::c_void, mem::size_of, ptr};
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Luid {
+        low_part: u32,
+        high_part: i32,
+    }
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn OpenProcessToken(process: *mut c_void, access: u32, token: *mut *mut c_void) -> i32;
+        fn GetTokenInformation(
+            token: *mut c_void,
+            information_class: u32,
+            information: *mut c_void,
+            information_length: u32,
+            return_length: *mut u32,
+        ) -> i32;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcess() -> *mut c_void;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+    }
+
+    const TOKEN_QUERY: u32 = 0x0008;
+    const TOKEN_STATISTICS: u32 = 10;
+    let mut token = ptr::null_mut();
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+        return None;
+    }
+
+    // TOKEN_STATISTICS starts with TokenId, followed by AuthenticationId (LUID).
+    let mut buffer = [0u64; 16];
+    let mut returned = 0u32;
+    let ok = unsafe {
+        GetTokenInformation(
+            token,
+            TOKEN_STATISTICS,
+            buffer.as_mut_ptr().cast(),
+            size_of::<[u64; 16]>() as u32,
+            &mut returned,
+        )
+    };
+    let result = if ok != 0 && returned >= 16 {
+        let authentication_id = unsafe {
+            std::ptr::read_unaligned(buffer.as_ptr().cast::<u8>().add(8).cast::<Luid>())
+        };
+        Some(format!("{:08X}:{:08X}", authentication_id.high_part as u32, authentication_id.low_part))
+    } else {
+        None
+    };
+    unsafe { CloseHandle(token); }
+    result
+}
+
+#[cfg(target_os = "windows")]
 fn open_windows_named_pipe(
     pipe_path: &str,
     expected_server_pid: u32,
@@ -507,13 +566,14 @@ fn open_windows_named_pipe(
         return Err(std::io::Error::new(
             error.kind(),
             format!(
-                "CreateFileW konnte die XInput-Named-Pipe nicht öffnen (Win32-Code {}: {}).                  WaitNamedPipeW={} (Win32-Code {}), clientPid={}, clientSessionId={}",
+                "CreateFileW konnte die XInput-Named-Pipe nicht öffnen (Win32-Code {}: {}). WaitNamedPipeW={} (Win32-Code {}), clientPid={}, clientSessionId={}, clientAuthenticationId={}",
                 error.raw_os_error().unwrap_or_default(),
                 error,
                 if wait_available != 0 { "available" } else { "not-available" },
                 wait_error,
                 process_id,
                 if session_known { session_id.to_string() } else { "unknown".to_string() },
+                current_token_authentication_id().unwrap_or_else(|| "unavailable".to_string()),
             ),
         ));
     }
