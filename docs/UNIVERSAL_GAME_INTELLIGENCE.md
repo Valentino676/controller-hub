@@ -106,3 +106,17 @@ PR #57 currently contains a FiveM-scoped HUD orchestration path: the command, co
 Therefore, the current PR must not be described as having universal HUD capture or universal OCR fallback. The implementation must be refactored to the contract above before this capability is production-ready.
 
 The FiveM adapter currently uses specialized vehicle learning and adaptive-trigger calculations. The existence of the universal Learning Engine elsewhere in the application does not by itself prove that FiveM events and haptic outcomes are fully connected to it. That integration must be explicit, tested, and observable.
+
+
+## Implementation status — PR #57
+
+The first code-level extraction is now present on the PR branch:
+
+- Added the independent Cargo feature `game-hud-capture`; FiveM telemetry enables it as a consumer rather than owning the capture primitives.
+- Moved the HUD OCR, capture and consent modules behind that game-independent feature gate. The capture API accepts a caller-verified game PID and remains a bounded, one-frame Windows Graphics Capture operation.
+- Renamed the persisted consent file to `game_hud_capture_consent.json`. The new generic consent state is default-deny; existing FiveM-specific consent is not silently migrated into broader permission.
+- Added CI feature-set test commands for `game-hud-capture` both alone and with universal XInput.
+
+This is a modularization milestone, not completion of universal HUD support. The current Tauri commands and UI still initiate capture through the FiveM session, the current OCR parser still recognizes vehicle dashboard fields only, and the generic process/session resolver plus per-game HUD layout profiles remain to be implemented. The generic feature-set CI commands were added, but no run for the new head commit has yet been observed.
+
+The shared event path already exists for accepted FiveM events: the FiveM adapter is registered with the shared `GameEventRuntime`, accepted damage events use the central `ControllerService` haptic submission path, and the service can associate successful haptic completion with the opt-in Learning Engine and explicit user feedback. Vehicle telemetry remains a specialized trigger estimator and is not yet a general learning signal. Do not treat this existing partial wiring as proof that all HUD-derived events or every game adapter are fully integrated.
