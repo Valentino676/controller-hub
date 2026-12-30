@@ -1389,9 +1389,9 @@ pub fn run() {
         set_game_audio_capture_consent,
         get_running_game_profile,
         get_running_compatibility_target,
-        #[cfg(feature = "fivem-telemetry")]
+        #[cfg(feature = "fivem-adapter")]
         is_fivem_running,
-        #[cfg(feature = "fivem-telemetry")]
+        #[cfg(feature = "fivem-adapter")]
         get_fivem_process_id,
         #[cfg(feature = "fivem-telemetry")]
         start_fivem_telemetry,
