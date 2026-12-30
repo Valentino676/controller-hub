@@ -661,20 +661,27 @@ fn handle_connection(stream: TcpStream, service: &ControllerService, state: &Bri
         _ => return,
     };
     #[cfg(windows)]
-    {
-        let Some((game_process_id, game_process_started_at_100ns)) = peer_auth::authorized_fivem_process(peer.port()) else {
+    let peer_identity = {
+        let Some(identity) = peer_auth::authorized_fivem_process(peer.port()) else {
             let mut stream = stream;
             respond(&mut stream, "403 Forbidden", None);
             return;
         };
         // A valid FiveM process tree is not enough: bind the peer to the exact
         // PID + creation-time identity of the currently active telemetry session.
-        if !telemetry.matches_process_identity(game_process_id, game_process_started_at_100ns) {
+        if !telemetry.matches_process_identity(identity.0, identity.1) {
             let mut stream = stream;
             respond(&mut stream, "403 Forbidden", None);
             return;
         }
-    }
+        identity
+    };
+    #[cfg(not(windows))]
+    let peer_identity = {
+        let mut stream = stream;
+        respond(&mut stream, "403 Forbidden", None);
+        return;
+    };
     let _ = stream.set_read_timeout(Some(Duration::from_millis(300)));
     let _ = stream.set_write_timeout(Some(Duration::from_millis(300)));
     let mut reader = BufReader::new(stream);
@@ -806,6 +813,7 @@ fn handle_connection(stream: TcpStream, service: &ControllerService, state: &Bri
             }
             state.heartbeat();
             telemetry.ingest_bridge_vehicle_state(
+                peer_identity.0, peer_identity.1,
                 event.source.clone(), event.throttle, event.brake,
                 event.speed_kmh, event.rpm, event.gear, event.vehicle_model_hash.and_then(normalize_vehicle_model_hash), event.engine_rev_ratio, event.is_driver && event.driving_vehicle, event.seated_vehicle,
             );
