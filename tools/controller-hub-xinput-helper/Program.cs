@@ -924,6 +924,286 @@ internal static class Program
         }
     }
 
+    private const uint TokenDuplicate = 0x0002;
+    private const uint TokenAssignPrimary = 0x0001;
+    private const uint TokenAdjustDefault = 0x0080;
+    private const int TokenIntegrityLevelClass = 25;
+    private const uint SeGroupIntegrity = 0x00000020;
+    private const uint MediumIntegrityRid = 0x2000;
+    private const uint SecurityImpersonation = 2;
+    private const int TokenPrimary = 1;
+    private const uint CreateNoWindow = 0x08000000;
+    private const uint WaitObject0 = 0;
+    private const uint WaitTimeout = 0x102;
+    private const uint Infinite = 0xFFFFFFFF;
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct NativeTokenMandatoryLabel
+    {
+        public IntPtr LabelSid;
+        public uint Attributes;
+    }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential, CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private struct NativeStartupInfo
+    {
+        public uint cb;
+        public string? lpReserved;
+        public string? lpDesktop;
+        public string? lpTitle;
+        public uint dwX;
+        public uint dwY;
+        public uint dwXSize;
+        public uint dwYSize;
+        public uint dwXCountChars;
+        public uint dwYCountChars;
+        public uint dwFillAttribute;
+        public uint dwFlags;
+        public short wShowWindow;
+        public short cbReserved2;
+        public IntPtr lpReserved2;
+        public IntPtr hStdInput;
+        public IntPtr hStdOutput;
+        public IntPtr hStdError;
+    }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct NativeProcessInformation
+    {
+        public IntPtr hProcess;
+        public IntPtr hThread;
+        public uint dwProcessId;
+        public uint dwThreadId;
+    }
+
+    [System.Runtime.InteropServices.DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool DuplicateTokenEx(
+        Microsoft.Win32.SafeHandles.SafeAccessTokenHandle existingToken,
+        uint desiredAccess,
+        IntPtr tokenAttributes,
+        uint impersonationLevel,
+        int tokenType,
+        out Microsoft.Win32.SafeHandles.SafeAccessTokenHandle newToken);
+
+    [System.Runtime.InteropServices.DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool SetTokenInformation(
+        Microsoft.Win32.SafeHandles.SafeAccessTokenHandle tokenHandle,
+        int tokenInformationClass,
+        IntPtr tokenInformation,
+        int tokenInformationLength);
+
+    [System.Runtime.InteropServices.DllImport("advapi32.dll", EntryPoint = "ConvertStringSidToSidW", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool ConvertStringSidToSid(string stringSid, out IntPtr sid);
+
+    [System.Runtime.InteropServices.DllImport("advapi32.dll", SetLastError = true)]
+    private static extern uint GetLengthSid(IntPtr sid);
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr LocalFree(IntPtr memory);
+
+    [System.Runtime.InteropServices.DllImport("advapi32.dll", EntryPoint = "CreateProcessWithTokenW", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool CreateProcessWithToken(
+        Microsoft.Win32.SafeHandles.SafeAccessTokenHandle token,
+        uint logonFlags,
+        string? applicationName,
+        System.Text.StringBuilder commandLine,
+        uint creationFlags,
+        IntPtr environment,
+        string? currentDirectory,
+        ref NativeStartupInfo startupInfo,
+        out NativeProcessInformation processInformation);
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+    private static extern uint WaitForSingleObject(IntPtr handle, uint milliseconds);
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool GetExitCodeProcess(IntPtr process, out uint exitCode);
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool CloseHandle(IntPtr handle);
+
+    private static uint GetCurrentIntegrityLevelRid()
+    {
+        using var process = Process.GetCurrentProcess();
+        if (!OpenProcessToken(process.Handle, TokenQuery, out var token))
+            throw new System.ComponentModel.Win32Exception(
+                System.Runtime.InteropServices.Marshal.GetLastWin32Error(),
+                "Prozess-Token für Integritätsstufenprüfung konnte nicht geöffnet werden.");
+        using (token)
+        {
+            GetTokenInformation(token, TokenIntegrityLevelClass, IntPtr.Zero, 0, out var required);
+            var sizingError = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
+            if (required <= 0)
+                throw new System.ComponentModel.Win32Exception(sizingError, "Größe des Integrity-Level-Tokens konnte nicht ermittelt werden.");
+            var buffer = System.Runtime.InteropServices.Marshal.AllocHGlobal(required);
+            try
+            {
+                if (!GetTokenInformation(token, TokenIntegrityLevelClass, buffer, required, out _))
+                    throw new System.ComponentModel.Win32Exception(
+                        System.Runtime.InteropServices.Marshal.GetLastWin32Error(),
+                        "Integrity-Level des Prozess-Tokens konnte nicht gelesen werden.");
+                var label = System.Runtime.InteropServices.Marshal.PtrToStructure<NativeTokenMandatoryLabel>(buffer);
+                var subAuthorityCount = System.Runtime.InteropServices.Marshal.ReadByte(label.LabelSid, 1);
+                var ridPointer = System.Runtime.InteropServices.Marshal.IntPtr.Add(
+                    label.LabelSid, 8 + ((subAuthorityCount - 1) * 4));
+                return unchecked((uint)System.Runtime.InteropServices.Marshal.ReadInt32(ridPointer));
+            }
+            finally { System.Runtime.InteropServices.Marshal.FreeHGlobal(buffer); }
+        }
+    }
+
+    private static string QuoteWindowsArgument(string value)
+    {
+        if (value.Length > 0 && !value.Any(char.IsWhiteSpace) && !value.Contains('"')) return value;
+        var builder = new StringBuilder("\"");
+        var backslashes = 0;
+        foreach (var character in value)
+        {
+            if (character == '\\') { backslashes++; continue; }
+            if (character == '"')
+            {
+                builder.Append('\\', (backslashes * 2) + 1);
+                builder.Append('"');
+                backslashes = 0;
+                continue;
+            }
+            builder.Append('\\', backslashes);
+            backslashes = 0;
+            builder.Append(character);
+        }
+        builder.Append('\\', backslashes * 2);
+        builder.Append('"');
+        return builder.ToString();
+    }
+
+    private static bool? SelfTestNativePipeAcrossIntegrityLevels()
+    {
+        var currentRid = GetCurrentIntegrityLevelRid();
+        if (currentRid < 0x3000)
+        {
+            Console.WriteLine($"PIPE_MEDIUM_IL_TEST SKIPPED reason=server-not-high currentIntegrityRid=0x{currentRid:X}");
+            return null;
+        }
+
+        using var process = Process.GetCurrentProcess();
+        if (!OpenProcessToken(process.Handle, TokenQuery | TokenDuplicate | TokenAssignPrimary | TokenAdjustDefault, out var sourceToken))
+            throw new System.ComponentModel.Win32Exception(
+                System.Runtime.InteropServices.Marshal.GetLastWin32Error(),
+                "Erhöhtes Prozess-Token für Medium-IL-Test konnte nicht geöffnet werden.");
+        using (sourceToken)
+        {
+            if (!DuplicateTokenEx(
+                    sourceToken,
+                    TokenQuery | TokenDuplicate | TokenAssignPrimary | TokenAdjustDefault,
+                    IntPtr.Zero,
+                    SecurityImpersonation,
+                    TokenPrimary,
+                    out var mediumToken))
+                throw new System.ComponentModel.Win32Exception(
+                    System.Runtime.InteropServices.Marshal.GetLastWin32Error(),
+                    "Primäres Test-Token konnte nicht dupliziert werden.");
+            using (mediumToken)
+            {
+                if (!ConvertStringSidToSid("S-1-16-8192", out var mediumSid))
+                    throw new System.ComponentModel.Win32Exception(
+                        System.Runtime.InteropServices.Marshal.GetLastWin32Error(),
+                        "Medium-Integrity-SID konnte nicht erstellt werden.");
+                try
+                {
+                    var sidLength = checked((int)GetLengthSid(mediumSid));
+                    if (sidLength <= 0) throw new InvalidOperationException("Medium-Integrity-SID hat eine ungültige Länge.");
+                    var labelSize = System.Runtime.InteropServices.Marshal.SizeOf<NativeTokenMandatoryLabel>();
+                    var labelBuffer = System.Runtime.InteropServices.Marshal.AllocHGlobal(labelSize + sidLength);
+                    try
+                    {
+                        var embeddedSid = System.Runtime.InteropServices.Marshal.IntPtr.Add(labelBuffer, labelSize);
+                        var sidBytes = new byte[sidLength];
+                        System.Runtime.InteropServices.Marshal.Copy(mediumSid, sidBytes, 0, sidLength);
+                        System.Runtime.InteropServices.Marshal.Copy(sidBytes, 0, embeddedSid, sidLength);
+                        System.Runtime.InteropServices.Marshal.StructureToPtr(
+                            new NativeTokenMandatoryLabel { LabelSid = embeddedSid, Attributes = SeGroupIntegrity },
+                            labelBuffer, false);
+                        if (!SetTokenInformation(mediumToken, TokenIntegrityLevelClass, labelBuffer, labelSize + sidLength))
+                            throw new System.ComponentModel.Win32Exception(
+                                System.Runtime.InteropServices.Marshal.GetLastWin32Error(),
+                                "Test-Token konnte nicht auf Medium Integrity gesetzt werden.");
+                    }
+                    finally { System.Runtime.InteropServices.Marshal.FreeHGlobal(labelBuffer); }
+                }
+                finally { LocalFree(mediumSid); }
+
+                var pipeName = "controllerhub-medium-il-" + Guid.NewGuid().ToString("N");
+                var currentSid = WindowsIdentity.GetCurrent().User
+                    ?? throw new InvalidOperationException("Current user SID is unavailable.");
+                var security = new PipeSecurity();
+                security.SetAccessRule(new PipeAccessRule(currentSid, PipeAccessRights.ReadWrite, AccessControlType.Allow));
+                using var server = CreatePipeServer(pipeName, security);
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                var connection = server.WaitForConnectionAsync(timeout.Token);
+
+                var executable = Environment.ProcessPath
+                    ?? throw new InvalidOperationException("Executable path unavailable for Medium-IL child.");
+                var args = new List<string>();
+                if (string.Equals(Path.GetFileNameWithoutExtension(executable), "dotnet", StringComparison.OrdinalIgnoreCase))
+                {
+                    var helperAssembly = Path.Combine(AppContext.BaseDirectory, "ControllerHubInputBridge.dll");
+                    if (!File.Exists(helperAssembly))
+                        throw new FileNotFoundException("Helper assembly for Medium-IL test was not found.", helperAssembly);
+                    args.Add(helperAssembly);
+                }
+                args.Add("--pipe-self-test-client");
+                args.Add(pipeName);
+                var commandLine = new StringBuilder(QuoteWindowsArgument(executable) + " " +
+                    string.Join(" ", args.Select(QuoteWindowsArgument)));
+                var startup = new NativeStartupInfo { cb = (uint)System.Runtime.InteropServices.Marshal.SizeOf<NativeStartupInfo>() };
+                if (!CreateProcessWithToken(
+                        mediumToken, 0, executable, commandLine, CreateNoWindow,
+                        IntPtr.Zero, AppContext.BaseDirectory, ref startup, out var child))
+                {
+                    var error = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
+                    throw new System.ComponentModel.Win32Exception(
+                        error,
+                        "Medium-IL-Testprozess konnte nicht gestartet werden (CreateProcessWithTokenW).");
+                }
+
+                try
+                {
+                    var waitResult = WaitForSingleObject(child.hProcess, 15000);
+                    if (waitResult == WaitTimeout)
+                        throw new TimeoutException("Medium-IL-Client hat innerhalb von 15 Sekunden nicht beendet.");
+                    if (waitResult != WaitObject0)
+                        throw new System.ComponentModel.Win32Exception(
+                            System.Runtime.InteropServices.Marshal.GetLastWin32Error(),
+                            "Warten auf Medium-IL-Client ist fehlgeschlagen.");
+                    if (!GetExitCodeProcess(child.hProcess, out var exitCode))
+                        throw new System.ComponentModel.Win32Exception(
+                            System.Runtime.InteropServices.Marshal.GetLastWin32Error(),
+                            "Exit-Code des Medium-IL-Clients konnte nicht gelesen werden.");
+                    if (exitCode != 0)
+                        throw new InvalidOperationException("Medium-IL-Client meldete Fehlercode " + exitCode + ".");
+                    connection.GetAwaiter().GetResult();
+                    if (!GetNamedPipeClientProcessId(server.SafePipeHandle, out var clientPid) || clientPid != child.dwProcessId)
+                        throw new InvalidOperationException("Medium-IL-Named-Pipe-Client-PID stimmt nicht mit dem gestarteten Prozess überein.");
+                    if (server.ReadByte() != 0xA5)
+                        throw new InvalidOperationException("Medium-IL-Named-Pipe-Request-Byte stimmt nicht.");
+                    server.WriteByte(0x5A);
+                    server.Flush();
+                    Console.WriteLine($"PIPE_MEDIUM_IL_TEST passed serverIntegrityRid=0x{currentRid:X} clientPid={child.dwProcessId}");
+                    return true;
+                }
+                finally
+                {
+                    CloseHandle(child.hThread);
+                    CloseHandle(child.hProcess);
+                }
+            }
+        }
+    }
+
     private static bool SelfTestNativePipeAcrossProcesses()
     {
         var pipeName = "controllerhub-selftest-" + Guid.NewGuid().ToString("N");
@@ -996,6 +1276,16 @@ internal static class Program
         catch (Exception error)
         {
             return Fail("Native named-pipe cross-process test failed: " + error.GetType().Name + ": " + error.Message);
+        }
+        try
+        {
+            var mediumIntegrityResult = SelfTestNativePipeAcrossIntegrityLevels();
+            if (mediumIntegrityResult == true)
+                Console.WriteLine("PIPE_MEDIUM_IL_TEST passed.");
+        }
+        catch (Exception error)
+        {
+            return Fail("Medium-Integrity-Named-Pipe-Test fehlgeschlagen: " + error.GetType().Name + ": " + error.Message);
         }
         if (!HidHideMask.SelfTestDisconnectedRecoverySkipsDeviceRestart())
             return Fail("HidHide-Wiederherstellung ohne angeschlossenen Controller hat unerwartet einen Gerätestart ausgelöst.");
