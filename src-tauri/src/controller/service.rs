@@ -780,6 +780,11 @@ impl ControllerService {
         if !throttle.is_finite() || !brake.is_finite() {
             return Err("Ungültige Fahrzeug-Triggerdaten.".into());
         }
+        if self.local_drive_assist_enabled.load(Ordering::Acquire) {
+            // The explicitly armed local assist worker is the sole trigger writer
+            // while active; native telemetry cannot race it with a second output.
+            return Ok(());
+        }
         if !self.haptics_enabled.load(Ordering::Acquire) {
             self.output.set_vehicle_triggers(0, 0)
                 .map_err(|error| format!("Trigger-Reset fehlgeschlagen: {error}"))?;
@@ -803,6 +808,8 @@ impl ControllerService {
             if state.devices.is_empty() || state.input.is_none() {
                 return Err("Für die lokale Fahrassistenz muss ein DualSense per USB verbunden sein.".into());
             }
+            self.output.set_vehicle_triggers(0, 0)
+                .map_err(|error| format!("Trigger-Reset vor Aktivierung fehlgeschlagen: {error}"))?;
             self.local_drive_assist_enabled.store(true, Ordering::Release);
         } else {
             self.local_drive_assist_enabled.store(false, Ordering::Release);
@@ -1290,7 +1297,17 @@ fn local_drive_assist_loop(
     let mut last_output: Option<(u8, u8)> = None;
     let mut reset_sent = false;
     loop {
-        match receiver.recv_timeout(Duration::from_millis(50)) {
+        // While disarmed the worker sleeps on the channel without periodic wakeups.
+        // Once armed, the bounded timeout is the stale-input watchdog.
+        let message = if enabled.load(Ordering::Acquire) && haptics_enabled.load(Ordering::Acquire) {
+            receiver.recv_timeout(Duration::from_millis(50))
+        } else {
+            match receiver.recv() {
+                Ok(input) => Ok(input),
+                Err(_) => Err(mpsc::RecvTimeoutError::Disconnected),
+            }
+        };
+        match message {
             Ok(input) => {
                 last_input_at = Some(Instant::now());
                 if enabled.load(Ordering::Acquire) && haptics_enabled.load(Ordering::Acquire) {
