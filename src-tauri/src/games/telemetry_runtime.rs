@@ -726,6 +726,21 @@ mod tests {
         assert!(snapshot.scene.tracks.is_empty());
     }
     #[test]
+    fn bridge_ingress_rejects_events_from_a_different_process_instance() {
+        let runtime = FiveMTelemetryRuntime::default();
+        runtime.start(42, 1234, false).unwrap();
+        assert!(!runtime.ingest_bridge_vehicle_state(
+            43, 1234, "fivem".into(), 0.8, 0.0, Some(80.0), Some(3_000.0), Some(4), None, Some(0.5), true, true,
+        ));
+        assert!(runtime.snapshot().unwrap().fused_telemetry.speed_kmh.is_none());
+        assert!(runtime.ingest_bridge_vehicle_state(
+            42, 1234, "fivem".into(), 0.8, 0.0, Some(80.0), Some(3_000.0), Some(4), None, Some(0.5), true, true,
+        ));
+        assert_eq!(runtime.snapshot().unwrap().fused_telemetry.speed_kmh, Some(80.0));
+        runtime.stop().unwrap();
+    }
+
+    #[test]
     fn bridge_peer_must_match_the_active_process_identity() {
         let runtime = FiveMTelemetryRuntime::default();
         assert!(!runtime.matches_process_identity(42, 1234));
