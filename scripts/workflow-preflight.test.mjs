@@ -266,7 +266,10 @@ test('elevated operations require a protected per-machine installation', () => {
   assert.match(program, /args\.Length == 3 && args\[0\] == "--restore-hidhide"/);
   assert.match(program, /var resourceRoot = Path\.Combine\(appDirectory, "resources"\)/);
   assert.match(program, /fullUninstallerPath\.StartsWith\(resourceRoot, StringComparison\.OrdinalIgnoreCase\)/);
-  assert.match(program, /EnsureControllerHubAppPathIsProtected\(fullUninstallerPath\)/);
+  assert.match(program, /EnsureProtectedProgramFilesExecutable\\(fullUninstallerPath\\)/);
+  assert.match(helper, /EnsureProtectedProgramFilesExecutable/);
+  assert.match(helper, /IsExpectedControllerHubAppPath/);
+  assert.match(helper, /SelfTestAppInstallIdentityRequiresExactStableOrDevExecutable/);
 });
 
 test('development updates require an explicit publish marker or manual dispatch', () => {
@@ -343,11 +346,17 @@ test('every Rust feature-matrix command fails immediately when its test run fail
   }
 });
 
-test('startup relaunch selects only the matching stable or development install directory', () => {
+test('startup relaunch selects only the exact matching stable or development install executable', () => {
   const main = readFileSync(resolve('src-tauri/src/main.rs'), 'utf8');
-  assert.match(main, /env!\("CARGO_PKG_VERSION"\)\.contains\("-dev\."\)/);
-  assert.match(main, /"Controller Hub Dev"/);
-  assert.match(main, /"Controller Hub"/);
-  assert.match(main, /expected_install_dir\.join\(file_name\)/);
-  assert.doesNotMatch(main, /for product_dir in \["Controller Hub Dev", "Controller Hub"\]/);
+  const identity = readFileSync(resolve('src-tauri/src/install_identity.rs'), 'utf8');
+  assert.match(main, /expected_executable_path\\(&program_files, VERSION\\)/);
+  assert.match(main, /is_expected_install_executable/);
+  assert.match(main, /if expected\\.exists\\(\\)/);
+  assert.match(main, /Die erwartete \\{\\}-Per-Machine-Installation wurde nicht gefunden/);
+  assert.match(identity, /version\\.contains\\("-dev\\."\\)/);
+  assert.match(identity, /"Controller Hub Dev"/);
+  assert.match(identity, /"Controller Hub"/);
+  assert.match(identity, /APP_EXECUTABLE_NAME: &str = "Controller Hub\\.exe"/);
+  assert.doesNotMatch(main, /starts_with\\(/);
+  assert.doesNotMatch(main, /expected_install_dir\\.join\\(file_name\\)/);
 });
