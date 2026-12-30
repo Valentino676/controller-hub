@@ -904,6 +904,8 @@ internal static class Program
             return Fail("Ältere HidHide-Recovery-Journale ohne Geräte-Neustartliste werden nicht kompatibel geladen.");
         if (!HidHideMask.SelfTestWritePermissionMaskIgnoresReadOnlyRights())
             return Fail("HidHide-ACL-Prüfung klassifiziert reine Lese-/Ausführungsrechte fälschlich als Schreibzugriff.");
+        if (!HidHideMask.SelfTestInstallOwnerValidationRejectsUntrustedOwners())
+            return Fail("Die Installationspfadprüfung akzeptiert einen nicht vertrauenswürdigen Datei- oder Verzeichniseigentümer.");
         if (!HidHideMask.SelfTestRejectsUnprotectedRecoveryDirectory())
             return Fail("HidHide-Recovery akzeptiert ein ungeschütztes Verzeichnis.");
         if (!HidHideMask.SelfTestRejectsOversizedRecoveryState())
