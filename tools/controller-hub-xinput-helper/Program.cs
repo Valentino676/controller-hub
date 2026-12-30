@@ -1172,6 +1172,13 @@ internal static class Program
 
                 try
                 {
+                    connection.GetAwaiter().GetResult();
+                    if (!GetNamedPipeClientProcessId(server.SafePipeHandle, out var clientPid) || clientPid != child.dwProcessId)
+                        throw new InvalidOperationException("Medium-IL-Named-Pipe-Client-PID stimmt nicht mit dem gestarteten Prozess überein.");
+                    if (server.ReadByte() != 0xA5)
+                        throw new InvalidOperationException("Medium-IL-Named-Pipe-Request-Byte stimmt nicht.");
+                    server.WriteByte(0x5A);
+                    server.Flush();
                     var waitResult = WaitForSingleObject(child.hProcess, 15000);
                     if (waitResult == WaitTimeout)
                         throw new TimeoutException("Medium-IL-Client hat innerhalb von 15 Sekunden nicht beendet.");
@@ -1185,13 +1192,6 @@ internal static class Program
                             "Exit-Code des Medium-IL-Clients konnte nicht gelesen werden.");
                     if (exitCode != 0)
                         throw new InvalidOperationException("Medium-IL-Client meldete Fehlercode " + exitCode + ".");
-                    connection.GetAwaiter().GetResult();
-                    if (!GetNamedPipeClientProcessId(server.SafePipeHandle, out var clientPid) || clientPid != child.dwProcessId)
-                        throw new InvalidOperationException("Medium-IL-Named-Pipe-Client-PID stimmt nicht mit dem gestarteten Prozess überein.");
-                    if (server.ReadByte() != 0xA5)
-                        throw new InvalidOperationException("Medium-IL-Named-Pipe-Request-Byte stimmt nicht.");
-                    server.WriteByte(0x5A);
-                    server.Flush();
                     Console.WriteLine($"PIPE_MEDIUM_IL_TEST passed serverIntegrityRid=0x{currentRid:X} clientPid={child.dwProcessId}");
                     return true;
                 }
