@@ -359,7 +359,7 @@ test('startup relaunch selects only the exact matching stable or development ins
   assert.match(main, /if expected\.is_file\(\)/);
   assert.doesNotMatch(main, /var_os\("Program(?:W6432|Files)"\)/);
   assert.match(identity, /SHGetKnownFolderPath/);
-  assert.match(identity, /FOLDERID_PROGRAM_FILES/);
+  assert.match(identity, /FOLDERID_PROGRAM_FILES_X64/);
   assert.match(main, /Die erwartete \{\}-Per-Machine-Installation wurde nicht gefunden/);
   assert.match(identity, /version\.contains\("-dev\."\)/);
   assert.match(identity, /"Controller Hub Dev"/);
