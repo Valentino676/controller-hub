@@ -88,12 +88,6 @@ pub fn native_support_for_executable(executable: &str) -> NativeSupport {
         return NativeSupport::VerifiedDualSense;
     }
 
-    // FiveM Legacy uses a build-specific game-process executable.
-    let lower = executable.to_ascii_lowercase();
-    if lower.starts_with("fivem_b") && lower.ends_with("_gtaprocess.exe") {
-        return NativeSupport::VerifiedGenericOnly;
-    }
-
     if executable.eq_ignore_ascii_case("GTAIV.exe")
         || executable.eq_ignore_ascii_case("GTAIV_EFLC.exe")
         || executable.eq_ignore_ascii_case("GTA5.exe")
@@ -138,15 +132,6 @@ mod tests {
         assert_eq!(native_support_for_executable("GTAIV.exe"), NativeSupport::VerifiedGenericOnly);
         assert_eq!(native_support_for_executable("GTA5.exe"), NativeSupport::VerifiedGenericOnly);
         assert_eq!(native_support_for_executable("GTA5_Enhanced.exe"), NativeSupport::VerifiedDualSense);
-    }
-
-    #[test]
-    fn fivem_legacy_build_process_uses_generic_xinput_route() {
-        for executable in ["FiveM_b3095_GTAProcess.exe", "fivem_b3258_gtaprocess.exe"] {
-            assert_eq!(native_support_for_executable(executable), NativeSupport::VerifiedGenericOnly);
-        }
-        assert_eq!(native_support_for_executable("FiveM.exe"), NativeSupport::Unknown);
-        assert_eq!(native_support_for_executable("FiveM_b3095_Launcher.exe"), NativeSupport::Unknown);
     }
 
     #[test]
