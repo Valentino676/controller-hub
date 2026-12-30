@@ -231,6 +231,13 @@ mod tests {
     }
 
     #[test]
+    fn default_gta_profile_includes_fivem_legacy_game_process() {
+        let profile = default_profiles().into_iter().find(|profile| profile.id == "gta-v").expect("built-in GTA profile");
+        assert!(profile.executable_names.iter().any(|pattern| super::executable_matches(pattern, "FiveM_b3095_GTAProcess.exe")));
+        assert!(profile.validate().is_ok());
+    }
+
+    #[test]
     fn rejects_global_or_ambiguous_executable_wildcards() {
         let mut profile = sample();
         profile.executable_names = vec!["*.exe".into()];
@@ -251,7 +258,9 @@ mod tests {
 
 
 pub fn default_profiles() -> Vec<GameProfile> {
-    let gta_executables = vec!["GTA5.exe".into(), "GTA5_Enhanced.exe".into()];
+    // FiveM launches a build-specific GTA process rather than GTA5.exe.
+    // Match only the game process, never FiveM.exe or its launcher.
+    let gta_executables = vec!["GTA5.exe".into(), "GTA5_Enhanced.exe".into(), "FiveM_b*_GTAProcess.exe".into()];
     let gta_display_name = "Grand Theft Auto V";
     vec![
         GameProfile {
