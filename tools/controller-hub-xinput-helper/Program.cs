@@ -34,6 +34,14 @@ internal static class Program
         uint defaultTimeout,
         ref NativeSecurityAttributes securityAttributes);
 
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetNamedPipeInfo(
+        Microsoft.Win32.SafeHandles.SafePipeHandle pipe,
+        out uint flags,
+        out uint outputBufferSize,
+        out uint inputBufferSize,
+        out uint maxInstances);
+
     private static NamedPipeServerStream CreatePipeServer(string pipeName, PipeSecurity pipeSecurity)
     {
         // The helper runs elevated (High IL), while Controller Hub runs at Medium IL.
@@ -44,6 +52,8 @@ internal static class Program
         // write, and the elevated helper retains full access.
         var daclSddl = pipeSecurity.GetSecurityDescriptorSddlForm(AccessControlSections.Access);
         var securityDescriptorSddl = daclSddl + "S:(ML;;NW;;;ME)";
+        Console.Error.WriteLine(
+            $"PIPE_SECURITY_REQUEST name={pipeName} sddl={securityDescriptorSddl} openMode=0x{(PipeAccessDuplex | FileFlagOverlapped):X8} pipeMode=0x00000000 maxInstances=1 outputBufferSize=4096 inputBufferSize=4096 defaultTimeout=0");
         var rawSecurityDescriptor = new RawSecurityDescriptor(securityDescriptorSddl);
         var securityDescriptor = new byte[rawSecurityDescriptor.BinaryLength];
         rawSecurityDescriptor.GetBinaryForm(securityDescriptor, 0);
@@ -73,17 +83,52 @@ internal static class Program
                 if (handle.IsInvalid)
                 {
                     var error = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
+                    Console.Error.WriteLine(
+                        $"PIPE_CREATE_FAILED name={pipeName} fullPath={BuildPipePath(pipeName)} win32={error}");
                     handle.Dispose();
                     throw new System.ComponentModel.Win32Exception(
                         error, "CreateNamedPipeW konnte den XInput-Kanal nicht erzeugen.");
                 }
+                Console.Error.WriteLine(
+                    $"PIPE_CREATE_SUCCEEDED name={pipeName} fullPath={BuildPipePath(pipeName)} handle=0x{handle.DangerousGetHandle().ToInt64():X} isInvalid={handle.IsInvalid} isClosed={handle.IsClosed}");
                 return handle;
             });
 
             try
             {
-                return new NamedPipeServerStream(
+                var server = new NamedPipeServerStream(
                     PipeDirection.InOut, true, false, pipeHandle);
+                try
+                {
+                    var infoOk = GetNamedPipeInfo(
+                        server.SafePipeHandle,
+                        out var pipeFlags,
+                        out var outputBufferSize,
+                        out var inputBufferSize,
+                        out var maxInstances);
+                    var infoError = infoOk ? 0 : System.Runtime.InteropServices.Marshal.GetLastWin32Error();
+                    Console.Error.WriteLine(
+                        $"PIPE_NATIVE_INFO name={pipeName} querySucceeded={infoOk} win32={infoError} flags=0x{pipeFlags:X8} outputBufferSize={outputBufferSize} inputBufferSize={inputBufferSize} maxInstances={maxInstances} managedIsAsync={server.IsAsync} managedCanRead={server.CanRead} managedCanWrite={server.CanWrite}");
+
+                    try
+                    {
+                        var appliedSddl = WithSecurityPrivilege(() =>
+                            server.GetAccessControl().GetSecurityDescriptorSddlForm(AccessControlSections.All));
+                        Console.Error.WriteLine(
+                            $"PIPE_SECURITY_APPLIED name={pipeName} sddl={appliedSddl}");
+                    }
+                    catch (Exception securityReadException)
+                    {
+                        Console.Error.WriteLine(
+                            $"PIPE_SECURITY_READBACK_FAILED name={pipeName} exception={securityReadException.GetType().Name} message={securityReadException.Message}");
+                    }
+                }
+                catch
+                {
+                    server.Dispose();
+                    throw;
+                }
+                return server;
             }
             catch
             {
