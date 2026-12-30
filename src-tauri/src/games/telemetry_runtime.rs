@@ -453,12 +453,12 @@ impl FiveMTelemetryRuntime {
         engine_rev_ratio: Option<f32>,
         is_driver: bool,
         seated_vehicle: bool,
-    ) {
-        let Ok(mut slot) = self.session.lock() else { return; };
+    ) -> bool {
+        let Ok(mut slot) = self.session.lock() else { return false; };
         let Some(session) = slot.as_mut().filter(|session|
             session.process_id == process_id
                 && session.process_started_at_100ns == process_started_at_100ns
-        ) else { return; };
+        ) else { return false; };
         if source != "fivem" || !throttle.is_finite() || !brake.is_finite()
             || !(0.0..=1.0).contains(&throttle) || !(0.0..=1.0).contains(&brake)
             || speed_kmh.is_some_and(|v| !v.is_finite() || !(0.0..=600.0).contains(&v))
@@ -466,7 +466,7 @@ impl FiveMTelemetryRuntime {
             || gear.is_some_and(|v| !(-1..=16).contains(&v))
             || engine_rev_ratio.is_some_and(|v| !v.is_finite() || !(0.0..=1.0).contains(&v))
             {
-            return;
+            return false;
         }
         let observed_at_ms = now_ms(session.started_at);
         if !is_driver {
@@ -492,7 +492,7 @@ impl FiveMTelemetryRuntime {
                     model_key: None,
                 }, observed_at_ms);
             }
-            return;
+            return true;
         }
         session.scene.remove_source("fivem-local-occupied-vehicle");
         let sample = TelemetrySample {
@@ -528,6 +528,7 @@ impl FiveMTelemetryRuntime {
             observed_at_ms,
             model_key: vehicle_model_hash.map(|hash| format!("{:08X}", hash as u32)),
         }, observed_at_ms);
+        true
     }
 
     /// Reserve one bounded HUD capture for the active, identity-verified FiveM session.
