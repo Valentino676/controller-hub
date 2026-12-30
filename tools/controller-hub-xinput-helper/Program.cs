@@ -13,6 +13,7 @@ internal static class Program
     private static string BuildPipePath(string pipeName) => @"\\.\pipe\" + pipeName;
 
     private const uint PipeAccessDuplex = 0x00000003;
+    private const uint PipeAccessSystemSecurity = 0x01000000;
     private const uint FileFlagOverlapped = 0x40000000;
 
     [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
@@ -123,7 +124,7 @@ internal static class Program
         var daclSddl = pipeSecurity.GetSecurityDescriptorSddlForm(AccessControlSections.Access);
         var securityDescriptorSddl = daclSddl + "S:(ML;;NW;;;ME)";
         Console.Error.WriteLine(
-            $"PIPE_SECURITY_REQUEST name={pipeName} sddl={securityDescriptorSddl} openMode=0x{(PipeAccessDuplex | FileFlagOverlapped):X8} pipeMode=0x00000000 maxInstances=1 outputBufferSize=4096 inputBufferSize=4096 defaultTimeout=0");
+            $"PIPE_SECURITY_REQUEST name={pipeName} sddl={securityDescriptorSddl} openMode=0x{(PipeAccessDuplex | PipeAccessSystemSecurity | FileFlagOverlapped):X8} pipeMode=0x00000000 maxInstances=1 outputBufferSize=4096 inputBufferSize=4096 defaultTimeout=0");
         var rawSecurityDescriptor = new RawSecurityDescriptor(securityDescriptorSddl);
         var securityDescriptor = new byte[rawSecurityDescriptor.BinaryLength];
         rawSecurityDescriptor.GetBinaryForm(securityDescriptor, 0);
@@ -143,7 +144,7 @@ internal static class Program
             {
                 var handle = CreateNamedPipeW(
                     BuildPipePath(pipeName),
-                    PipeAccessDuplex | FileFlagOverlapped,
+                    PipeAccessDuplex | PipeAccessSystemSecurity | FileFlagOverlapped,
                     0,
                     1,
                     4096,
