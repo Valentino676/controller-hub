@@ -31,9 +31,11 @@ pub struct ControllerService {
     latest_report: Arc<(Mutex<Option<([u8; 64], std::time::Instant)>>, Condvar)>,
     state_cache: Arc<Mutex<ControllerState>>,
     latency_metrics: Arc<Mutex<LatencyAccumulator>>,
+    #[cfg(feature = "fivem-telemetry")]
     local_drive_assist_enabled: Arc<AtomicBool>,
     // Drop after the HID input worker but before the output worker so its
     // disconnect path can send a final neutral trigger command.
+    #[cfg(feature = "fivem-telemetry")]
     local_assist_worker: Arc<LocalDriveAssistWorkerHandle>,
     output: Arc<OutputWorkerHandle>,
 }
@@ -170,10 +172,12 @@ struct WorkerHandle {
     join: Mutex<Option<JoinHandle<()>>>,
 }
 
+#[cfg(feature = "fivem-telemetry")]
 struct LocalDriveAssistWorkerHandle {
     join: Mutex<Option<JoinHandle<()>>>,
 }
 
+#[cfg(feature = "fivem-telemetry")]
 impl Drop for LocalDriveAssistWorkerHandle {
     fn drop(&mut self) {
         if let Ok(join) = self.join.get_mut() {
@@ -501,6 +505,7 @@ impl ControllerService {
         let worker_latency_metrics = Arc::clone(&latency_metrics);
         let haptics_enabled = Arc::new(AtomicBool::new(false));
         let haptics_intensity = Arc::new(AtomicU8::new(70));
+        #[cfg(feature = "fivem-telemetry")]
         let local_drive_assist_enabled = Arc::new(AtomicBool::new(false));
         let learning_enabled = Arc::new(AtomicBool::new(false));
         let learning_ingress = Arc::new(Mutex::new(None));
@@ -512,19 +517,27 @@ impl ControllerService {
             Arc::clone(&learning_enabled),
             Arc::clone(&pending_haptic_feedback),
         )?);
-        let (local_assist_sender, local_assist_receiver) = mpsc::sync_channel::<ControllerInput>(1);
-        let assist_join = thread::Builder::new()
-            .name("controller-hub-local-drive-assist".into())
-            .spawn({
-                let enabled = Arc::clone(&local_drive_assist_enabled);
-                let haptics = Arc::clone(&haptics_enabled);
-                let intensity = Arc::clone(&haptics_intensity);
-                move || local_drive_assist_loop(local_assist_receiver, assist_output_sender, enabled, haptics, intensity)
-            })
-            .map_err(|error| format!("Lokaler Fahrassistenz-Worker konnte nicht gestartet werden: {error}"))?;
-        let local_assist_worker = Arc::new(LocalDriveAssistWorkerHandle { join: Mutex::new(Some(assist_join)) });
-        let worker_local_assist_sender = local_assist_sender;
-        let worker_local_assist_enabled = Arc::clone(&local_drive_assist_enabled);
+        #[cfg(feature = "fivem-telemetry")]
+        let (worker_local_assist_sender, worker_local_assist_enabled, local_assist_worker) = {
+            let (local_assist_sender, local_assist_receiver) = mpsc::sync_channel::<ControllerInput>(1);
+            let assist_join = thread::Builder::new()
+                .name("controller-hub-local-drive-assist".into())
+                .spawn({
+                    let enabled = Arc::clone(&local_drive_assist_enabled);
+                    let haptics = Arc::clone(&haptics_enabled);
+                    let intensity = Arc::clone(&haptics_intensity);
+                    move || local_drive_assist_loop(local_assist_receiver, assist_output_sender, enabled, haptics, intensity)
+                })
+                .map_err(|error| format!("Lokaler Fahrassistenz-Worker konnte nicht gestartet werden: {error}"))?;
+            (
+                Some(local_assist_sender),
+                Some(Arc::clone(&local_drive_assist_enabled)),
+                Arc::new(LocalDriveAssistWorkerHandle { join: Mutex::new(Some(assist_join)) }),
+            )
+        };
+        #[cfg(not(feature = "fivem-telemetry"))]
+        let (worker_local_assist_sender, worker_local_assist_enabled, local_assist_worker) =
+            (None, None, ());
         let join = thread::Builder::new()
             .name("controller-hub-hid".into())
             .spawn(move || worker_loop(
@@ -549,7 +562,9 @@ impl ControllerService {
                 join: Mutex::new(Some(join)),
             }),
             output,
+            #[cfg(feature = "fivem-telemetry")]
             local_drive_assist_enabled,
+            #[cfg(feature = "fivem-telemetry")]
             local_assist_worker,
         })
     }
@@ -672,6 +687,7 @@ impl ControllerService {
         })?;
         self.haptics_enabled.store(enabled, Ordering::Release);
         self.haptics_intensity.store(intensity_percent, Ordering::Release);
+        #[cfg(feature = "fivem-telemetry")]
         if !enabled {
             self.local_drive_assist_enabled.store(false, Ordering::Release);
         }
@@ -784,6 +800,7 @@ impl ControllerService {
         if !throttle.is_finite() || !brake.is_finite() {
             return Err("Ungültige Fahrzeug-Triggerdaten.".into());
         }
+        #[cfg(feature = "fivem-telemetry")]
         if self.local_drive_assist_enabled.load(Ordering::Acquire) {
             // The explicitly armed local assist worker is the sole trigger writer
             // while active; native telemetry cannot race it with a second output.
@@ -800,6 +817,7 @@ impl ControllerService {
         self.output.set_vehicle_triggers(throttle, brake)
     }
 
+    #[cfg(feature = "fivem-telemetry")]
     /// Arm a clearly-labelled local assist mode for servers that do not provide
     /// native vehicle telemetry. R2/L2 are treated as accelerator/brake axes;
     /// this is not proof that the player is in a vehicle.
@@ -823,6 +841,7 @@ impl ControllerService {
         Ok(())
     }
 
+    #[cfg(feature = "fivem-telemetry")]
     pub fn local_drive_assist_enabled(&self) -> bool {
         self.local_drive_assist_enabled.load(Ordering::Acquire)
     }
@@ -863,8 +882,8 @@ fn worker_loop(
     latest_report: Arc<(Mutex<Option<([u8; 64], std::time::Instant)>>, Condvar)>,
     state_cache: Arc<Mutex<ControllerState>>,
     latency_metrics: Arc<Mutex<LatencyAccumulator>>,
-    local_assist_sender: mpsc::SyncSender<ControllerInput>,
-    local_assist_enabled: Arc<AtomicBool>,
+    local_assist_sender: Option<mpsc::SyncSender<ControllerInput>>,
+    local_assist_enabled: Option<Arc<AtomicBool>>,
 ) {
     crate::diagnostics::record_async("hid", "worker_started");
     let mut runtime = HidRuntime::new(
@@ -994,8 +1013,8 @@ struct HidRuntime {
     output_connection_state: Arc<Mutex<Option<OutputCommand>>>,
     latest_report: Arc<(Mutex<Option<([u8; 64], std::time::Instant)>>, Condvar)>,
     latency_metrics: Arc<Mutex<LatencyAccumulator>>,
-    local_assist_sender: mpsc::SyncSender<ControllerInput>,
-    local_assist_enabled: Arc<AtomicBool>,
+    local_assist_sender: Option<mpsc::SyncSender<ControllerInput>>,
+    local_assist_enabled: Option<Arc<AtomicBool>>,
 }
 
 impl HidRuntime {
@@ -1004,8 +1023,8 @@ impl HidRuntime {
         latency_metrics: Arc<Mutex<LatencyAccumulator>>,
         output_sender: mpsc::SyncSender<OutputCommand>,
         output_connection_state: Arc<Mutex<Option<OutputCommand>>>,
-        local_assist_sender: mpsc::SyncSender<ControllerInput>,
-        local_assist_enabled: Arc<AtomicBool>,
+        local_assist_sender: Option<mpsc::SyncSender<ControllerInput>>,
+        local_assist_enabled: Option<Arc<AtomicBool>>,
     ) -> Self {
         Self {
             devices: Vec::new(),
@@ -1234,9 +1253,12 @@ impl HidRuntime {
                     Instant::now(),
                 ) {
                     self.last_error = None;
-                    if self.local_assist_enabled.load(Ordering::Acquire) {
-                        if let Some(input) = self.input.as_ref() {
-                            let _ = self.local_assist_sender.try_send(input.clone());
+                    if let (Some(enabled), Some(sender)) = (&self.local_assist_enabled, &self.local_assist_sender) {
+                        if enabled.load(Ordering::Acquire) {
+                            if let Some(input) = self.input.as_ref() {
+                                // Bounded handoff; the HID input path never blocks.
+                                let _ = sender.try_send(input.clone());
+                            }
                         }
                     }
                 }
@@ -1270,7 +1292,9 @@ impl HidRuntime {
         }
         self.active_device = None;
         self.active_product_id = None;
-        disarm_local_drive_assist(&self.local_assist_enabled, &self.local_assist_sender);
+        if let (Some(enabled), Some(sender)) = (&self.local_assist_enabled, &self.local_assist_sender) {
+            disarm_local_drive_assist(enabled, sender);
+        }
     }
 
     #[cfg(target_os = "windows")]
@@ -1280,6 +1304,7 @@ impl HidRuntime {
     }
 }
 
+#[cfg(feature = "fivem-telemetry")]
 fn disarm_local_drive_assist(
     enabled: &AtomicBool,
     sender: &mpsc::SyncSender<ControllerInput>,
@@ -1290,6 +1315,7 @@ fn disarm_local_drive_assist(
 
 /// Isolated event-driven fallback. Only physical R2/L2 axes are mirrored after
 /// explicit user arming; this does not infer driver identity or vehicle state.
+#[cfg(feature = "fivem-telemetry")]
 fn local_drive_assist_loop(
     receiver: mpsc::Receiver<ControllerInput>,
     output_sender: mpsc::SyncSender<OutputCommand>,
