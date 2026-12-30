@@ -1606,6 +1606,16 @@ pub fn run() {
         set_game_audio_capture_consent,
         get_running_game_profile,
         get_running_compatibility_target,
+        #[cfg(feature = "fivem-adapter")]
+        is_fivem_running,
+        #[cfg(feature = "fivem-adapter")]
+        get_fivem_process_id,
+        #[cfg(all(target_os = "windows", feature = "fivem-telemetry"))]
+        start_fivem_telemetry,
+        #[cfg(all(target_os = "windows", feature = "fivem-telemetry"))]
+        stop_fivem_telemetry,
+        #[cfg(all(target_os = "windows", feature = "fivem-telemetry"))]
+        get_fivem_telemetry_snapshot,
         #[cfg(all(target_os = "windows", feature = "fivem-telemetry"))]
         get_fivem_hud_capture_consent,
         #[cfg(all(target_os = "windows", feature = "fivem-telemetry"))]
@@ -1616,6 +1626,14 @@ pub fn run() {
         set_fivem_local_drive_assist,
         #[cfg(feature = "fivem-telemetry")]
         get_fivem_local_drive_assist,
+        #[cfg(feature = "fivem-telemetry")]
+        set_gta_vehicle_reference_edition,
+        #[cfg(feature = "fivem-telemetry")]
+        import_gta_vehicle_reference,
+        #[cfg(feature = "fivem-telemetry")]
+        load_gta_vehicle_reference,
+        #[cfg(feature = "fivem-telemetry")]
+        label_fivem_vehicle,
         save_game_profile
     ]);
 
