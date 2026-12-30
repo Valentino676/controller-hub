@@ -1167,7 +1167,7 @@ internal static class Program
                     var error = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
                     throw new System.ComponentModel.Win32Exception(
                         error,
-                        "Medium-IL-Testprozess konnte nicht gestartet werden (CreateProcessWithTokenW).");
+                        "Medium-IL-Testprozess konnte nicht gestartet werden (CreateProcessWithTokenW, Win32=" + error + ").");
                 }
 
                 try
