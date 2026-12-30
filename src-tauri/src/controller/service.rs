@@ -830,6 +830,12 @@ impl ControllerService {
             if state.devices.is_empty() || state.input.is_none() {
                 return Err("Für die lokale Fahrassistenz muss ein DualSense per USB verbunden sein.".into());
             }
+            let worker = self.local_assist_worker.join.lock()
+                .map_err(|_| "Fahrassistenz-Worker-Sperre beschädigt.".to_owned())?;
+            if worker.as_ref().is_none_or(|handle| handle.is_finished()) {
+                return Err("Der lokale Fahrassistenz-Worker ist nicht verfügbar.".into());
+            }
+            drop(worker);
             self.output.set_vehicle_triggers(0, 0)
                 .map_err(|error| format!("Trigger-Reset vor Aktivierung fehlgeschlagen: {error}"))?;
             self.local_drive_assist_enabled.store(true, Ordering::Release);
