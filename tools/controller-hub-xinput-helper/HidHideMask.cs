@@ -358,7 +358,10 @@ internal static class HidHideMask
         if ((File.GetAttributes(fullPath) & FileAttributes.ReparsePoint) != 0)
             throw new InvalidOperationException("Programmdatei darf kein Symlink sein.");
         var fileSecurity = new FileInfo(fullPath)
-            .GetAccessControl(AccessControlSections.Access);
+            .GetAccessControl(AccessControlSections.Access | AccessControlSections.Owner);
+        var fileOwner = fileSecurity.GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
+        if (fileOwner is null || !IsTrustedInstallOwner(fileOwner))
+            throw new InvalidOperationException("Controller-Hub-Programmdatei besitzt keinen vertrauenswürdigen Windows-Eigentümer.");
         RejectUntrustedWriteRules(
             fileSecurity.GetAccessRules(true, true, typeof(SecurityIdentifier)),
             trustedWriters, "Programmdatei");
@@ -370,7 +373,10 @@ internal static class HidHideMask
                 throw new InvalidOperationException(
                     "Installationsverzeichnisse dürfen keine Junctions oder Symlinks enthalten.");
             var directorySecurity = currentDirectory
-                .GetAccessControl(AccessControlSections.Access);
+                .GetAccessControl(AccessControlSections.Access | AccessControlSections.Owner);
+            var directoryOwner = directorySecurity.GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
+            if (directoryOwner is null || !IsTrustedInstallOwner(directoryOwner))
+                throw new InvalidOperationException("Controller-Hub-Installationsverzeichnis besitzt keinen vertrauenswürdigen Windows-Eigentümer.");
             RejectUntrustedWriteRules(
                 directorySecurity.GetAccessRules(true, true, typeof(SecurityIdentifier)),
                 trustedWriters, "Installationsverzeichnis");
