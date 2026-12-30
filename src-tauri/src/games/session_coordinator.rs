@@ -118,9 +118,12 @@ impl GameSessionCoordinator {
         })
     }
 
-    /// Resolve a single active game from verified process identities. Multiple
-    /// active games or ambiguous executable-to-profile mappings are rejected;
-    /// callers must never guess which window should receive a HUD capture.
+    /// Resolve a single active, catalogued game for HUD targeting. This lookup
+    /// is deliberately not a gate for controller input or universal XInput:
+    /// those shared paths do not require a game profile. Unknown processes are
+    /// simply unavailable as verified HUD targets until generic process/window
+    /// discovery can identify them safely. Multiple active games or ambiguous
+    /// profile mappings are rejected; callers must never guess a capture target.
     pub fn resolve_unique_active_game(&self) -> Result<ResolvedGameSession, String> {
         let snapshot = self.resolver.read()
             .map_err(|_| "Game-session resolver state is unavailable.".to_string())?;
@@ -149,7 +152,7 @@ impl GameSessionCoordinator {
             }
         }
         match matches.len() {
-            0 => Err("Kein eindeutig unterstütztes aktives Spiel gefunden.".into()),
+            0 => Err("Kein eindeutig zuordenbares Spiel für die HUD-Aufnahme gefunden. Die universellen Controller-Funktionen bleiben davon unabhängig verfügbar.".into()),
             1 => Ok(matches.remove(0)),
             _ => Err("Mehrere unterstützte Spiele laufen gleichzeitig. Bitte wähle das Spiel ausdrücklich aus; automatische HUD-Aufnahme wurde nicht gestartet.".into()),
         }
