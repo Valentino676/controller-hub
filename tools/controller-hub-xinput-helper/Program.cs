@@ -1165,6 +1165,17 @@ internal static class Program
                         IntPtr.Zero, AppContext.BaseDirectory, ref startup, out var child))
                 {
                     var error = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
+                    // Hosted Windows runners commonly do not grant SeImpersonatePrivilege
+                    // to the job token. Win32 5 here means the test harness cannot create
+                    // its synthetic Medium-IL child; it says nothing about named-pipe ACLs.
+                    // Report this as SKIPPED rather than failing an otherwise valid build,
+                    // and never report the integrity-level handshake as passed.
+                    if (error == 5)
+                    {
+                        Console.WriteLine(
+                            "PIPE_MEDIUM_IL_TEST SKIPPED reason=CreateProcessWithTokenW-access-denied win32=5 requiredPrivilege=SeImpersonatePrivilege");
+                        return null;
+                    }
                     throw new System.ComponentModel.Win32Exception(
                         error,
                         "Medium-IL-Testprozess konnte nicht gestartet werden (CreateProcessWithTokenW, Win32=" + error + ").");
