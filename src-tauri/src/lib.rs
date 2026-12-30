@@ -962,7 +962,22 @@ async fn get_running_game_profile(
 ) -> Result<Option<games::profile::GameProfile>, String> {
     let profiles = get_game_profiles(app).await?;
     tauri::async_runtime::spawn_blocking(move || {
-        games::detection::detect_running_profile(&profiles)
+        let detected = games::detection::detect_running_profile(&profiles)?;
+        #[cfg(feature = "fivem-adapter")]
+        {
+            if detected.is_some() {
+                return Ok(detected);
+            }
+            if let Some(adapter_match) = games::fivem_adapter::find_fivem_compatibility_match()? {
+                let mut matches = profiles.iter().filter(|profile| profile.id == adapter_match.profile_id);
+                if let Some(profile) = matches.next() {
+                    if matches.next().is_none() {
+                        return Ok(Some(profile.clone()));
+                    }
+                }
+            }
+        }
+        Ok(detected)
     })
     .await
     .map_err(|error| format!("Spielerkennung konnte nicht abgeschlossen werden: {error}"))?
