@@ -489,6 +489,7 @@ impl ControllerService {
         let output = Arc::new(OutputWorkerHandle::new()?);
         let output_sender = output.sender.clone();
         let worker_output_sender = output_sender.clone();
+        let assist_output_sender = output_sender.clone();
         let worker_connection_state = output.connection_state();
         let (sender, receiver) = mpsc::channel();
         let latest_report: Arc<(Mutex<Option<([u8; 64], std::time::Instant)>>, Condvar)> =
@@ -501,6 +502,16 @@ impl ControllerService {
         let haptics_enabled = Arc::new(AtomicBool::new(false));
         let haptics_intensity = Arc::new(AtomicU8::new(70));
         let local_drive_assist_enabled = Arc::new(AtomicBool::new(false));
+        let learning_enabled = Arc::new(AtomicBool::new(false));
+        let learning_ingress = Arc::new(Mutex::new(None));
+        let pending_haptic_feedback = Arc::new(Mutex::new(None));
+        // Construct every fallible output producer before starting input workers.
+        // If haptics initialization fails, no detached HID/assist thread is left behind.
+        let haptics = Arc::new(HapticWorkerHandle::new(
+            output_sender,
+            Arc::clone(&learning_enabled),
+            Arc::clone(&pending_haptic_feedback),
+        )?);
         let (local_assist_sender, local_assist_receiver) = mpsc::sync_channel::<ControllerInput>(1);
         let assist_join = thread::Builder::new()
             .name("controller-hub-local-drive-assist".into())
@@ -508,8 +519,7 @@ impl ControllerService {
                 let enabled = Arc::clone(&local_drive_assist_enabled);
                 let haptics = Arc::clone(&haptics_enabled);
                 let intensity = Arc::clone(&haptics_intensity);
-                let output = output_sender.clone();
-                move || local_drive_assist_loop(local_assist_receiver, output, enabled, haptics, intensity)
+                move || local_drive_assist_loop(local_assist_receiver, assist_output_sender, enabled, haptics, intensity)
             })
             .map_err(|error| format!("Lokaler Fahrassistenz-Worker konnte nicht gestartet werden: {error}"))?;
         let local_assist_worker = Arc::new(LocalDriveAssistWorkerHandle { join: Mutex::new(Some(assist_join)) });
@@ -524,14 +534,6 @@ impl ControllerService {
             ))
             .map_err(|error| format!("HID-Controller-Dienst konnte nicht gestartet werden: {error}"))?;
 
-        let learning_enabled = Arc::new(AtomicBool::new(false));
-        let learning_ingress = Arc::new(Mutex::new(None));
-        let pending_haptic_feedback = Arc::new(Mutex::new(None));
-        let haptics = Arc::new(HapticWorkerHandle::new(
-            output_sender,
-            Arc::clone(&learning_enabled),
-            Arc::clone(&pending_haptic_feedback),
-        )?);
         Ok(Self {
             latest_report,
             state_cache,
