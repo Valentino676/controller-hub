@@ -218,6 +218,16 @@ impl FiveMTelemetryRuntime {
         Ok(())
     }
 
+    /// Verify that a bridge peer belongs to the exact active FiveM process
+    /// instance. PID equality alone is insufficient because Windows can reuse PIDs.
+    pub fn matches_process_identity(&self, process_id: u32, process_started_at_100ns: u64) -> bool {
+        let Ok(slot) = self.session.lock() else { return false; };
+        slot.as_ref().is_some_and(|session| {
+            session.process_id == process_id
+                && session.process_started_at_100ns == process_started_at_100ns
+        })
+    }
+
     pub fn stop(&self) -> Result<(), String> {
         // Take ownership while holding the state lock, then release the lock
         // before dropping ActiveSession. Its audio capture subscription may
@@ -709,6 +719,18 @@ mod tests {
         assert_eq!(snapshot.attribution.role, VehicleEntityRole::Unattributed);
         assert!(snapshot.scene.tracks.is_empty());
     }
+    #[test]
+    fn bridge_peer_must_match_the_active_process_identity() {
+        let runtime = FiveMTelemetryRuntime::default();
+        assert!(!runtime.matches_process_identity(42, 1234));
+        runtime.start(42, 1234, false).unwrap();
+        assert!(runtime.matches_process_identity(42, 1234));
+        assert!(!runtime.matches_process_identity(42, 1235));
+        assert!(!runtime.matches_process_identity(43, 1234));
+        runtime.stop().unwrap();
+        assert!(!runtime.matches_process_identity(42, 1234));
+    }
+
     #[test]
     fn hud_ocr_is_context_only_and_never_authorizes_self_haptics_or_learning() {
         let runtime = FiveMTelemetryRuntime::default();
