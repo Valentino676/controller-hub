@@ -2,7 +2,10 @@
 
 ## Responsibility and architecture
 
-FiveM is an optional game-specific telemetry adapter. It identifies the actual FiveM GTA process and provides process/audio telemetry and vehicle-analysis data.
+FiveM has two deliberately separate integrations:
+
+1. **Controller input compatibility** uses the universal DualSense-to-XInput backend. The built-in GTA V profile recognizes the actual build-specific FiveM game process (`FiveM_b*_GTAProcess.exe`) and routes FiveM Legacy to the generic XInput path. The launcher (`FiveM.exe`) is not treated as the game process.
+2. **FiveM telemetry** is an optional game-specific adapter. It identifies the actual FiveM GTA process and provides process/audio telemetry and vehicle-analysis data.
 
 FiveM does **not** own or control the universal XInput helper:
 
@@ -11,6 +14,14 @@ FiveM does **not** own or control the universal XInput helper:
 - FiveM telemetry starts and stops independently when the actual FiveM process is detected or exits.
 - Universal XInput is controlled only by the user's global controller-compatibility setting and the generic controller lifecycle. It can be used by FiveM like any other XInput-capable game, but FiveM cannot change that setting or lifecycle.
 - The telemetry-only Cargo feature is independent from `xinput-compatibility`. The FiveM telemetry test installer does not bundle the XInput helper or controller-driver installers.
+
+## Controller input expectations
+
+- Connect one supported DualSense or DualSense Edge over USB for the current virtual XInput path.
+- Install/enable the required virtual-controller backend and HidHide components through the explicit Controller Hub driver workflow.
+- FiveM Legacy should see one Xbox-compatible virtual controller, not both the physical DualSense and virtual device.
+- The controller input path must remain independent from optional telemetry, HUD capture, OCR, and audio analysis. If telemetry is unavailable, controller input must continue to work.
+- The process matcher is intentionally narrow: it matches `FiveM_b*_GTAProcess.exe`, not arbitrary FiveM executables.
 
 ## Telemetry behavior
 
