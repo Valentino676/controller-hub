@@ -279,7 +279,7 @@ mod compatibility_route_tests {
 #[cfg(test)]
 mod profile_route_tests {
     use super::{profile_fallback_decision, reject_ambiguous_active_profiles, resolve_compatibility_target_for_processes};
-    use crate::games::{compatibility::InputStrategy, profile::GameProfile};
+    use crate::games::{compatibility::InputStrategy, profile::{default_profiles, GameProfile}};
 
     fn profile(preferred_strategy: &str) -> GameProfile {
         GameProfile {
@@ -293,6 +293,14 @@ mod profile_route_tests {
             invert_y: false,
             audio_capture_enabled: false,
         }
+    }
+
+    #[test]
+    fn fivem_legacy_process_resolves_to_xinput_using_default_gta_profile() {
+        let profiles = default_profiles();
+        let target = resolve_compatibility_target_for_processes(&profiles, &["fivem_b3095_gtaprocess.exe".into()], true).expect("FiveM process should resolve");
+        assert_eq!(target.strategy, InputStrategy::XInputCompatibility);
+        assert!(target.executable.contains("fivem_b3095_gtaprocess.exe"));
     }
 
     #[test]
