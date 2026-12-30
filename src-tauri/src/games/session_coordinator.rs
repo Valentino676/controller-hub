@@ -21,6 +21,7 @@ enum CoordinatorMessage {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ResolvedGameSession {
     pub profile_id: String,
     pub display_name: String,
