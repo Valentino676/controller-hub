@@ -2,9 +2,7 @@ use super::profile::GameProfile;
 
 #[cfg(target_os = "windows")]
 pub fn detect_running_profile(profiles: &[GameProfile]) -> Result<Option<GameProfile>, String> {
-    let executable_names = profiles.iter()
-        .flat_map(|profile| profile.executable_names.iter().cloned())
-        .collect::<Vec<_>>();
+    let executable_names = compatibility_detection_patterns(profiles);
     let processes = super::process_lifecycle_adapter::enumerate_running_processes(executable_names)?;
     let names = processes.into_iter()
         .map(|process| process.executable.to_ascii_lowercase())
@@ -37,6 +35,18 @@ pub fn detect_running_compatibility_target(
     Ok(reject_ambiguous_active_profiles(profiles, &executables, target))
 }
 
+
+fn compatibility_detection_patterns(profiles: &[GameProfile]) -> Vec<String> {
+    let mut patterns = profiles.iter()
+        .flat_map(|profile| profile.executable_names.iter().cloned())
+        .collect::<Vec<_>>();
+    // Existing profile stores may predate the FiveM Legacy matcher. Keep the
+    // built-in FiveM process discoverable without requiring a profile rewrite.
+    if !patterns.iter().any(|pattern| pattern.eq_ignore_ascii_case("FiveM_b*_GTAProcess.exe")) {
+        patterns.push("FiveM_b*_GTAProcess.exe".into());
+    }
+    patterns
+}
 
 fn reject_ambiguous_active_profiles(
     profiles: &[GameProfile],
@@ -293,6 +303,20 @@ mod profile_route_tests {
             invert_y: false,
             audio_capture_enabled: false,
         }
+    }
+
+    #[test]
+    fn fivem_process_is_discovered_even_with_a_preexisting_profile_store() {
+        let mut profiles = default_profiles();
+        profiles[0].executable_names.retain(|pattern| pattern != "FiveM_b*_GTAProcess.exe");
+        let patterns = super::compatibility_detection_patterns(&profiles);
+        assert!(patterns.iter().any(|pattern| pattern == "FiveM_b*_GTAProcess.exe"));
+        let target = resolve_compatibility_target_for_processes(
+            &profiles,
+            &["fivem_b3095_gtaprocess.exe".into()],
+            true,
+        ).expect("FiveM process should resolve from the built-in catalogue");
+        assert_eq!(target.strategy, InputStrategy::XInputCompatibility);
     }
 
     #[test]
