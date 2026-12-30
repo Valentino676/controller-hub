@@ -1,4 +1,4 @@
-//! Consent-gated, in-memory capture of the verified FiveM game window.
+//! Consent-gated, in-memory capture of a verified game window.
 //!
 //! Uses Windows Graphics Capture (WGC), not GDI or injected hooks. WGC retains
 //! the operating-system capture border/indicator. Frames are never written to
@@ -79,13 +79,13 @@ impl GraphicsCaptureApiHandler for FirstFrameHandler {
     }
 
     fn on_closed(&mut self) -> Result<(), Self::Error> {
-        let _ = self.flags.sender.try_send(Err("Das FiveM-Fenster wurde während der Aufnahme geschlossen.".into()));
+        let _ = self.flags.sender.try_send(Err("Das Spiel-Fenster wurde während der Aufnahme geschlossen.".into()));
         Ok(())
     }
 }
 
 /// Captures one frame from a visible, capturable top-level window owned by the
-/// already-verified FiveM game PID. This function does not perform process
+/// already-verified game PID. This function does not perform process
 /// discovery itself: callers must pass the live game-process identity, not a
 /// launcher PID. A fresh WGC session is used per request; the caller must rate
 /// limit requests to at most 5 per second.
@@ -95,18 +95,18 @@ pub fn capture_one_frame_for_process(
     consent_generation: u64,
 ) -> Result<CapturedHudFrame, String> {
     if process_id == 0 {
-        return Err("Ungültige FiveM-Prozess-ID für HUD-Aufnahme.".into());
+        return Err("Ungültige Spiel-Prozess-ID für HUD-Aufnahme.".into());
     }
 
     let mut matching_windows = Window::enumerate()
-        .map_err(|error| format!("FiveM-Fenster konnten nicht ermittelt werden: {error}"))?
+        .map_err(|error| format!("Spiel-Fenster konnten nicht ermittelt werden: {error}"))?
         .into_iter()
         .filter(|window| window.is_valid() && window.process_id().ok() == Some(process_id));
     let window = matching_windows
         .next()
         .ok_or("Kein sichtbares, aufnahmefähiges Fenster des verifizierten FiveM-Prozesses gefunden.")?;
     if matching_windows.next().is_some() {
-        return Err("Mehrere Fenster gehören zum FiveM-GTA-Prozess. HUD-Aufnahme wird aus Sicherheitsgründen nicht gestartet.".into());
+        return Err("Mehrere Fenster gehören zum Spiel-Prozess. HUD-Aufnahme wird aus Sicherheitsgründen nicht gestartet.".into());
     }
 
     let (sender, receiver) = sync_channel(1);
