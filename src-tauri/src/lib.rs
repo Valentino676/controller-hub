@@ -905,7 +905,7 @@ async fn set_game_audio_capture_consent(
     Ok(())
 }
 
-#[cfg(feature = "fivem-telemetry")]
+#[cfg(feature = "fivem-adapter")]
 #[tauri::command]
 async fn get_fivem_process_id() -> Result<Option<String>, String> {
     tauri::async_runtime::spawn_blocking(|| {
@@ -917,7 +917,7 @@ async fn get_fivem_process_id() -> Result<Option<String>, String> {
     .map_err(|error| format!("FiveM-Prozessidentität konnte nicht ermittelt werden: {error}"))?
 }
 
-#[cfg(feature = "fivem-telemetry")]
+#[cfg(feature = "fivem-adapter")]
 #[tauri::command]
 async fn is_fivem_running() -> Result<bool, String> {
     tauri::async_runtime::spawn_blocking(games::fivem_adapter::is_fivem_running)
@@ -930,10 +930,27 @@ async fn get_running_compatibility_target(
 ) -> Result<Option<games::compatibility::RunningCompatibilityTarget>, String> {
     let profiles = get_game_profiles(app).await?;
     tauri::async_runtime::spawn_blocking(move || {
-        games::detection::detect_running_compatibility_target(
-            cfg!(feature = "xinput-compatibility"),
+        let backend_available = cfg!(feature = "xinput-compatibility");
+        let target = games::detection::detect_running_compatibility_target(
+            backend_available,
             &profiles,
-        )
+        )?;
+        #[cfg(feature = "fivem-adapter")]
+        {
+            let adapter_matches = games::fivem_adapter::find_fivem_compatibility_match()?
+                .into_iter()
+                .collect::<Vec<_>>();
+            return Ok(games::detection::resolve_adapter_process_matches(
+                &profiles,
+                target,
+                &adapter_matches,
+                backend_available,
+            ));
+        }
+        #[cfg(not(feature = "fivem-adapter"))]
+        {
+            Ok(target)
+        }
     })
     .await
     .map_err(|error| format!("Automatische Controller-Kompatibilität konnte nicht geprüft werden: {error}"))?
