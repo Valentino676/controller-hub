@@ -45,7 +45,7 @@ pub fn detect_running_compatibility_target(
 
 
 fn compatibility_detection_patterns(profiles: &[GameProfile]) -> Vec<String> {
-    let mut patterns = profiles.iter()
+    let patterns = profiles.iter()
         .flat_map(|profile| profile.executable_names.iter().cloned())
         .collect::<Vec<_>>();
     patterns
