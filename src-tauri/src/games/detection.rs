@@ -145,9 +145,9 @@ pub fn resolve_adapter_process_matches(
     }
 
     let adapter_match = &adapter_matches[0];
-    // Older persisted GTA profiles may still contain the former FiveM
-    // executable pattern. If the generic detector reports that exact process,
-    // treat it as the same adapter-owned session rather than a second game.
+    // Older persisted profiles may still contain a process matcher owned by
+    // an adapter. If generic detection reports that exact process, treat it
+    // as the same adapter-owned session rather than a second game.
     let existing_target_is_same_process = existing_target.as_ref().is_some_and(|existing| {
         existing.executable.to_ascii_lowercase()
             .contains(&adapter_match.executable.to_ascii_lowercase())
@@ -380,7 +380,7 @@ mod profile_route_tests {
     fn adapter_process_is_routed_through_the_shared_gta_profile() {
         let profiles = default_profiles();
         let adapter_match = super::AdapterProcessMatch {
-            executable: "fivem_b3095_gtaprocess.exe".into(),
+            executable: "adapter-game.exe".into(),
             profile_id: "gta-v".into(),
             native_support: crate::games::compatibility::NativeSupport::VerifiedGenericOnly,
         };
@@ -388,7 +388,7 @@ mod profile_route_tests {
             .expect("adapter match should resolve");
         assert_eq!(target.strategy, InputStrategy::XInputCompatibility);
         assert!(target.executable.contains("Grand Theft Auto V"));
-        assert!(target.executable.contains("fivem_b3095_gtaprocess.exe"));
+        assert!(target.executable.contains("adapter-game.exe"));
     }
 
     #[test]
@@ -409,7 +409,7 @@ mod profile_route_tests {
     #[test]
     fn legacy_saved_profile_match_is_deduplicated_with_adapter_match() {
         let profiles = default_profiles();
-        let executable = "fivem_b3095_gtaprocess.exe";
+        let executable = "adapter-game.exe";
         let target = super::resolve_adapter_process_matches(
             &profiles,
             Some(crate::games::compatibility::RunningCompatibilityTarget {
