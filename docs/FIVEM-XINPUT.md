@@ -1,51 +1,54 @@
-# FiveM telemetry adapter
+# FiveM adapter and universal XInput
 
-## Responsibility and architecture
+## Architecture
 
-FiveM has two deliberately separate integrations:
+FiveM is an adapter, not a controller backend. The controller path is shared:
 
-1. **Controller input compatibility** uses the universal DualSense-to-XInput backend. The built-in GTA V profile recognizes the actual build-specific FiveM game process (`FiveM_b*_GTAProcess.exe`) and routes FiveM Legacy to the generic XInput path. The launcher (`FiveM.exe`) is not treated as the game process.
-2. **FiveM telemetry** is an optional game-specific adapter. It identifies the actual FiveM GTA process and provides process/audio telemetry and vehicle-analysis data.
+```text
+DualSense USB
+    -> Controller Core
+    -> Universal XInput backend
+    -> one virtual Xbox controller
+    -> FiveM Legacy / other XInput games
 
-FiveM does **not** own or control the universal XInput helper:
+FiveM process adapter
+    -> identifies FiveM_b*_GTAProcess.exe
+    -> maps the process to the shared GTA V profile
+    -> reports verified generic-gamepad capability to universal routing
+```
 
-- There is no FiveM-specific XInput start or stop command.
-- FiveM process detection does not start or stop the universal controller service.
-- FiveM telemetry starts and stops independently when the actual FiveM process is detected or exits.
-- Universal XInput is controlled only by the user's global controller-compatibility setting and the generic controller lifecycle. It can be used by FiveM like any other XInput-capable game, but FiveM cannot change that setting or lifecycle.
-- The telemetry-only Cargo feature is independent from `xinput-compatibility`. The FiveM telemetry test installer does not bundle the XInput helper or controller-driver installers.
+The universal controller core does not contain FiveM executable names or FiveM-specific routing branches. The adapter owns the FiveM process signature and publishes a neutral adapter-process match (executable identity, shared profile ID and verified input capability). Universal detection resolves that match through the same profile and compatibility decision path used by other games.
 
-## Controller input expectations
+The adapter does not implement, start, stop, or own a second XInput backend. It never creates a virtual device. All DualSense input, button/axis mapping, trigger conversion, virtual-controller output, game-rumble forwarding and helper lifecycle remain in the universal controller stack.
+
+## Feature boundaries
+
+- `xinput-compatibility`: universal XInput backend.
+- `fivem-adapter`: FiveM process identification and neutral routing integration; does not require FiveM telemetry.
+- `fivem-telemetry`: optional FiveM vehicle/audio telemetry and learning; enables `fivem-adapter` but does not replace or fork universal controller output.
+
+The adapter recognizes only the actual build-specific game process `FiveM_b*_GTAProcess.exe`. The launcher `FiveM.exe` is not a game session. The adapter maps the detected process to the shared `gta-v` profile; the universal profile itself contains only GTA executable names and no FiveM-specific matcher.
+
+If a legacy saved profile still contains the old FiveM executable pattern, the routing layer deduplicates that same process against the adapter match rather than treating it as a second active game. If a separate game context is active at the same time and profile settings could conflict, routing fails closed instead of arbitrarily selecting a profile.
+
+## Input and device expectations
 
 - Connect one supported DualSense or DualSense Edge over USB for the current virtual XInput path.
 - Install/enable the required virtual-controller backend and HidHide components through the explicit Controller Hub driver workflow.
 - FiveM Legacy should see one Xbox-compatible virtual controller, not both the physical DualSense and virtual device.
-- The controller input path must remain independent from optional telemetry, HUD capture, OCR, and audio analysis. If telemetry is unavailable, controller input must continue to work.
-- The process matcher is intentionally narrow: it matches `FiveM_b*_GTAProcess.exe`, not arbitrary FiveM executables.
+- Input must remain independent from optional telemetry, HUD capture, OCR and audio analysis.
+- Process matching must not classify the FiveM launcher as the game process.
 
-## Telemetry behavior
+## Telemetry
 
-The optional adapter identifies the FiveM GTA process rather than treating the launcher as the game process. Telemetry uses the detected process identity, including its PID and start time, so a fast process restart can be distinguished from the previous session.
-
-Audio capture remains subject to the user's explicit per-profile consent. Revoking consent must prevent new capture from starting. Telemetry stop also resets adaptive-trigger input and reports reset and shutdown failures rather than silently claiming success.
+The optional telemetry runtime consumes the process identity supplied by the adapter, including PID and process start time. It remains separate from the universal XInput output path. Audio capture requires explicit per-profile consent. Telemetry stop resets adaptive-trigger input and reports reset and shutdown failures rather than silently claiming success.
 
 ## Build and validation
 
-The FiveM test build uses the telemetry-only feature:
+The Windows integration workflow tests:
+- universal XInput without FiveM telemetry;
+- FiveM adapter through the telemetry feature;
+- combined universal XInput and FiveM telemetry features;
+- a non-publishing Windows installer with the combined feature set.
 
-```powershell
-$env:VITE_FIVEM_ENABLED = "true"
-$env:VITE_XINPUT_ENABLED = "false"
-npm run tauri build -- --config src-tauri/tauri.fivem-test.conf.json --features fivem-telemetry --bundles nsis
-```
-
-The universal controller build is separate and uses `xinput-compatibility`. CI also tests both features together to verify they can coexist without a dependency from the universal core to FiveM.
-
-## Limitations and release gate
-
-- Bluetooth controller support is outside the current audit scope.
-- Automated builds and telemetry tests do not prove physical controller compatibility, FiveM gameplay behavior, audio attribution accuracy, or real-world latency.
-- Telemetry values are technical estimates and must not be presented as authoritative game telemetry unless validated.
-- Physical Windows/FiveM tests remain outstanding.
-
-The universal routing policy is documented in [CONTROLLER-COMPATIBILITY.md](CONTROLLER-COMPATIBILITY.md). See [TEST-PLAN.md](TEST-PLAN.md) for manual validation requirements.
+Physical Windows 11 / FiveM Legacy validation is still required for USB input, single virtual-device visibility, buttons, axes, triggers, rumble, reconnect/recovery and sustained-play latency. CI success alone does not prove hardware behavior.
