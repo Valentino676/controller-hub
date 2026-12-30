@@ -337,7 +337,9 @@ test('server-free FiveM drive assist uses bounded HID handoff and resets before 
   const updaterEnd = app.indexOf('const connected =', updaterStart);
   assert.ok(updaterStart >= 0 && updaterEnd > updaterStart, 'updater handler must exist');
   const updater = app.slice(updaterStart, updaterEnd);
-  assert.match(updater, /if \(FIVEM_ENABLED\)\s*\{\s*await invoke\("set_fivem_local_drive_assist", \{ enabled: false \}\)\.catch\(\(\) => undefined\);\s*setLocalDriveAssist\(false\);\s*await invoke\("stop_fivem_telemetry"\)\.catch\(\(\) => undefined\);/);
+  assert.match(updater, /if \(FIVEM_ENABLED\)\s*\{[\s\S]*?await invoke\("set_fivem_local_drive_assist", \{ enabled: false \}\);\s*setLocalDriveAssist\(false\);\s*await invoke\("stop_fivem_telemetry"\);/);
+  assert.doesNotMatch(updater, /await invoke\("set_fivem_local_drive_assist"[\s\S]{0,150}\.catch/);
+  assert.doesNotMatch(updater, /await invoke\("stop_fivem_telemetry"\)\.catch/);
 });
 
 test('game process detection uses native snapshots and titlebar supports explicit dragging', () => {
