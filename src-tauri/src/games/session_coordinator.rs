@@ -125,6 +125,11 @@ impl GameSessionCoordinator {
             .map_err(|_| "Game-session resolver state is unavailable.".to_string())?;
         let mut matches = Vec::new();
         for process in snapshot.active.values() {
+            // Launcher processes are never promoted to game sessions even if a
+            // user accidentally adds their executable to a profile.
+            if process.executable.eq_ignore_ascii_case("steam.exe") {
+                continue;
+            }
             let matching = snapshot.profiles.iter().filter(|profile| {
                 profile.executable_names.iter().any(|name|
                     super::profile::executable_matches(name, &process.executable))
@@ -356,6 +361,25 @@ mod tests {
         }));
         coordinator.flush().expect("resolver should synchronize");
         assert!(coordinator.resolve_unique_active_game().unwrap_err().contains("Mehrere unterstützte Spiele"));
+    }
+
+    #[test]
+    fn resolver_rejects_one_process_matching_multiple_profiles() {
+        let service = ControllerService::new().expect("controller service should initialize");
+        let first = profile(false);
+        let mut second = profile(false);
+        second.id = "duplicate-profile".into();
+        second.display_name = "Duplicate Profile".into();
+        let coordinator = GameSessionCoordinator::new(
+            Arc::new(GameEventRuntime::new(service)),
+            vec![first, second],
+        ).expect("coordinator should start");
+        let observer = coordinator.observer();
+        observer(ProcessLifecycleChange::Started(ProcessIdentity {
+            pid: 44, executable: "sample.exe".into(), started_at_100ns: 123,
+        }));
+        coordinator.flush().expect("resolver should synchronize");
+        assert!(coordinator.resolve_unique_active_game().unwrap_err().contains("Mehrere Spielprofile"));
     }
 
     #[test]
