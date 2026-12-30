@@ -1,9 +1,9 @@
-//! Explicit, persisted opt-in for local FiveM HUD window capture.
+//! Explicit, persisted opt-in for local game HUD window capture.
 //! This is an application preference, not a Windows permission bypass.
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-const FILE_NAME: &str = "fivem_hud_capture_consent.json";
+const FILE_NAME: &str = "game_hud_capture_consent.json";
 const SCHEMA_VERSION: u8 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
