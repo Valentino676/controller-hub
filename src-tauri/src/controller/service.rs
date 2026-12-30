@@ -28,12 +28,14 @@ pub struct ControllerService {
     learning_ingress: Arc<Mutex<Option<LearningIngress>>>,
     pending_haptic_feedback: Arc<Mutex<Option<PendingHapticFeedback>>>,
     worker: Arc<WorkerHandle>,
-    output: Arc<OutputWorkerHandle>,
     latest_report: Arc<(Mutex<Option<([u8; 64], std::time::Instant)>>, Condvar)>,
     state_cache: Arc<Mutex<ControllerState>>,
     latency_metrics: Arc<Mutex<LatencyAccumulator>>,
     local_drive_assist_enabled: Arc<AtomicBool>,
+    // Drop after the HID input worker but before the output worker so its
+    // disconnect path can send a final neutral trigger command.
     local_assist_worker: Arc<LocalDriveAssistWorkerHandle>,
+    output: Arc<OutputWorkerHandle>,
 }
 
 #[derive(Default)]
