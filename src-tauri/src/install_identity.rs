@@ -34,7 +34,7 @@ pub fn is_expected_install_executable(
     version: &str,
 ) -> bool {
     let actual = normalized_path(executable);
-    let expected_suffix = format!("\\\\{}", APP_EXECUTABLE_NAME.to_ascii_lowercase());
+    let expected_suffix = format!("\\{}", APP_EXECUTABLE_NAME.to_ascii_lowercase());
     if !actual.ends_with(&expected_suffix) {
         return false;
     }
