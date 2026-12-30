@@ -855,7 +855,13 @@ export default function App() {
         }
       })
       .catch((error) => {
-        if (mounted) setHudCaptureMessage("HUD-Freigabe konnte nicht geladen werden: " + String(error));
+        if (mounted) {
+          // A corrupt or unreadable preference remains deny-by-default, but
+          // the user must still be able to overwrite it with a fresh decision.
+          setHudCaptureConsent(false);
+          setHudCaptureConsentLoaded(true);
+          setHudCaptureMessage("HUD-Freigabe konnte nicht geladen werden und bleibt gesperrt: " + String(error));
+        }
       });
     return () => { mounted = false; };
   }, []);
