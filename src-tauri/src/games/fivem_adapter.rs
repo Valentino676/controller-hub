@@ -24,11 +24,15 @@ pub fn find_fivem_process_identity() -> Result<Option<ProcessIdentity>, String> 
 /// FiveM's process signature; the shared detector owns profile resolution and
 /// the universal XInput route.
 pub fn find_fivem_compatibility_match() -> Result<Option<AdapterProcessMatch>, String> {
-    Ok(find_fivem_process_identity()?.map(|process| AdapterProcessMatch {
-        executable: process.executable,
+    Ok(find_fivem_process_identity()?.and_then(|process| compatibility_match(&process)))
+}
+
+fn compatibility_match(process: &ProcessIdentity) -> Option<AdapterProcessMatch> {
+    is_fivem_game_process(&process.executable).then(|| AdapterProcessMatch {
+        executable: process.executable.clone(),
         profile_id: "gta-v".into(),
         native_support: NativeSupport::VerifiedGenericOnly,
-    }))
+    })
 }
 
 pub fn find_fivem_process_id() -> Result<Option<u32>, String> {
@@ -46,12 +50,36 @@ fn is_fivem_game_process(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::is_fivem_game_process;
+    use super::{compatibility_match, is_fivem_game_process};
+    use crate::games::process_lifecycle_adapter::ProcessIdentity;
 
     #[test]
     fn adapter_recognizes_game_process_but_not_launcher_or_other_games() {
         assert!(is_fivem_game_process("FiveM_b3095_GTAProcess.exe"));
         assert!(!is_fivem_game_process("FiveM.exe"));
         assert!(!is_fivem_game_process("GTA5.exe"));
+    }
+
+    #[test]
+    fn adapter_publishes_neutral_match_for_shared_gta_profile() {
+        let process = ProcessIdentity {
+            pid: 123,
+            executable: "FiveM_b3095_GTAProcess.exe".into(),
+            started_at_100ns: 456,
+        };
+        let matched = compatibility_match(&process).expect("FiveM game process should map");
+        assert_eq!(matched.executable, process.executable);
+        assert_eq!(matched.profile_id, "gta-v");
+        assert_eq!(matched.native_support, NativeSupport::VerifiedGenericOnly);
+    }
+
+    #[test]
+    fn adapter_does_not_publish_launcher_as_game_match() {
+        let process = ProcessIdentity {
+            pid: 123,
+            executable: "FiveM.exe".into(),
+            started_at_100ns: 456,
+        };
+        assert!(compatibility_match(&process).is_none());
     }
 }
