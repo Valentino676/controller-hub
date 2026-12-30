@@ -76,11 +76,16 @@ pub fn capture_one_frame_for_process(process_id: u32) -> Result<CapturedHudFrame
         return Err("Ungültige FiveM-Prozess-ID für HUD-Aufnahme.".into());
     }
 
-    let window = Window::enumerate()
+    let mut matching_windows = Window::enumerate()
         .map_err(|error| format!("FiveM-Fenster konnten nicht ermittelt werden: {error}"))?
         .into_iter()
-        .find(|window| window.is_valid() && window.process_id().ok() == Some(process_id))
+        .filter(|window| window.is_valid() && window.process_id().ok() == Some(process_id));
+    let window = matching_windows
+        .next()
         .ok_or("Kein sichtbares, aufnahmefähiges Fenster des verifizierten FiveM-Prozesses gefunden.")?;
+    if matching_windows.next().is_some() {
+        return Err("Mehrere Fenster gehören zum FiveM-GTA-Prozess. HUD-Aufnahme wird aus Sicherheitsgründen nicht gestartet.".into());
+    }
 
     let (sender, receiver) = sync_channel(1);
     let settings = Settings::new(
