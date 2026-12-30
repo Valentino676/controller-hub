@@ -1,0 +1,108 @@
+# Universal Game Intelligence and HUD Capture
+
+Status: architecture requirement for Controller Hub. This document defines the target contract for the universal game intelligence path. It does not claim that every game or HUD layout is already supported.
+
+## Product goal
+
+Controller Hub should deliver a consistent PlayStation-first controller experience across supported PC games. A game-specific adapter is an optional high-quality data source, not a prerequisite for useful haptic behavior.
+
+When a game does not expose telemetry, Controller Hub must be able to fall back to locally observed sources such as manually authorized HUD capture/OCR, process audio features, and controller input. The system must expose source quality and uncertainty rather than inventing game state.
+
+## Required architecture
+
+```text
+Game adapters ───────────────┐
+Universal HUD capture/OCR ───┤
+Process audio features ──────┼──> Universal Telemetry Fusion
+Controller input context ────┤             |
+Other validated sources ─────┘             v
+                                  Universal Game Intelligence
+                                             |
+                                  Haptic Intelligence
+                                             |
+                                 DualSense HID output path
+                                             |
+                              Haptic outcome / user feedback
+                                             |
+                                  Universal Learning Engine
+```
+
+All game-specific and generic sources must converge on one shared intelligence and haptic decision path. No game adapter may create a second virtual controller, HID output worker, or independent haptic backend.
+
+## Universal HUD capture contract
+
+HUD capture is a game-independent capability. It must not be compiled, named, consented, or routed as a FiveM-only feature.
+
+- Capture targets a process/window selected by a trusted native game-session resolver. A frontend caller must not be allowed to submit an arbitrary PID and thereby gain a general screen-capture primitive.
+- The capture API accepts a verified process identity (PID plus process creation time), not a game name or executable substring.
+- The process identity is checked before capture, after capture, and after OCR. PID reuse, process exit, window replacement, or ambiguous windows fail closed.
+- The initial capture mode remains manual and one-frame-at-a-time. Continuous capture requires a separate product/security review and explicit opt-in.
+- Consent is universal, local, default-deny, revocable immediately, and generation-bound so a stale in-flight capture cannot publish after revoke/re-grant.
+- Captured frames remain in memory. Do not persist screenshots by default. Keep strict source-frame and OCR-frame memory bounds, downscale before OCR, and retain the visible Windows capture border.
+- OCR output is contextual and confidence-scored. It must not independently prove player identity, driver-seat identity, pedal position, firing, damage, or any other action that it cannot reliably observe.
+- HUD layouts vary by game, resolution, scale, localization, mods, and user customization. Use explicit supported layout profiles and calibration where needed; never assume one universal fixed screen coordinate layout.
+- OCR backend availability must be reported honestly. The current unpackaged NSIS / Windows.Media.Ocr Package Identity limitation must be resolved through a supported package identity or a separately validated OCR backend before claiming production OCR support.
+- If the active game cannot be resolved safely, capture must be unavailable rather than falling back to arbitrary desktop or foreground-window capture.
+
+## Universal source and fusion rules
+
+Every source observation must carry:
+- source and adapter identity;
+- active process/session identity where applicable;
+- observation timestamp and age;
+- entity scope (self, scene, unknown);
+- confidence and provenance;
+- schema/version and bounded payload.
+
+Fusion must reject malformed, stale, contradictory, duplicated, or over-budget observations. Source authority is field-specific: a source may be trusted for speed but not for driver identity or pedal state.
+
+Fallback behavior:
+1. Prefer validated native game telemetry for fields it authoritatively provides.
+2. Use supported HUD/OCR profiles as contextual observations and corroboration.
+3. Use process audio as scene-level evidence unless a separately validated attribution method proves a narrower scope.
+4. Use controller input only for physical input values actually observed by Controller Hub; it must not be used to infer unobserved game state.
+5. If evidence is insufficient, expose an unavailable/uncertain state and use only safe, non-semantic haptic behavior.
+
+Audio-only or OCR-only observations must not silently unlock high-risk or player-specific effects. Adaptive trigger resistance for self-vehicle actions requires fresh, sufficiently trusted self-vehicle and pedal evidence. A manual assist mode must remain visibly manual and must never be presented as inferred native telemetry.
+
+## Haptic Intelligence and Learning Engine integration
+
+All adapters, including FiveM, must use the shared haptic decision path wherever their event semantics are supported.
+
+- Adapters publish validated normalized observations/events; they do not directly own physical controller output.
+- Haptic Intelligence decides whether an accepted event can produce an effect, selects the effect, and applies intensity, timing, priority, and safety limits.
+- The universal Learning Engine receives only accepted event metadata and the technical outcome of an actually attempted/delivered haptic effect, plus explicit user feedback where available.
+- Learning must not persist raw screenshots, OCR text, audio samples, process memory, or unbounded game payloads.
+- Learning is opt-in, disabled by default, bounded, and isolated from HID input/output workers. Queue pressure or budget exhaustion drops or pauses learning; it must never delay controller input or haptic output.
+- Game-specific vehicle/audio learning may remain as a specialized estimator, but its validated outputs must enter the universal intelligence path. It must not become a parallel universal learning or haptic backend.
+- FiveM may retain its specialized native bridge for authoritative vehicle telemetry, but the adapter must publish into the shared fusion/intelligence contract and the universal DualSense output path remains the only physical output owner.
+
+## Performance requirements
+
+- No continuous HUD capture by default.
+- No polling loop while capture or learning is disabled.
+- Use bounded queues, bounded frame sizes, one in-flight capture per session, and rate limits.
+- Keep OCR and audio inference off HID input/output hot paths.
+- Prefer event-driven work and reuse existing process/audio capture owners.
+- Expose diagnostics for source age, confidence, capture state, OCR backend availability, and why an effect was gated.
+
+## Acceptance criteria
+
+1. A non-FiveM game can be resolved through the generic native game-session path and can request manual HUD capture without a FiveM runtime.
+2. The capture API cannot be used by the frontend to capture an arbitrary PID/window.
+3. Consent defaults to deny; revoke/re-grant invalidates all stale work.
+4. Process identity is revalidated at every asynchronous boundary.
+5. At least two distinct HUD layout profiles can be tested end-to-end before claiming multi-game OCR support.
+6. Native telemetry, HUD/OCR, audio, and controller input remain distinguishable in fusion diagnostics.
+7. OCR/audio fallback never fabricates pedal values or self-player attribution.
+8. FiveM and non-FiveM adapters converge on the same Haptic Intelligence and physical DualSense output owner.
+9. Learning consumes only accepted events and completed haptic outcomes; no raw capture data is persisted.
+10. CI covers generic capture/fusion contracts and feature combinations; Windows hardware tests validate actual capture, OCR, output, and latency.
+
+## Current implementation gap
+
+PR #57 currently contains a FiveM-scoped HUD orchestration path: the command, consent persistence, telemetry reservation, and process identity checks are coupled to the FiveM runtime. The low-level Windows Graphics Capture helper accepts a PID, but the complete product path is not yet game-independent.
+
+Therefore, the current PR must not be described as having universal HUD capture or universal OCR fallback. The implementation must be refactored to the contract above before this capability is production-ready.
+
+The FiveM adapter currently uses specialized vehicle learning and adaptive-trigger calculations. The existence of the universal Learning Engine elsewhere in the application does not by itself prove that FiveM events and haptic outcomes are fully connected to it. That integration must be explicit, tested, and observable.
