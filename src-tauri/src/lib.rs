@@ -573,7 +573,14 @@ async fn load_gta_vehicle_reference(
 fn resolve_active_game_hud_target(
     coordinator: State<'_, games::session_coordinator::GameSessionCoordinator>,
 ) -> Result<games::session_coordinator::ResolvedGameSession, String> {
-    coordinator.resolve_unique_active_game()
+    let target = coordinator.resolve_unique_active_game()?;
+    if !games::process_lifecycle_adapter::process_identity_is_current(
+        target.process_id,
+        target.process_started_at_100ns,
+    ) {
+        return Err("Die erkannte Spielprozess-Identität ist nicht mehr aktuell. HUD-Aufnahme wurde abgebrochen.".into());
+    }
+    Ok(target)
 }
 
 #[cfg(all(target_os = "windows", feature = "fivem-telemetry"))]
