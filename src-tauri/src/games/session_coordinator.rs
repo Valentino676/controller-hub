@@ -16,14 +16,17 @@ use std::time::Duration;
 enum CoordinatorMessage {
     ProcessChanged(ProcessLifecycleChange),
     ProfilesUpdated(Vec<GameProfile>, SyncSender<()>),
+    Barrier(SyncSender<()>),
     Shutdown,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct ResolvedGameSession {
     pub profile_id: String,
     pub display_name: String,
-    pub process: ProcessIdentity,
+    pub process_id: u32,
+    pub executable: String,
+    pub process_started_at_100ns: u64,
 }
 
 #[derive(Clone, Default)]
@@ -91,6 +94,7 @@ impl GameSessionCoordinator {
                             publish_resolver_snapshot(&worker_resolver, &profiles, &active);
                             let _ = completed.send(());
                         }
+                        CoordinatorMessage::Barrier(completed) => { let _ = completed.send(()); }
                         CoordinatorMessage::Shutdown => break,
                     }
                 }
@@ -132,7 +136,9 @@ impl GameSessionCoordinator {
                 matches.push(ResolvedGameSession {
                     profile_id: profile.id.clone(),
                     display_name: profile.display_name.clone(),
-                    process: process.clone(),
+                    process_id: process.pid,
+                    executable: process.executable.clone(),
+                    process_started_at_100ns: process.started_at_100ns,
                 });
             }
         }
@@ -141,6 +147,14 @@ impl GameSessionCoordinator {
             1 => Ok(matches.remove(0)),
             _ => Err("Mehrere unterstützte Spiele laufen gleichzeitig. Bitte wähle das Spiel ausdrücklich aus; automatische HUD-Aufnahme wurde nicht gestartet.".into()),
         }
+    }
+
+    fn flush(&self) -> Result<(), String> {
+        let (completed_sender, completed_receiver) = mpsc::sync_channel(1);
+        self.sender.send(CoordinatorMessage::Barrier(completed_sender))
+            .map_err(|_| "Game-session coordinator is unavailable.".to_string())?;
+        completed_receiver.recv_timeout(Duration::from_secs(5))
+            .map_err(|error| format!("Game-session resolver did not synchronize: {error}"))
     }
 
     pub fn update_profiles(&self, profiles: Vec<GameProfile>) -> Result<(), String> {
@@ -314,12 +328,12 @@ mod tests {
             executable: "sample.exe".into(),
             started_at_100ns: 123,
         }));
-        // A profile update is a FIFO barrier after the asynchronous observer.
-        coordinator.update_profiles(vec![profile(false)]).expect("barrier should complete");
+        // The barrier is sent after the observer callback has enqueued its event.
+        coordinator.flush().expect("resolver should synchronize");
         let resolved = coordinator.resolve_unique_active_game().expect("one active game should resolve");
         assert_eq!(resolved.profile_id, "sample-game");
-        assert_eq!(resolved.process.pid, 44);
-        assert_eq!(resolved.process.started_at_100ns, 123);
+        assert_eq!(resolved.process_id, 44);
+        assert_eq!(resolved.process_started_at_100ns, 123);
     }
 
     #[test]
@@ -340,7 +354,7 @@ mod tests {
         observer(ProcessLifecycleChange::Started(ProcessIdentity {
             pid: 45, executable: "other.exe".into(), started_at_100ns: 456,
         }));
-        coordinator.update_profiles(vec![profile(false), second]).expect("barrier should complete");
+        coordinator.flush().expect("resolver should synchronize");
         assert!(coordinator.resolve_unique_active_game().unwrap_err().contains("Mehrere unterstützte Spiele"));
     }
 
