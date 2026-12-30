@@ -56,7 +56,14 @@ fn is_fivem_game_process(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{compatibility_match, is_fivem_game_process};
+    use crate::games::compatibility::{native_support_for_executable, NativeSupport};
     use crate::games::process_lifecycle_adapter::ProcessIdentity;
+
+    #[test]
+    fn adapter_process_names_are_not_part_of_the_universal_catalogue() {
+        assert_eq!(native_support_for_executable("FiveM_b3095_GTAProcess.exe"), NativeSupport::Unknown);
+        assert_eq!(native_support_for_executable("FiveM.exe"), NativeSupport::Unknown);
+    }
 
     #[test]
     fn adapter_recognizes_game_process_but_not_launcher_or_other_games() {
