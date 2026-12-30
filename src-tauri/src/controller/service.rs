@@ -830,6 +830,9 @@ impl ControllerService {
             if state.devices.is_empty() || state.input.is_none() {
                 return Err("Für die lokale Fahrassistenz muss ein DualSense per USB verbunden sein.".into());
             }
+            if self.latest_input_report_with_age().is_none_or(|(_, age_us)| age_us > 150_000) {
+                return Err("Die DualSense-Eingabe ist nicht aktuell genug, um die Fahrassistenz sicher zu starten.".into());
+            }
             let worker = self.local_assist_worker.join.lock()
                 .map_err(|_| "Fahrassistenz-Worker-Sperre beschädigt.".to_owned())?;
             if worker.as_ref().is_none_or(|handle| handle.is_finished()) {
