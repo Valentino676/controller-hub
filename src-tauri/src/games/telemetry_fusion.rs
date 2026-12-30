@@ -404,7 +404,7 @@ mod tests {
 
     #[test]
     fn competing_self_candidates_suppress_self_haptics() {
-        let mut native_sample = native();
+        let native_sample = native();
         let mut hud_sample = native();
         hud_sample.source = TelemetrySource::HudOcr;
         hud_sample.confidence = 0.99;
