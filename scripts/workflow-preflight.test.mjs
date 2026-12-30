@@ -317,6 +317,23 @@ test('stable updater build cannot invoke the FiveM-only shutdown command', () =>
   assert.ok(releaseConfig.bundle.resources.includes('resources/HIDMaestroUninstall.exe'));
 });
 
+test('server-free FiveM drive assist uses bounded HID handoff and resets before update shutdown', () => {
+  const service = readFileSync(resolve('src-tauri/src/controller/service.rs'), 'utf8');
+  const lib = readFileSync(resolve('src-tauri/src/lib.rs'), 'utf8');
+  const app = readFileSync(resolve('src/App.tsx'), 'utf8');
+  assert.match(service, /controller-hub-local-drive-assist/);
+  assert.match(service, /local_assist_sender\.try_send\(input\.clone\(\)\)/);
+  assert.match(service, /Duration::from_millis\(150\)/);
+  assert.match(service, /local_drive_assist_enabled\.store\(false, Ordering::Release\)/);
+  assert.match(lib, /set_fivem_local_drive_assist/);
+  assert.match(lib, /let assist_result = service\.set_local_drive_assist\(false\)/);
+  const updaterStart = app.indexOf('const installAvailableUpdate = async () => {');
+  const updaterEnd = app.indexOf('const connected =', updaterStart);
+  assert.ok(updaterStart >= 0 && updaterEnd > updaterStart, 'updater handler must exist');
+  const updater = app.slice(updaterStart, updaterEnd);
+  assert.match(updater, /if \(FIVEM_ENABLED\)\s*\{\s*await invoke\("set_fivem_local_drive_assist", \{ enabled: false \}\)\.catch\(\(\) => undefined\);\s*setLocalDriveAssist\(false\);\s*await invoke\("stop_fivem_telemetry"\)\.catch\(\(\) => undefined\);/);
+});
+
 test('game process detection uses native snapshots and titlebar supports explicit dragging', () => {
   const detection = readFileSync(resolve('src-tauri/src/games/detection.rs'), 'utf8');
   const processLifecycle = readFileSync(resolve('src-tauri/src/games/process_lifecycle_adapter.rs'), 'utf8');
