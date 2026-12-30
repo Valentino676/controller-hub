@@ -661,7 +661,7 @@ fn handle_connection(stream: TcpStream, service: &ControllerService, state: &Bri
         _ => return,
     };
     #[cfg(windows)]
-    let peer_identity = {
+    let peer_identity: (u32, u64) = {
         let Some(identity) = peer_auth::authorized_fivem_process(peer.port()) else {
             let mut stream = stream;
             respond(&mut stream, "403 Forbidden", None);
@@ -677,7 +677,7 @@ fn handle_connection(stream: TcpStream, service: &ControllerService, state: &Bri
         identity
     };
     #[cfg(not(windows))]
-    let peer_identity = {
+    let peer_identity: (u32, u64) = {
         let mut stream = stream;
         respond(&mut stream, "403 Forbidden", None);
         return;
