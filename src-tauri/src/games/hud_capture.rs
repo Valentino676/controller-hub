@@ -50,7 +50,7 @@ impl GraphicsCaptureApiHandler for FirstFrameHandler {
     ) -> Result<(), Self::Error> {
         let width = frame.width();
         let height = frame.height();
-        let mut frame_buffer = frame.buffer()?;
+        let frame_buffer = frame.buffer()?;
         let mut packed = Vec::new();
         let pixels = frame_buffer.as_nopadding_buffer(&mut packed);
         let normalized = normalize_bgra(width, height, pixels)
