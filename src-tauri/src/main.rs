@@ -30,7 +30,11 @@ fn relaunch_from_machine_install() -> Result<bool, String> {
         ) {
             return Err("Die kanonische Programmdatei stimmt nicht mit der erwarteten Stable-/Dev-Installation überein.".into());
         }
-        if current == canonical_expected {
+        if controller_hub_lib::install_identity::is_expected_install_executable(
+            &current,
+            std::slice::from_ref(&program_files),
+            VERSION,
+        ) {
             return Ok(false);
         }
 
