@@ -1048,7 +1048,7 @@ internal static class Program
                         "Integrity-Level des Prozess-Tokens konnte nicht gelesen werden.");
                 var label = System.Runtime.InteropServices.Marshal.PtrToStructure<NativeTokenMandatoryLabel>(buffer);
                 var subAuthorityCount = System.Runtime.InteropServices.Marshal.ReadByte(label.LabelSid, 1);
-                var ridPointer = System.Runtime.InteropServices.Marshal.IntPtr.Add(
+                var ridPointer = System.IntPtr.Add(
                     label.LabelSid, 8 + ((subAuthorityCount - 1) * 4));
                 return unchecked((uint)System.Runtime.InteropServices.Marshal.ReadInt32(ridPointer));
             }
@@ -1120,7 +1120,7 @@ internal static class Program
                     var labelBuffer = System.Runtime.InteropServices.Marshal.AllocHGlobal(labelSize + sidLength);
                     try
                     {
-                        var embeddedSid = System.Runtime.InteropServices.Marshal.IntPtr.Add(labelBuffer, labelSize);
+                        var embeddedSid = System.IntPtr.Add(labelBuffer, labelSize);
                         var sidBytes = new byte[sidLength];
                         System.Runtime.InteropServices.Marshal.Copy(mediumSid, sidBytes, 0, sidLength);
                         System.Runtime.InteropServices.Marshal.Copy(sidBytes, 0, embeddedSid, sidLength);
