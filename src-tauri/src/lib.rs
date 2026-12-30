@@ -635,6 +635,9 @@ async fn process_fivem_hud_frame(
                 worker_consent.clone(),
                 consent_generation,
             )?;
+            if !worker_consent.is_granted_for_generation(consent_generation) {
+                return Err("HUD-Aufnahme wurde während der Bildaufnahme widerrufen.".into());
+            }
             // The PID can exit or be reused while WGC is starting. Revalidate
             // immediately after capture before interpreting pixels from it.
             let after_capture = games::fivem_adapter::find_fivem_process_identity()?
