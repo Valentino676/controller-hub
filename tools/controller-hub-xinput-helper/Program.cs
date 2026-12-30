@@ -839,20 +839,88 @@ internal static class Program
         return Math.Clamp((value + 1.0f) * 0.5f, 0.0f, 1.0f);
     }
 
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", EntryPoint = "WaitNamedPipeW", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool WaitNamedPipeNative(string pipeName, uint timeoutMs);
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", EntryPoint = "CreateFileW", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+    private static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileNative(
+        string fileName,
+        uint desiredAccess,
+        uint shareMode,
+        IntPtr securityAttributes,
+        uint creationDisposition,
+        uint flagsAndAttributes,
+        IntPtr templateFile);
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", EntryPoint = "WriteFile", SetLastError = true)]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool WriteFileNative(
+        Microsoft.Win32.SafeHandles.SafeFileHandle handle,
+        byte[] buffer,
+        uint bytesToWrite,
+        out uint bytesWritten,
+        IntPtr overlapped);
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", EntryPoint = "ReadFile", SetLastError = true)]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool ReadFileNative(
+        Microsoft.Win32.SafeHandles.SafeFileHandle handle,
+        byte[] buffer,
+        uint bytesToRead,
+        out uint bytesRead,
+        IntPtr overlapped);
+
     private static int RunPipeSelfTestClient(string pipeName)
     {
+        const uint GenericRead = 0x80000000;
+        const uint GenericWrite = 0x40000000;
+        const uint OpenExisting = 3;
+
         try
         {
-            using var client = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.None);
-            client.Connect(5000);
-            client.WriteByte(0xA5);
-            client.Flush();
-            if (client.ReadByte() != 0x5A) return Fail("Cross-process named-pipe reply byte was incorrect.");
+            var pipePath = BuildPipePath(pipeName);
+            // Match the production Rust client: a zero-timeout availability probe
+            // followed by CreateFileW with read/write access and share mode zero.
+            if (!WaitNamedPipeNative(pipePath, 0))
+            {
+                var error = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
+                return Fail("Native WaitNamedPipeW self-test failed (Win32 " + error + ").");
+            }
+
+            using var client = CreateFileNative(
+                pipePath,
+                GenericRead | GenericWrite,
+                0,
+                IntPtr.Zero,
+                OpenExisting,
+                0,
+                IntPtr.Zero);
+            if (client.IsInvalid)
+            {
+                var error = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
+                return Fail("Native CreateFileW self-test failed (Win32 " + error + ").");
+            }
+
+            var request = new byte[] { 0xA5 };
+            if (!WriteFileNative(client, request, 1, out var bytesWritten, IntPtr.Zero) || bytesWritten != 1)
+            {
+                var error = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
+                return Fail("Native WriteFile self-test failed (Win32 " + error + ").");
+            }
+
+            var response = new byte[1];
+            if (!ReadFileNative(client, response, 1, out var bytesRead, IntPtr.Zero) || bytesRead != 1)
+            {
+                var error = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
+                return Fail("Native ReadFile self-test failed (Win32 " + error + ").");
+            }
+            if (response[0] != 0x5A) return Fail("Native cross-process named-pipe reply byte was incorrect.");
             return 0;
         }
         catch (Exception error)
         {
-            return Fail("Cross-process named-pipe client failed: " + error.GetType().Name + ": " + error.Message);
+            return Fail("Native cross-process named-pipe client failed: " + error.GetType().Name + ": " + error.Message);
         }
     }
 
