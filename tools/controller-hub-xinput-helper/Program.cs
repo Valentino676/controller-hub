@@ -868,6 +868,15 @@ internal static class Program
         var executable = Environment.ProcessPath ?? throw new InvalidOperationException("Executable path unavailable.");
         using var child = new Process();
         child.StartInfo = new ProcessStartInfo(executable) { UseShellExecute = false, CreateNoWindow = true };
+        // Under dotnet run, ProcessPath is dotnet.exe; it must receive the
+        // helper assembly path before the private self-test command.
+        if (string.Equals(Path.GetFileNameWithoutExtension(executable), "dotnet", StringComparison.OrdinalIgnoreCase))
+        {
+            var helperAssembly = Path.Combine(AppContext.BaseDirectory, "ControllerHubInputBridge.dll");
+            if (!File.Exists(helperAssembly))
+                throw new FileNotFoundException("Helper assembly for the cross-process self-test was not found.", helperAssembly);
+            child.StartInfo.ArgumentList.Add(helperAssembly);
+        }
         child.StartInfo.ArgumentList.Add("--pipe-self-test-client");
         child.StartInfo.ArgumentList.Add(pipeName);
         if (!child.Start()) throw new InvalidOperationException("Client process did not start.");
