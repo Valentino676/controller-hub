@@ -678,6 +678,9 @@ impl ControllerService {
 
     /// Apply the persisted UI profile to the isolated haptic evaluator.
     pub fn set_haptic_profile(&self, enabled: bool, intensity_percent: u8) -> Result<(), String> {
+        #[cfg(feature = "fivem-telemetry")]
+        let _assist_guard = self.local_assist_output_lock.lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         if intensity_percent > 100 { return Err("Haptik-Intensität muss zwischen 0 und 100 liegen.".into()); }
         // Complete the physical safety reset before publishing the disabled
         // profile. If the HID output worker is unavailable, keep the previous
