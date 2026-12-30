@@ -120,3 +120,16 @@ The first code-level extraction is now present on the PR branch:
 This is a modularization milestone, not completion of universal HUD support. The current Tauri commands and UI still initiate capture through the FiveM session, the current OCR parser still recognizes vehicle dashboard fields only, and the generic process/session resolver plus per-game HUD layout profiles remain to be implemented. The generic feature-set CI commands were added, but no run for the new head commit has yet been observed.
 
 The shared event path already exists for accepted FiveM events: the FiveM adapter is registered with the shared `GameEventRuntime`, accepted damage events use the central `ControllerService` haptic submission path, and the service can associate successful haptic completion with the opt-in Learning Engine and explicit user feedback. Vehicle telemetry remains a specialized trigger estimator and is not yet a general learning signal. Do not treat this existing partial wiring as proof that all HUD-derived events or every game adapter are fully integrated.
+
+
+## Active game resolver implementation
+
+PR #57 now exposes a game-independent active-session resolver backed by the existing verified Windows process lifecycle monitor:
+
+- The coordinator maintains a bounded snapshot of active process identities (PID + Windows creation time) and the validated game profiles that own them.
+- `resolve_active_game_hud_target` is available behind the independent `game-hud-capture` feature on Windows. It returns a target only when exactly one active process maps to exactly one configured game profile.
+- Zero matches, multiple running supported games, and one executable matching multiple profiles all fail closed. Steam is never promoted from launcher to game target.
+- Before returning a target, the command reopens the process and verifies that the PID still has the same creation time, preventing stale snapshots and PID-reuse confusion.
+- Profile updates flow through the existing coordinator acknowledgement path, so resolver policy changes are synchronized with the same validated profile set used by process discovery.
+
+This resolver is the safe target-selection layer, not the complete HUD workflow. The next integration step is to route the universal consent and one-frame capture command through this target, then publish only game-profile-specific OCR observations into source-aware fusion. The existing FiveM HUD command remains FiveM-specific until that migration is completed.
