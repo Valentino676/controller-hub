@@ -293,6 +293,7 @@ internal static class Program
         // deterministically instead of interpreting the active OEM code page.
         Console.OutputEncoding = new System.Text.UTF8Encoding(false);
         Console.InputEncoding = new System.Text.UTF8Encoding(false);
+        if (args.Length == 2 && args[0] == "--pipe-self-test-client") return RunPipeSelfTestClient(args[1]);
         if (args.Length == 1 && args[0] == "--self-test") return RunSelfTests();
         if (args.Length == 2 && args[0] == "--install-driver" && !string.IsNullOrWhiteSpace(args[1]))
             return InstallDriverOnly(args[1]);
@@ -838,6 +839,54 @@ internal static class Program
         return Math.Clamp((value + 1.0f) * 0.5f, 0.0f, 1.0f);
     }
 
+    private static int RunPipeSelfTestClient(string pipeName)
+    {
+        try
+        {
+            using var client = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.None);
+            client.Connect(5000);
+            client.WriteByte(0xA5);
+            client.Flush();
+            if (client.ReadByte() != 0x5A) return Fail("Cross-process named-pipe reply byte was incorrect.");
+            return 0;
+        }
+        catch (Exception error)
+        {
+            return Fail("Cross-process named-pipe client failed: " + error.GetType().Name + ": " + error.Message);
+        }
+    }
+
+    private static bool SelfTestNativePipeAcrossProcesses()
+    {
+        var pipeName = "controllerhub-selftest-" + Guid.NewGuid().ToString("N");
+        var sid = WindowsIdentity.GetCurrent().User ?? throw new InvalidOperationException("Current user SID is unavailable.");
+        var security = new PipeSecurity();
+        security.SetAccessRule(new PipeAccessRule(sid, PipeAccessRights.ReadWrite, AccessControlType.Allow));
+        using var server = CreatePipeServer(pipeName, security);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var connection = server.WaitForConnectionAsync(timeout.Token);
+        var executable = Environment.ProcessPath ?? throw new InvalidOperationException("Executable path unavailable.");
+        using var child = new Process();
+        child.StartInfo = new ProcessStartInfo(executable) { UseShellExecute = false, CreateNoWindow = true };
+        child.StartInfo.ArgumentList.Add("--pipe-self-test-client");
+        child.StartInfo.ArgumentList.Add(pipeName);
+        if (!child.Start()) throw new InvalidOperationException("Client process did not start.");
+        try
+        {
+            connection.GetAwaiter().GetResult();
+            if (!GetNamedPipeClientProcessId(server.SafePipeHandle, out var clientPid) || clientPid != (uint)child.Id)
+                throw new InvalidOperationException("Named-pipe client PID did not match the spawned process.");
+            if (server.ReadByte() != 0xA5) throw new InvalidOperationException("Request byte mismatch.");
+            server.WriteByte(0x5A);
+            server.Flush();
+            if (!child.WaitForExit(5000)) throw new TimeoutException("Client process did not exit.");
+            if (child.ExitCode != 0) throw new InvalidOperationException("Client process returned exit code " + child.ExitCode + ".");
+            Console.WriteLine("PIPE_CROSS_PROCESS_TEST passed serverPid=" + Environment.ProcessId + " clientPid=" + child.Id);
+            return true;
+        }
+        finally { if (!child.HasExited) child.Kill(entireProcessTree: true); }
+    }
+
     private static int RunSelfTests()
     {
         if (!HidHideMask.SelfTestCorruptRecoveryState())
@@ -864,26 +913,12 @@ internal static class Program
             return Fail("Helper-Pipe akzeptiert keine eindeutige erwartete Client-Prozess-ID.");
         try
         {
-            var pipeTestName = "controllerhub-selftest-" + Guid.NewGuid().ToString("N");
-            var currentSid = WindowsIdentity.GetCurrent().User
-                ?? throw new InvalidOperationException("Current user SID is unavailable.");
-            var pipeTestSecurity = new PipeSecurity();
-            pipeTestSecurity.SetAccessRule(new PipeAccessRule(
-                currentSid, PipeAccessRights.ReadWrite, AccessControlType.Allow));
-            using var server = CreatePipeServer(pipeTestName, pipeTestSecurity);
-            var connection = server.WaitForConnectionAsync();
-            using var client = new NamedPipeClientStream(
-                ".", pipeTestName, PipeDirection.InOut, PipeOptions.None);
-            client.Connect(5000);
-            connection.GetAwaiter().GetResult();
-            server.WriteByte(0x5a);
-            server.Flush();
-            if (client.ReadByte() != 0x5a)
-                return Fail("Named-pipe client/server handshake did not transfer its test byte.");
+            if (!SelfTestNativePipeAcrossProcesses())
+                return Fail("Native named-pipe cross-process test failed.");
         }
         catch (Exception error)
         {
-            return Fail("Named-pipe server/client handshake failed: " + error.GetType().Name + ": " + error.Message);
+            return Fail("Native named-pipe cross-process test failed: " + error.GetType().Name + ": " + error.Message);
         }
         if (!HidHideMask.SelfTestDisconnectedRecoverySkipsDeviceRestart())
             return Fail("HidHide-Wiederherstellung ohne angeschlossenen Controller hat unerwartet einen Gerätestart ausgelöst.");
