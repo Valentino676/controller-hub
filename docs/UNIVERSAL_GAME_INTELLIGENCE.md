@@ -8,6 +8,8 @@ Controller Hub should deliver a consistent PlayStation-first controller experien
 
 When a game does not expose telemetry, Controller Hub must be able to fall back to locally observed sources such as manually authorized HUD capture/OCR, process audio features, and controller input. The system must expose source quality and uncertainty rather than inventing game state.
 
+**A game catalogue/profile is never a prerequisite for controller operation.** Universal controller input, the shared DualSense output path, and universal XInput compatibility must continue to work for an unknown game without creating or downloading a profile. Known profiles may enrich display names, game-specific mappings, trusted telemetry capabilities, or HUD layout metadata only. Unknown games must remain usable through the generic controller path; they must not be reported as unsupported merely because no profile matches.
+
 ## Required architecture
 
 ```text
@@ -34,6 +36,7 @@ All game-specific and generic sources must converge on one shared intelligence a
 HUD capture is a game-independent capability. It must not be compiled, named, consented, or routed as a FiveM-only feature.
 
 - Capture targets a process/window selected by a trusted native game-session resolver. A frontend caller must not be allowed to submit an arbitrary PID and thereby gain a general screen-capture primitive.
+- HUD target discovery must not depend solely on catalogue entries. A separate generic process/window discovery layer must identify candidate game windows and validate their process identity. Catalogue matches are optional enrichment, not the discovery allowlist.
 - The capture API accepts a verified process identity (PID plus process creation time), not a game name or executable substring.
 - The process identity is checked before capture, after capture, and after OCR. PID reuse, process exit, window replacement, or ambiguous windows fail closed.
 - The initial capture mode remains manual and one-frame-at-a-time. Continuous capture requires a separate product/security review and explicit opt-in.
@@ -89,6 +92,8 @@ All adapters, including FiveM, must use the shared haptic decision path wherever
 ## Acceptance criteria
 
 1. A non-FiveM game can be resolved through the generic native game-session path and can request manual HUD capture without a FiveM runtime.
+2. An unknown game with no catalogue/profile entry still receives universal controller input and shared output/XInput behavior; no profile creation or catalogue download is required.
+3. Generic game-window discovery can identify an unknown active game without treating every arbitrary process as a game or allowing frontend-supplied PIDs.
 2. The capture API cannot be used by the frontend to capture an arbitrary PID/window.
 3. Consent defaults to deny; revoke/re-grant invalidates all stale work.
 4. Process identity is revalidated at every asynchronous boundary.
@@ -127,6 +132,7 @@ The shared event path already exists for accepted FiveM events: the FiveM adapte
 PR #57 now exposes a game-independent active-session resolver backed by the existing verified Windows process lifecycle monitor:
 
 - The coordinator maintains a bounded snapshot of active process identities (PID + Windows creation time) and the validated game profiles that own them.
+- Profile-based HUD target resolution is an optional enrichment path, not a controller-support gate. A no-profile result now explicitly states that universal controller functionality remains independent.
 - `resolve_active_game_hud_target` is available behind the independent `game-hud-capture` feature on Windows. It returns a target only when exactly one active process maps to exactly one configured game profile.
 - Zero matches, multiple running supported games, and one executable matching multiple profiles all fail closed. Steam is never promoted from launcher to game target.
 - Before returning a target, the command reopens the process and verifies that the PID still has the same creation time, preventing stale snapshots and PID-reuse confusion.
