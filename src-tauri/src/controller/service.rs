@@ -31,7 +31,7 @@ pub struct ControllerService {
     output: Arc<OutputWorkerHandle>,
     latest_report: Arc<(Mutex<Option<([u8; 64], std::time::Instant)>>, Condvar)>,
     state_cache: Arc<Mutex<ControllerState>>,
-    latency_metrics: Arc<Mutex<LatencyAccumulator)>>,
+    latency_metrics: Arc<Mutex<LatencyAccumulator>>,
     local_drive_assist_enabled: Arc<AtomicBool>,
     local_assist_worker: Arc<LocalDriveAssistWorkerHandle>,
 }
