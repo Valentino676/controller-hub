@@ -11,6 +11,12 @@ pub mod process_audio_adapter;
 // controller core does not compile or link these modules in stable XInput builds.
 #[cfg(feature = "fivem-telemetry")]
 pub mod telemetry_runtime;
+#[cfg(feature = "fivem-hud-capture")]
+pub mod hud_ocr;
+#[cfg(all(feature = "fivem-hud-capture", target_os = "windows"))]
+pub mod hud_capture;
+#[cfg(feature = "fivem-hud-capture")]
+pub mod hud_capture_consent;
 #[cfg(feature = "fivem-telemetry")]
 pub mod vehicle_reference;
 #[cfg(feature = "fivem-telemetry")]
