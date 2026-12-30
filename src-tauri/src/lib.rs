@@ -570,6 +570,113 @@ async fn load_gta_vehicle_reference(
 }
 #[cfg(all(target_os = "windows", feature = "fivem-telemetry"))]
 #[tauri::command]
+fn get_fivem_hud_capture_consent(
+    consent: State<'_, games::hud_capture_consent::RuntimeConsent>,
+) -> games::hud_capture_consent::HudCaptureConsent {
+    games::hud_capture_consent::HudCaptureConsent {
+        schema_version: 1,
+        granted: consent.is_granted(),
+    }
+}
+
+#[cfg(all(target_os = "windows", feature = "fivem-telemetry"))]
+#[tauri::command]
+async fn set_fivem_hud_capture_consent(
+    app: tauri::AppHandle,
+    consent: State<'_, games::hud_capture_consent::RuntimeConsent>,
+    runtime: State<'_, games::telemetry_runtime::FiveMTelemetryRuntime>,
+    granted: bool,
+) -> Result<games::hud_capture_consent::HudCaptureConsent, String> {
+    // Revoke in memory before disk I/O so an in-flight OCR task cannot
+    // repopulate telemetry while the preference write is still pending.
+    if !granted {
+        consent.set_granted(false);
+        runtime.clear_hud_telemetry();
+    }
+    let dir = app.path().app_config_dir().map_err(|error| error.to_string())?;
+    let saved = tauri::async_runtime::spawn_blocking(move ||
+        games::hud_capture_consent::save(&dir, granted)
+    ).await.map_err(|error| format!("HUD-Freigabe-Speicherung fehlgeschlagen: {error}"))??;
+    if saved.granted {
+        consent.set_granted(true);
+    }
+    Ok(saved)
+}
+
+#[cfg(all(target_os = "windows", feature = "fivem-telemetry"))]
+#[tauri::command]
+async fn process_fivem_hud_frame(
+    runtime: State<'_, games::telemetry_runtime::FiveMTelemetryRuntime>,
+    consent: State<'_, games::hud_capture_consent::RuntimeConsent>,
+) -> Result<Option<games::hud_ocr::HudReading>, String> {
+    let consent_generation = consent.generation_if_granted()
+        .ok_or("HUD-Aufnahme ist nicht freigegeben. Bitte erteile zuerst die ausdrückliche Freigabe.")?;
+    let runtime = runtime.inner().clone();
+    let capture_consent = consent.inner().clone();
+    let (process_id, process_started_at_100ns) = runtime.begin_hud_ocr_frame()
+        .ok_or("HUD-Aufnahme ist nicht verfügbar, läuft bereits oder wurde gerade erst ausgeführt.")?;
+
+    let worker_runtime = runtime.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let worker_consent = capture_consent;
+        let result = (|| -> Result<Option<games::hud_ocr::HudReading>, String> {
+            if !worker_consent.is_granted_for_generation(consent_generation) {
+                return Err("HUD-Aufnahme wurde während des Starts widerrufen oder neu freigegeben.".into());
+            }
+            // Revalidate the full process identity immediately before capture;
+            // PID reuse or a replaced FiveM session must fail closed.
+            let live = games::fivem_adapter::find_fivem_process_identity()?
+                .ok_or("FiveM-GTA-Prozess wurde vor der HUD-Aufnahme beendet.")?;
+            if live.pid != process_id || live.started_at_100ns != process_started_at_100ns {
+                return Err("FiveM-Prozessidentität hat sich vor der HUD-Aufnahme geändert.".into());
+            }
+            let frame = games::hud_capture::capture_one_frame_for_process(process_id)?;
+            // The PID can exit or be reused while WGC is starting. Revalidate
+            // immediately after capture before interpreting pixels from it.
+            let after_capture = games::fivem_adapter::find_fivem_process_identity()?
+                .ok_or("FiveM-GTA-Prozess wurde während der HUD-Aufnahme beendet.")?;
+            if after_capture.pid != process_id || after_capture.started_at_100ns != process_started_at_100ns {
+                return Err("FiveM-Prozessidentität hat sich während der HUD-Aufnahme geändert.".into());
+            }
+            let text = games::hud_ocr::recognize_bgra(frame.width, frame.height, &frame.bgra)?;
+            let Some(reading) = games::hud_ocr::parse_hud_text(&text) else {
+                return Ok(None);
+            };
+            // Recheck consent and process identity after OCR so neither a
+            // revoke/re-grant nor a FiveM restart can publish an old frame.
+            if !worker_consent.is_granted_for_generation(consent_generation) {
+                return Err("HUD-Aufnahme wurde während der Auswertung widerrufen oder neu freigegeben.".into());
+            }
+            let after_ocr = games::fivem_adapter::find_fivem_process_identity()?
+                .ok_or("FiveM-GTA-Prozess wurde während der OCR-Auswertung beendet.")?;
+            if after_ocr.pid != process_id || after_ocr.started_at_100ns != process_started_at_100ns {
+                return Err("FiveM-Prozessidentität hat sich während der OCR-Auswertung geändert.".into());
+            }
+            worker_runtime.ingest_hud_vehicle_state(
+                &worker_consent,
+                consent_generation,
+                process_id,
+                process_started_at_100ns,
+                reading.speed_kmh,
+                reading.rpm,
+                reading.gear,
+            )?;
+            Ok(Some(reading))
+        })();
+        worker_runtime.finish_hud_ocr_frame(process_id, process_started_at_100ns);
+        result
+    })
+    .await
+    .unwrap_or_else(|error| {
+        // A panic in the blocking worker skips its normal finish callback.
+        // Release the reservation here so a later manual capture can recover.
+        runtime.finish_hud_ocr_frame(process_id, process_started_at_100ns);
+        Err(format!("HUD-Aufnahme/OCR-Arbeiter ist fehlgeschlagen: {error}"))
+    })
+}
+
+#[cfg(all(target_os = "windows", feature = "fivem-telemetry"))]
+#[tauri::command]
 async fn start_fivem_telemetry(
     app: tauri::AppHandle,
     runtime: State<'_, games::telemetry_runtime::FiveMTelemetryRuntime>,
