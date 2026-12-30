@@ -32,16 +32,23 @@ pub struct CapturedHudFrame {
 
 type CaptureError = Box<dyn Error + Send + Sync>;
 
-struct FirstFrameHandler {
+#[derive(Clone)]
+struct CaptureFlags {
     sender: SyncSender<Result<CapturedHudFrame, String>>,
+    consent: super::hud_capture_consent::RuntimeConsent,
+    consent_generation: u64,
+}
+
+struct FirstFrameHandler {
+    flags: CaptureFlags,
 }
 
 impl GraphicsCaptureApiHandler for FirstFrameHandler {
-    type Flags = SyncSender<Result<CapturedHudFrame, String>>;
+    type Flags = CaptureFlags;
     type Error = CaptureError;
 
     fn new(ctx: Context<Self::Flags>) -> Result<Self, Self::Error> {
-        Ok(Self { sender: ctx.flags })
+        Ok(Self { flags: ctx.flags })
     }
 
     fn on_frame_arrived(
@@ -49,6 +56,11 @@ impl GraphicsCaptureApiHandler for FirstFrameHandler {
         frame: &mut Frame<'_>,
         capture_control: InternalCaptureControl,
     ) -> Result<(), Self::Error> {
+        if !self.flags.consent.is_granted_for_generation(self.flags.consent_generation) {
+            let _ = self.flags.sender.try_send(Err("HUD-Aufnahme wurde vor dem ersten Bild widerrufen.".into()));
+            capture_control.stop();
+            return Ok(());
+        }
         let width = frame.width();
         let height = frame.height();
         let source_len = source_frame_byte_len(width, height)
@@ -61,13 +73,13 @@ impl GraphicsCaptureApiHandler for FirstFrameHandler {
         }
         let normalized = normalize_bgra(width, height, pixels)
             .map_err(|message| std::io::Error::new(std::io::ErrorKind::InvalidData, message))?;
-        let _ = self.sender.try_send(Ok(normalized));
+        let _ = self.flags.sender.try_send(Ok(normalized));
         capture_control.stop();
         Ok(())
     }
 
     fn on_closed(&mut self) -> Result<(), Self::Error> {
-        let _ = self.sender.try_send(Err("Das FiveM-Fenster wurde während der Aufnahme geschlossen.".into()));
+        let _ = self.flags.sender.try_send(Err("Das FiveM-Fenster wurde während der Aufnahme geschlossen.".into()));
         Ok(())
     }
 }
@@ -77,7 +89,11 @@ impl GraphicsCaptureApiHandler for FirstFrameHandler {
 /// discovery itself: callers must pass the live game-process identity, not a
 /// launcher PID. A fresh WGC session is used per request; the caller must rate
 /// limit requests to at most 5 per second.
-pub fn capture_one_frame_for_process(process_id: u32) -> Result<CapturedHudFrame, String> {
+pub fn capture_one_frame_for_process(
+    process_id: u32,
+    consent: super::hud_capture_consent::RuntimeConsent,
+    consent_generation: u64,
+) -> Result<CapturedHudFrame, String> {
     if process_id == 0 {
         return Err("Ungültige FiveM-Prozess-ID für HUD-Aufnahme.".into());
     }
@@ -103,7 +119,7 @@ pub fn capture_one_frame_for_process(process_id: u32) -> Result<CapturedHudFrame
         MinimumUpdateIntervalSettings::Default,
         DirtyRegionSettings::Default,
         ColorFormat::Bgra8,
-        sender,
+        CaptureFlags { sender, consent, consent_generation },
     );
 
     let control = FirstFrameHandler::start_free_threaded(settings)
