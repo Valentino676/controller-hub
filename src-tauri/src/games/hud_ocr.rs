@@ -85,7 +85,9 @@ pub fn recognize_bgra(width: u32, height: u32, pixels: &[u8]) -> Result<String, 
         return Err(format!("HUD-Bild überschreitet die OCR-Grenze von {max_dimension} Pixeln."));
     }
     let engine = OcrEngine::TryCreateFromUserProfileLanguages()
-        .map_err(|error| format!("Windows-OCR ist nicht verfügbar (Sprachpaket prüfen): {error}"))?;
+        .map_err(|error| format!(
+            "Windows.Media.Ocr konnte nicht initialisiert werden. Microsoft unterstützt diese API für Desktop-Apps nur mit Package Identity; der aktuelle NSIS-Build besitzt keine MSIX-Identität. Alternativ ist ein anderer OCR-Backend nötig. Ursprünglicher Fehler: {error}"
+        ))?;
     let buffer = Buffer::Create(byte_len as u32).map_err(|error| format!("OCR-Puffer konnte nicht erstellt werden: {error}"))?;
     buffer.SetLength(byte_len as u32).map_err(|error| format!("OCR-Puffer konnte nicht dimensioniert werden: {error}"))?;
     let access: IBufferByteAccess = buffer.cast().map_err(|error| format!("OCR-Puffer ist nicht zugreifbar: {error}"))?;
