@@ -407,6 +407,27 @@ mod profile_route_tests {
     }
 
     #[test]
+    fn legacy_saved_profile_match_is_deduplicated_with_adapter_match() {
+        let profiles = default_profiles();
+        let executable = "fivem_b3095_gtaprocess.exe";
+        let target = super::resolve_adapter_process_matches(
+            &profiles,
+            Some(crate::games::compatibility::RunningCompatibilityTarget {
+                executable: format!("Grand Theft Auto V ({executable})"),
+                strategy: InputStrategy::Unsupported,
+                reason: "legacy profile fallback".into(),
+            }),
+            &[super::AdapterProcessMatch {
+                executable: executable.into(),
+                profile_id: "gta-v".into(),
+                native_support: crate::games::compatibility::NativeSupport::VerifiedGenericOnly,
+            }],
+            true,
+        ).expect("legacy profile should be deduplicated");
+        assert_eq!(target.strategy, InputStrategy::XInputCompatibility);
+    }
+
+    #[test]
     fn adapter_and_universal_process_conflicts_fail_closed() {
         let target = super::resolve_adapter_process_matches(
             &default_profiles(),
