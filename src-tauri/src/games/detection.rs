@@ -1,5 +1,15 @@
 use super::profile::GameProfile;
 
+/// A game-specific adapter may identify a process and bind it to a shared
+/// profile. The universal detector consumes this neutral contract without
+/// knowing the adapter's executable naming rules.
+#[derive(Debug, Clone)]
+pub struct AdapterProcessMatch {
+    pub executable: String,
+    pub profile_id: String,
+    pub native_support: super::compatibility::NativeSupport,
+}
+
 #[cfg(target_os = "windows")]
 pub fn detect_running_profile(profiles: &[GameProfile]) -> Result<Option<GameProfile>, String> {
     let executable_names = compatibility_detection_patterns(profiles);
@@ -38,11 +48,6 @@ fn compatibility_detection_patterns(profiles: &[GameProfile]) -> Vec<String> {
     let mut patterns = profiles.iter()
         .flat_map(|profile| profile.executable_names.iter().cloned())
         .collect::<Vec<_>>();
-    // Existing profile stores may predate the FiveM Legacy matcher. Keep the
-    // built-in FiveM process discoverable without requiring a profile rewrite.
-    if !patterns.iter().any(|pattern| pattern.eq_ignore_ascii_case("FiveM_b*_GTAProcess.exe")) {
-        patterns.push("FiveM_b*_GTAProcess.exe".into());
-    }
     patterns
 }
 
@@ -112,6 +117,65 @@ fn resolve_compatibility_target_for_processes(
         }
     }
     choose_compatibility_target(matched)
+}
+
+
+/// Merge adapter discoveries into the universal routing decision. Adapters
+/// provide only process identity, profile identity and verified input
+/// capability; the universal XInput backend remains the sole output path.
+pub fn resolve_adapter_process_matches(
+    profiles: &[GameProfile],
+    existing_target: Option<super::compatibility::RunningCompatibilityTarget>,
+    adapter_matches: &[AdapterProcessMatch],
+    backend_available: bool,
+) -> Option<super::compatibility::RunningCompatibilityTarget> {
+    if adapter_matches.is_empty() {
+        return existing_target;
+    }
+
+    if existing_target.is_some() || adapter_matches.len() != 1 {
+        let mut names = adapter_matches.iter()
+            .map(|item| item.executable.as_str())
+            .collect::<Vec<_>>();
+        if let Some(existing) = existing_target.as_ref() {
+            names.push(existing.executable.as_str());
+        }
+        names.sort_unstable();
+        names.dedup();
+        return Some(super::compatibility::RunningCompatibilityTarget {
+            executable: names.join(", "),
+            strategy: super::compatibility::InputStrategy::Unsupported,
+            reason: "Mehrere aktive Spielkontexte wurden von Universal-Erkennung und Adaptern gemeldet. Die Profilzuordnung ist nicht eindeutig; XInput bleibt deaktiviert.".into(),
+        });
+    }
+
+    let adapter_match = &adapter_matches[0];
+    let mut matching_profiles = profiles.iter()
+        .filter(|profile| profile.id == adapter_match.profile_id);
+    let Some(profile) = matching_profiles.next() else {
+        return Some(super::compatibility::RunningCompatibilityTarget {
+            executable: adapter_match.executable.clone(),
+            strategy: super::compatibility::InputStrategy::Unsupported,
+            reason: format!("Der Spieladapter verweist auf das nicht vorhandene Profil '{}'. XInput bleibt deaktiviert.", adapter_match.profile_id),
+        });
+    };
+    if matching_profiles.next().is_some() {
+        return Some(super::compatibility::RunningCompatibilityTarget {
+            executable: adapter_match.executable.clone(),
+            strategy: super::compatibility::InputStrategy::Unsupported,
+            reason: format!("Die Profil-ID '{}' ist mehrfach vorhanden. XInput bleibt deaktiviert.", adapter_match.profile_id),
+        });
+    }
+
+    let decision = super::compatibility::decide(
+        adapter_match.native_support,
+        backend_available,
+    );
+    Some(super::compatibility::RunningCompatibilityTarget {
+        executable: format!("{} ({})", profile.display_name, adapter_match.executable),
+        strategy: decision.strategy,
+        reason: format!("Adapter '{}': {}", adapter_match.profile_id, decision.reason),
+    })
 }
 
 fn profile_fallback_decision(
@@ -304,25 +368,52 @@ mod profile_route_tests {
     }
 
     #[test]
-    fn fivem_process_is_discovered_even_with_a_preexisting_profile_store() {
-        let mut profiles = default_profiles();
-        profiles[0].executable_names.retain(|pattern| pattern != "FiveM_b*_GTAProcess.exe");
-        let patterns = super::compatibility_detection_patterns(&profiles);
-        assert!(patterns.iter().any(|pattern| pattern == "FiveM_b*_GTAProcess.exe"));
-        let target = resolve_compatibility_target_for_processes(
-            &profiles,
-            &["fivem_b3095_gtaprocess.exe".into()],
-            true,
-        ).expect("FiveM process should resolve from the built-in catalogue");
+    fn adapter_process_is_routed_through_the_shared_gta_profile() {
+        let profiles = default_profiles();
+        let adapter_match = super::AdapterProcessMatch {
+            executable: "fivem_b3095_gtaprocess.exe".into(),
+            profile_id: "gta-v".into(),
+            native_support: crate::games::compatibility::NativeSupport::VerifiedGenericOnly,
+        };
+        let target = super::resolve_adapter_process_matches(&profiles, None, &[adapter_match], true)
+            .expect("adapter match should resolve");
         assert_eq!(target.strategy, InputStrategy::XInputCompatibility);
+        assert!(target.executable.contains("Grand Theft Auto V"));
+        assert!(target.executable.contains("fivem_b3095_gtaprocess.exe"));
     }
 
     #[test]
-    fn fivem_legacy_process_resolves_to_xinput_using_default_gta_profile() {
-        let profiles = default_profiles();
-        let target = resolve_compatibility_target_for_processes(&profiles, &["fivem_b3095_gtaprocess.exe".into()], true).expect("FiveM process should resolve");
-        assert_eq!(target.strategy, InputStrategy::XInputCompatibility);
-        assert!(target.executable.contains("fivem_b3095_gtaprocess.exe"));
+    fn adapter_cannot_route_without_its_shared_profile() {
+        let target = super::resolve_adapter_process_matches(
+            &default_profiles(),
+            None,
+            &[super::AdapterProcessMatch {
+                executable: "adapter-game.exe".into(),
+                profile_id: "missing-profile".into(),
+                native_support: crate::games::compatibility::NativeSupport::VerifiedGenericOnly,
+            }],
+            true,
+        ).expect("missing profile must fail closed");
+        assert_eq!(target.strategy, InputStrategy::Unsupported);
+    }
+
+    #[test]
+    fn adapter_and_universal_process_conflicts_fail_closed() {
+        let target = super::resolve_adapter_process_matches(
+            &default_profiles(),
+            Some(crate::games::compatibility::RunningCompatibilityTarget {
+                executable: "other-game.exe".into(),
+                strategy: InputStrategy::XInputCompatibility,
+                reason: "generic game".into(),
+            }),
+            &[super::AdapterProcessMatch {
+                executable: "adapter-game.exe".into(),
+                profile_id: "gta-v".into(),
+                native_support: crate::games::compatibility::NativeSupport::VerifiedGenericOnly,
+            }],
+            true,
+        ).expect("conflicting process contexts must fail closed");
+        assert_eq!(target.strategy, InputStrategy::Unsupported);
     }
 
     #[test]
