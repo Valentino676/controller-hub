@@ -38,6 +38,23 @@ internal static class HidHideMask
     private static bool HasWritePermissions(FileSystemRights rights) =>
         (rights & UntrustedWriteRights) != 0;
 
+    private static bool IsTrustedInstallOwner(SecurityIdentifier owner)
+    {
+        var administrators = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+        var system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+        var trustedInstaller = new SecurityIdentifier("S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464");
+        return owner.Equals(administrators) || owner.Equals(system) || owner.Equals(trustedInstaller);
+    }
+
+    public static bool SelfTestInstallOwnerValidationRejectsUntrustedOwners()
+    {
+        var user = new SecurityIdentifier("S-1-5-21-1-2-3-1001");
+        return !IsTrustedInstallOwner(user) &&
+            IsTrustedInstallOwner(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null)) &&
+            IsTrustedInstallOwner(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null)) &&
+            IsTrustedInstallOwner(new SecurityIdentifier("S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"));
+    }
+
     public static bool SelfTestWritePermissionMaskIgnoresReadOnlyRights() =>
         !HasWritePermissions(FileSystemRights.Read) &&
         !HasWritePermissions(FileSystemRights.ReadAndExecute) &&
