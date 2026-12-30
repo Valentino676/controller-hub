@@ -148,9 +148,9 @@ pub fn resolve_adapter_process_matches(
     // Older persisted profiles may still contain a process matcher owned by
     // an adapter. If generic detection reports that exact process, treat it
     // as the same adapter-owned session rather than a second game.
+    let expected_suffix = format!("({})", adapter_match.executable.to_ascii_lowercase());
     let existing_target_is_same_process = existing_target.as_ref().is_some_and(|existing| {
-        existing.executable.to_ascii_lowercase()
-            .contains(&adapter_match.executable.to_ascii_lowercase())
+        existing.executable.to_ascii_lowercase().ends_with(&expected_suffix)
     });
     if existing_target.is_some() && !existing_target_is_same_process {
         return Some(super::compatibility::RunningCompatibilityTarget {
