@@ -871,7 +871,12 @@ internal static class Program
         // Under dotnet run, ProcessPath is dotnet.exe; it must receive the
         // helper assembly path before the private self-test command.
         if (string.Equals(Path.GetFileNameWithoutExtension(executable), "dotnet", StringComparison.OrdinalIgnoreCase))
-            child.StartInfo.ArgumentList.Add(typeof(Program).Assembly.Location);
+        {
+            var helperAssembly = Path.Combine(AppContext.BaseDirectory, "ControllerHubInputBridge.dll");
+            if (!File.Exists(helperAssembly))
+                throw new FileNotFoundException("Helper assembly for the cross-process self-test was not found.", helperAssembly);
+            child.StartInfo.ArgumentList.Add(helperAssembly);
+        }
         child.StartInfo.ArgumentList.Add("--pipe-self-test-client");
         child.StartInfo.ArgumentList.Add(pipeName);
         if (!child.Start()) throw new InvalidOperationException("Client process did not start.");
