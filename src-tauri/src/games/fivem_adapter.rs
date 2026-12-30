@@ -10,9 +10,14 @@ use super::process_lifecycle_adapter::enumerate_running_processes;
 
 #[cfg(target_os = "windows")]
 pub fn find_fivem_process_identity() -> Result<Option<ProcessIdentity>, String> {
-    Ok(enumerate_running_processes(["FiveM_b*_GTAProcess.exe".to_string()])?
+    let mut matches = enumerate_running_processes(["FiveM_b*_GTAProcess.exe".to_string()])?
         .into_iter()
-        .find(|process| is_fivem_game_process(&process.executable)))
+        .filter(|process| is_fivem_game_process(&process.executable));
+    let Some(process) = matches.next() else { return Ok(None); };
+    if matches.next().is_some() {
+        return Err("Mehrere FiveM-GTA-Prozesse sind gleichzeitig aktiv; die Adapter-Session ist nicht eindeutig.".into());
+    }
+    Ok(Some(process))
 }
 
 #[cfg(not(target_os = "windows"))]
