@@ -33,6 +33,8 @@ pub struct ControllerService {
     latency_metrics: Arc<Mutex<LatencyAccumulator>>,
     #[cfg(feature = "fivem-telemetry")]
     local_drive_assist_enabled: Arc<AtomicBool>,
+    #[cfg(feature = "fivem-telemetry")]
+    local_assist_output_lock: Arc<Mutex<()>>,
     // Drop after the HID input worker but before the output worker so its
     // disconnect path can send a final neutral trigger command.
     #[cfg(feature = "fivem-telemetry")]
@@ -506,6 +508,8 @@ impl ControllerService {
         let haptics_intensity = Arc::new(AtomicU8::new(70));
         #[cfg(feature = "fivem-telemetry")]
         let local_drive_assist_enabled = Arc::new(AtomicBool::new(false));
+        #[cfg(feature = "fivem-telemetry")]
+        let local_assist_output_lock = Arc::new(Mutex::new(()));
         let learning_enabled = Arc::new(AtomicBool::new(false));
         let learning_ingress = Arc::new(Mutex::new(None));
         let pending_haptic_feedback = Arc::new(Mutex::new(None));
@@ -526,7 +530,8 @@ impl ControllerService {
                     let haptics = Arc::clone(&haptics_enabled);
                     let intensity = Arc::clone(&haptics_intensity);
                     let assist_output = Arc::clone(&output);
-                    move || local_drive_assist_loop(local_assist_receiver, assist_output, enabled, haptics, intensity)
+                    let output_lock = Arc::clone(&local_assist_output_lock);
+                    move || local_drive_assist_loop(local_assist_receiver, assist_output, output_lock, enabled, haptics, intensity)
                 })
                 .map_err(|error| format!("Lokaler Fahrassistenz-Worker konnte nicht gestartet werden: {error}"))?;
             (
@@ -563,6 +568,8 @@ impl ControllerService {
             output,
             #[cfg(feature = "fivem-telemetry")]
             local_drive_assist_enabled,
+            #[cfg(feature = "fivem-telemetry")]
+            local_assist_output_lock,
             #[cfg(feature = "fivem-telemetry")]
             local_assist_worker,
         })
@@ -796,6 +803,9 @@ impl ControllerService {
 
     /// Update the independent R2 accelerator and L2 brake resistance from normalized FiveM controls.
     pub fn set_vehicle_trigger_input(&self, throttle: f32, brake: f32) -> Result<(), String> {
+        #[cfg(feature = "fivem-telemetry")]
+        let _assist_guard = self.local_assist_output_lock.lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         if !throttle.is_finite() || !brake.is_finite() {
             return Err("Ungültige Fahrzeug-Triggerdaten.".into());
         }
@@ -821,6 +831,8 @@ impl ControllerService {
     /// native vehicle telemetry. R2/L2 are treated as accelerator/brake axes;
     /// this is not proof that the player is in a vehicle.
     pub fn set_local_drive_assist(&self, enabled: bool) -> Result<(), String> {
+        let _assist_guard = self.local_assist_output_lock.lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         if enabled {
             if !self.haptics_enabled.load(Ordering::Acquire) {
                 return Err("Aktiviere zuerst Haptic Intelligence.".into());
@@ -1326,6 +1338,7 @@ fn disarm_local_drive_assist(
 fn local_drive_assist_loop(
     receiver: mpsc::Receiver<ControllerInput>,
     output: Arc<OutputWorkerHandle>,
+    output_lock: Arc<Mutex<()>>,
     enabled: Arc<AtomicBool>,
     haptics_enabled: Arc<AtomicBool>,
     intensity: Arc<AtomicU8>,
@@ -1347,6 +1360,8 @@ fn local_drive_assist_loop(
         match message {
             Ok(input) => {
                 last_input_at = Some(Instant::now());
+                let _output_guard = output_lock.lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
                 if enabled.load(Ordering::Acquire) && haptics_enabled.load(Ordering::Acquire) {
                     let scale = u16::from(intensity.load(Ordering::Acquire).min(100));
                     let values = (
@@ -1365,6 +1380,8 @@ fn local_drive_assist_loop(
                 }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
+                let _output_guard = output_lock.lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
                 let stale = last_input_at.is_none_or(|at| at.elapsed() > Duration::from_millis(150));
                 if (!enabled.load(Ordering::Acquire) || !haptics_enabled.load(Ordering::Acquire) || stale)
                     && !reset_sent
@@ -1375,6 +1392,8 @@ fn local_drive_assist_loop(
                 }
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
+                let _output_guard = output_lock.lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
                 let _ = output.set_vehicle_triggers(0, 0);
                 break;
             }
