@@ -67,9 +67,6 @@ internal static class Program
         out IntPtr stringSecurityDescriptor,
         out uint stringSecurityDescriptorLength);
 
-    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
-    private static extern IntPtr LocalFree(IntPtr memory);
-
     private static string ReadNativePipeSecurityDescriptor(
         Microsoft.Win32.SafeHandles.SafePipeHandle pipe)
     {
