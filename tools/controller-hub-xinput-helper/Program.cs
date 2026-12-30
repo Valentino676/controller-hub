@@ -202,8 +202,11 @@ internal static class Program
                     }
                     catch (Exception securityReadException)
                     {
+                        var nativeErrorCode = securityReadException is System.ComponentModel.Win32Exception win32Exception
+                            ? win32Exception.NativeErrorCode
+                            : 0;
                         Console.Error.WriteLine(
-                            $"PIPE_SECURITY_NATIVE_READBACK_FAILED name={pipeName} exception={securityReadException.GetType().Name} message={securityReadException.Message}");
+                            $"PIPE_SECURITY_NATIVE_READBACK_FAILED name={pipeName} exception={securityReadException.GetType().Name} nativeErrorCode={nativeErrorCode} hresult=0x{securityReadException.HResult:X8} message={securityReadException.Message}");
                     }
                 }
                 catch
