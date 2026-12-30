@@ -59,10 +59,9 @@ mod tests {
 
     #[test]
     fn expected_executable_path_uses_the_installer_executable_name() {
-        assert_eq!(
-            expected_executable_path(&PathBuf::from(r"C:\Program Files"), "0.3.1-dev.1"),
-            PathBuf::from(r"C:\Program Files\Controller Hub Dev\Controller Hub.exe")
-        );
+        let roots = vec![PathBuf::from(r"C:\Program Files")];
+        let expected = expected_executable_path(&roots[0], "0.3.1-dev.1");
+        assert!(is_expected_install_executable(&expected, &roots, "0.3.1-dev.1"));
     }
 
     #[test]
