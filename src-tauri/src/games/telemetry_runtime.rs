@@ -4,7 +4,7 @@
 use super::{
     audio_features::AudioFeatures,
     audio_source_attribution::VehicleAudioAttributor,
-    process_audio::{CapturedAudioFeatures, ProcessAudioCapture},
+    process_audio::ProcessAudioCapture,
     telemetry::{VehicleEstimate, VehicleStateEstimator},
     vehicle_attribution::{attribute_vehicle, VehicleAttribution, VehicleAttributionEvidence, VehicleEntityRole},
     adaptive_haptics::{calculate_adaptive_triggers, AdaptiveTriggerOutput},
