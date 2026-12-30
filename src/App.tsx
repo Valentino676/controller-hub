@@ -840,8 +840,9 @@ export default function App() {
 
   useEffect(() => {
     if (hapticEnabled || !localDriveAssist) return;
+    // The native set_haptic_profile(false) path already serializes and confirms
+    // the trigger reset before publishing haptics-off. Only mirror that state here.
     setLocalDriveAssist(false);
-    void invoke("set_fivem_local_drive_assist", { enabled: false }).catch(() => undefined);
   }, [hapticEnabled, localDriveAssist]);
 
   useEffect(() => {
