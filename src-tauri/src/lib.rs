@@ -568,6 +568,14 @@ async fn load_gta_vehicle_reference(
         games::vehicle_reference::set_reference_databases(databases)?;
         Ok(reports)    }).await.map_err(|e| e.to_string())?
 }
+#[cfg(all(target_os = "windows", feature = "game-hud-capture"))]
+#[tauri::command]
+fn resolve_active_game_hud_target(
+    coordinator: State<'_, games::session_coordinator::GameSessionCoordinator>,
+) -> Result<games::session_coordinator::ResolvedGameSession, String> {
+    coordinator.resolve_unique_active_game()
+}
+
 #[cfg(all(target_os = "windows", feature = "fivem-telemetry"))]
 #[tauri::command]
 fn get_fivem_hud_capture_consent(
@@ -1558,6 +1566,8 @@ pub fn run() {
         set_game_audio_capture_consent,
         get_running_game_profile,
         get_running_compatibility_target,
+        #[cfg(all(target_os = "windows", feature = "game-hud-capture"))]
+        resolve_active_game_hud_target,
         #[cfg(feature = "fivem-adapter")]
         is_fivem_running,
         #[cfg(feature = "fivem-adapter")]
@@ -1613,6 +1623,8 @@ pub fn run() {
         set_game_audio_capture_consent,
         get_running_game_profile,
         get_running_compatibility_target,
+        #[cfg(all(target_os = "windows", feature = "game-hud-capture"))]
+        resolve_active_game_hud_target,
         #[cfg(feature = "fivem-adapter")]
         is_fivem_running,
         #[cfg(feature = "fivem-adapter")]
