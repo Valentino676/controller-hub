@@ -43,6 +43,68 @@ pub fn is_expected_install_executable(
     })
 }
 
+#[cfg(windows)]
+pub fn windows_program_files_root() -> Result<PathBuf, String> {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStringExt;
+
+    #[repr(C)]
+    struct Guid {
+        data1: u32,
+        data2: u16,
+        data3: u16,
+        data4: [u8; 8],
+    }
+
+    // FOLDERID_ProgramFiles. Unlike ProgramFiles/ProgramW6432 environment
+    // variables, SHGetKnownFolderPath resolves the OS-managed machine folder.
+    const FOLDERID_PROGRAM_FILES: Guid = Guid {
+        data1: 0x905E63B6,
+        data2: 0xC1BF,
+        data3: 0x494E,
+        data4: [0xB2, 0x9C, 0x65, 0xB7, 0x32, 0xD3, 0xD2, 0x1A],
+    };
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn SHGetKnownFolderPath(
+            folder_id: *const Guid,
+            flags: u32,
+            token: isize,
+            path: *mut *mut u16,
+        ) -> i32;
+    }
+    #[link(name = "ole32")]
+    extern "system" {
+        fn CoTaskMemFree(memory: *mut c_void);
+    }
+
+    let mut raw_path: *mut u16 = std::ptr::null_mut();
+    let result = unsafe { SHGetKnownFolderPath(&FOLDERID_PROGRAM_FILES, 0, 0, &mut raw_path) };
+    if result < 0 || raw_path.is_null() {
+        return Err(format!(
+            "Windows-ProgramFiles-Known-Folder konnte nicht ermittelt werden (HRESULT 0x{:08X}).",
+            result as u32
+        ));
+    }
+
+    let mut length = 0usize;
+    unsafe {
+        while *raw_path.add(length) != 0 {
+            length += 1;
+        }
+    }
+    let path = unsafe {
+        std::ffi::OsString::from_wide(std::slice::from_raw_parts(raw_path, length))
+    };
+    unsafe { CoTaskMemFree(raw_path.cast()) };
+    let path = PathBuf::from(path);
+    if !path.is_dir() {
+        return Err("Windows-ProgramFiles-Known-Folder ist kein vorhandenes Verzeichnis.".into());
+    }
+    Ok(path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{expected_executable_path, is_expected_install_executable, product_directory_for_version};
