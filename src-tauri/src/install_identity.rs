@@ -33,14 +33,11 @@ pub fn is_expected_install_executable(
     program_files_roots: &[PathBuf],
     version: &str,
 ) -> bool {
-    if !executable
-        .file_name()
-        .is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case(APP_EXECUTABLE_NAME))
-    {
+    let actual = normalized_path(executable);
+    let expected_suffix = format!("\\\\{}", APP_EXECUTABLE_NAME.to_ascii_lowercase());
+    if !actual.ends_with(&expected_suffix) {
         return false;
     }
-
-    let actual = normalized_path(executable);
     program_files_roots.iter().any(|root| {
         normalized_path(&expected_executable_path(root, version)) == actual
     })
