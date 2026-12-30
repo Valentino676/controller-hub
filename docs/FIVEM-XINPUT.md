@@ -72,3 +72,11 @@ Optional HUD capture is a manual, consent-gated single-frame operation:
 - **Known packaging limitation:** Microsoft documents Windows.Media.Ocr as supported for desktop apps with Package Identity. The current NSIS build is unpackaged, so OCR initialization may fail until an MSIX/package-identity build or an alternative OCR backend is provided. HUD capture itself remains a separately testable component.
 
 Neither local drive assist nor HUD OCR changes the universal XInput architecture or creates a second virtual controller.
+
+## Universal game intelligence boundary
+
+The HUD capture implementation described above is currently FiveM-scoped. It is not yet the universal fallback for games without native telemetry. The required cross-game architecture, including trusted process resolution, generic consent, HUD layout profiles, source-aware fusion, Haptic Intelligence and Learning Engine integration, is specified in [UNIVERSAL_GAME_INTELLIGENCE.md](UNIVERSAL_GAME_INTELLIGENCE.md).
+
+FiveM remains a specialized source adapter: its verified native vehicle events and any permitted HUD/audio context must feed the shared intelligence contract. The universal Learning Engine must learn from accepted event metadata and completed haptic outcomes, not raw screenshots or audio. The current specialized vehicle-learning store is not a substitute for that shared integration.
+
+Until the generic capture path and shared learning/haptic path meet the acceptance criteria in that specification, universal HUD fallback and full FiveM-to-universal-learning integration are not release claims.
