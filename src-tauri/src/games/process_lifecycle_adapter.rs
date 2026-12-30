@@ -281,6 +281,11 @@ mod tests {
 
 
 #[cfg(windows)]
+pub fn process_identity_is_current(process_id: u32, started_at_100ns: u64) -> bool {
+    windows_source::process_identity_is_current(process_id, started_at_100ns)
+}
+
+#[cfg(windows)]
 mod windows_source {
     use super::*;
     use crate::controller::game_event_runtime::GameEventRuntime;
