@@ -34,8 +34,6 @@ internal static class Program
         uint defaultTimeout,
         ref NativeSecurityAttributes securityAttributes);
 
-    private static string BuildPipePath(string pipeName) => @"\\.\pipe\\" + pipeName;
-
     private static NamedPipeServerStream CreatePipeServer(string pipeName, PipeSecurity pipeSecurity)
     {
         var securityDescriptor = pipeSecurity.GetSecurityDescriptorBinaryForm();
