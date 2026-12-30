@@ -18,6 +18,7 @@ use windows_capture::settings::{
 use windows_capture::window::Window;
 
 const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
+const MAX_SOURCE_FRAME_BYTES: usize = 64 * 1024 * 1024;
 const MAX_WIDTH: u32 = 1_920;
 const MAX_HEIGHT: u32 = 1_080;
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(3);
@@ -50,9 +51,14 @@ impl GraphicsCaptureApiHandler for FirstFrameHandler {
     ) -> Result<(), Self::Error> {
         let width = frame.width();
         let height = frame.height();
+        let source_len = source_frame_byte_len(width, height)
+            .map_err(|message| std::io::Error::new(std::io::ErrorKind::InvalidData, message))?;
         let frame_buffer = frame.buffer()?;
         let mut packed = Vec::new();
         let pixels = frame_buffer.as_nopadding_buffer(&mut packed);
+        if pixels.len() != source_len {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "HUD-Aufnahme enthält unvollständige BGRA-Pixeldaten.").into());
+        }
         let normalized = normalize_bgra(width, height, pixels)
             .map_err(|message| std::io::Error::new(std::io::ErrorKind::InvalidData, message))?;
         let _ = self.sender.try_send(Ok(normalized));
@@ -123,13 +129,21 @@ pub fn capture_one_frame_for_process(process_id: u32) -> Result<CapturedHudFrame
 
 /// Packs BGRA pixels to a bounded 1080p maximum. This keeps OCR input below
 /// its 8 MiB limit even when the game runs at 1440p/4K.
-fn normalize_bgra(width: u32, height: u32, pixels: &[u8]) -> Result<CapturedHudFrame, String> {
+fn source_frame_byte_len(width: u32, height: u32) -> Result<usize, String> {
     if width == 0 || height == 0 {
         return Err("HUD-Aufnahme besitzt eine leere Bildgröße.".into());
     }
     let expected = (width as usize).checked_mul(height as usize)
         .and_then(|count| count.checked_mul(4))
         .ok_or("HUD-Aufnahmegröße ist ungültig.")?;
+    if expected > MAX_SOURCE_FRAME_BYTES {
+        return Err("HUD-Quellbild überschreitet das 64-MiB-Aufnahmebudget.".into());
+    }
+    Ok(expected)
+}
+
+fn normalize_bgra(width: u32, height: u32, pixels: &[u8]) -> Result<CapturedHudFrame, String> {
+    let expected = source_frame_byte_len(width, height)?;
     if expected != pixels.len() {
         return Err("HUD-Aufnahme enthält unvollständige BGRA-Pixeldaten.".into());
     }
@@ -190,5 +204,10 @@ mod tests {
     #[test]
     fn rejects_empty_dimensions() {
         assert!(normalize_bgra(0, 2, &[]).is_err());
+    }
+
+    #[test]
+    fn rejects_source_frames_over_the_temporary_memory_budget_before_copying() {
+        assert!(source_frame_byte_len(8_192, 4_320).is_err());
     }
 }
