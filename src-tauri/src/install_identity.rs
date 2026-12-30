@@ -56,13 +56,13 @@ pub fn windows_program_files_root() -> Result<PathBuf, String> {
         data4: [u8; 8],
     }
 
-    // FOLDERID_ProgramFiles. Unlike ProgramFiles/ProgramW6432 environment
-    // variables, SHGetKnownFolderPath resolves the OS-managed machine folder.
-    const FOLDERID_PROGRAM_FILES: Guid = Guid {
-        data1: 0x905E63B6,
-        data2: 0xC1BF,
-        data3: 0x494E,
-        data4: [0xB2, 0x9C, 0x65, 0xB7, 0x32, 0xD3, 0xD2, 0x1A],
+    // FOLDERID_ProgramFilesX64. This is the native 64-bit install root
+    // used by the Windows x64 Tauri installer and by virtual_output.rs.
+    const FOLDERID_PROGRAM_FILES_X64: Guid = Guid {
+        data1: 0x6D809377,
+        data2: 0x6AF0,
+        data3: 0x444B,
+        data4: [0x89, 0x57, 0xA3, 0x77, 0x3F, 0x02, 0x20, 0x0E],
     };
 
     #[link(name = "shell32")]
@@ -80,7 +80,7 @@ pub fn windows_program_files_root() -> Result<PathBuf, String> {
     }
 
     let mut raw_path: *mut u16 = std::ptr::null_mut();
-    let result = unsafe { SHGetKnownFolderPath(&FOLDERID_PROGRAM_FILES, 0, 0, &mut raw_path) };
+    let result = unsafe { SHGetKnownFolderPath(&FOLDERID_PROGRAM_FILES_X64, 0, 0, &mut raw_path) };
     if result < 0 || raw_path.is_null() {
         return Err(format!(
             "Windows-ProgramFiles-Known-Folder konnte nicht ermittelt werden (HRESULT 0x{:08X}).",
