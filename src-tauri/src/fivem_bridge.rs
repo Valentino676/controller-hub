@@ -811,12 +811,16 @@ fn handle_connection(stream: TcpStream, service: &ControllerService, state: &Bri
                 respond(reader.get_mut(), "422 Unprocessable Entity", origin.as_deref());
                 return;
             }
-            state.heartbeat();
-            telemetry.ingest_bridge_vehicle_state(
+            let accepted = telemetry.ingest_bridge_vehicle_state(
                 peer_identity.0, peer_identity.1,
                 event.source.clone(), event.throttle, event.brake,
                 event.speed_kmh, event.rpm, event.gear, event.vehicle_model_hash.and_then(normalize_vehicle_model_hash), event.engine_rev_ratio, event.is_driver && event.driving_vehicle, event.seated_vehicle,
             );
+            if !accepted {
+                respond(reader.get_mut(), "403 Forbidden", origin.as_deref());
+                return;
+            }
+            state.heartbeat();
             // Vehicle output is only applied after the shared fusion gate confirms
             // a fresh local self sample. Never let raw adapter input bypass fusion.
             let fused = match telemetry.snapshot() {
