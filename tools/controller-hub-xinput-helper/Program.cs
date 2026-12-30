@@ -36,7 +36,17 @@ internal static class Program
 
     private static NamedPipeServerStream CreatePipeServer(string pipeName, PipeSecurity pipeSecurity)
     {
-        var securityDescriptor = pipeSecurity.GetSecurityDescriptorBinaryForm();
+        // The helper runs elevated (High IL), while Controller Hub runs at Medium IL.
+        // An elevated-created pipe without an explicit mandatory label can inherit
+        // a High integrity label and reject the unelevated client despite its DACL.
+        // Keep the per-client SID DACL and explicitly label the pipe Medium with
+        // NO_WRITE_UP: the Medium client can connect, lower-integrity callers cannot
+        // write, and the elevated helper retains full access.
+        var daclSddl = pipeSecurity.GetSecurityDescriptorSddlForm(AccessControlSections.Access);
+        var securityDescriptorSddl = daclSddl + "S:(ML;;NW;;;ME)";
+        var rawSecurityDescriptor = new RawSecurityDescriptor(securityDescriptorSddl);
+        var securityDescriptor = new byte[rawSecurityDescriptor.BinaryLength];
+        rawSecurityDescriptor.GetBinaryForm(securityDescriptor, 0);
         var descriptorPointer = System.Runtime.InteropServices.Marshal.AllocHGlobal(securityDescriptor.Length);
         try
         {
@@ -49,7 +59,7 @@ internal static class Program
                 InheritHandle = 0
             };
 
-            var pipeHandle = CreateNamedPipeW(
+            var pipeHandle = WithSecurityPrivilege(() => CreateNamedPipeW(
                 BuildPipePath(pipeName),
                 PipeAccessDuplex | FileFlagOverlapped,
                 0,
@@ -57,7 +67,7 @@ internal static class Program
                 4096,
                 4096,
                 0,
-                ref securityAttributes);
+                ref securityAttributes));
             if (pipeHandle.IsInvalid)
             {
                 var error = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
@@ -95,6 +105,120 @@ internal static class Program
         out Microsoft.Win32.SafeHandles.SafeAccessTokenHandle tokenHandle);
 
     private const uint TokenQuery = 0x0008;
+    private const uint TokenAdjustPrivileges = 0x0020;
+    private const uint SePrivilegeEnabled = 0x00000002;
+    private const int ErrorNotAllAssigned = 1300;
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct NativeLuid
+    {
+        public uint LowPart;
+        public int HighPart;
+    }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct NativeLuidAndAttributes
+    {
+        public NativeLuid Luid;
+        public uint Attributes;
+    }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct NativeTokenPrivileges
+    {
+        public uint PrivilegeCount;
+        public NativeLuidAndAttributes Privileges;
+    }
+
+    [System.Runtime.InteropServices.DllImport("advapi32.dll", EntryPoint = "LookupPrivilegeValueW", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+    private static extern bool LookupPrivilegeValue(
+        string? systemName,
+        string name,
+        out NativeLuid luid);
+
+    [System.Runtime.InteropServices.DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool AdjustTokenPrivileges(
+        Microsoft.Win32.SafeHandles.SafeAccessTokenHandle tokenHandle,
+        bool disableAllPrivileges,
+        IntPtr newState,
+        uint bufferLength,
+        IntPtr previousState,
+        IntPtr returnLength);
+
+    private static T WithSecurityPrivilege<T>(Func<T> action)
+    {
+        using var currentProcess = Process.GetCurrentProcess();
+        if (!OpenProcessToken(
+                currentProcess.Handle,
+                TokenQuery | TokenAdjustPrivileges,
+                out var token))
+            throw new System.ComponentModel.Win32Exception(
+                System.Runtime.InteropServices.Marshal.GetLastWin32Error(),
+                "Das Helper-Token konnte für die Named-Pipe-Sicherheitskonfiguration nicht geöffnet werden.");
+
+        using (token)
+        {
+            if (!LookupPrivilegeValue(null, "SeSecurityPrivilege", out var luid))
+                throw new System.ComponentModel.Win32Exception(
+                    System.Runtime.InteropServices.Marshal.GetLastWin32Error(),
+                    "SeSecurityPrivilege konnte nicht aufgelöst werden.");
+
+            var privileges = new NativeTokenPrivileges
+            {
+                PrivilegeCount = 1,
+                Privileges = new NativeLuidAndAttributes
+                {
+                    Luid = luid,
+                    Attributes = SePrivilegeEnabled
+                }
+            };
+
+            var statePointer = System.Runtime.InteropServices.Marshal.AllocHGlobal(
+                System.Runtime.InteropServices.Marshal.SizeOf<NativeTokenPrivileges>());
+            var previousStatePointer = System.Runtime.InteropServices.Marshal.AllocHGlobal(256);
+            var returnLengthPointer = System.Runtime.InteropServices.Marshal.AllocHGlobal(sizeof(uint));
+            try
+            {
+                System.Runtime.InteropServices.Marshal.StructureToPtr(privileges, statePointer, false);
+                System.Runtime.InteropServices.Marshal.WriteInt32(returnLengthPointer, 0);
+                if (!AdjustTokenPrivileges(
+                        token, false, statePointer, 256, previousStatePointer, returnLengthPointer))
+                    throw new System.ComponentModel.Win32Exception(
+                        System.Runtime.InteropServices.Marshal.GetLastWin32Error(),
+                        "SeSecurityPrivilege konnte nicht aktiviert werden.");
+
+                var enableError = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
+                if (enableError == ErrorNotAllAssigned)
+                    throw new UnauthorizedAccessException(
+                        "Das erhöhte Helper-Token besitzt SeSecurityPrivilege nicht; eine medium-integrity Named Pipe kann daher nicht sicher erstellt werden.");
+                if (enableError != 0)
+                    throw new System.ComponentModel.Win32Exception(
+                        enableError, "SeSecurityPrivilege konnte nicht zuverlässig aktiviert werden.");
+
+                try
+                {
+                    return action();
+                }
+                finally
+                {
+                    var previousLength = System.Runtime.InteropServices.Marshal.ReadInt32(returnLengthPointer);
+                    if (previousLength > 0 && previousLength <= 256 &&
+                        !AdjustTokenPrivileges(token, false, previousStatePointer, 0, IntPtr.Zero, IntPtr.Zero))
+                    {
+                        Console.Error.WriteLine(
+                            "WARNUNG: Der vorherige Zustand von SeSecurityPrivilege konnte nicht wiederhergestellt werden: " +
+                            System.Runtime.InteropServices.Marshal.GetLastWin32Error());
+                    }
+                }
+            }
+            finally
+            {
+                System.Runtime.InteropServices.Marshal.FreeHGlobal(returnLengthPointer);
+                System.Runtime.InteropServices.Marshal.FreeHGlobal(previousStatePointer);
+                System.Runtime.InteropServices.Marshal.FreeHGlobal(statePointer);
+            }
+        }
+    }
 
     private static bool TryGetExpectedClientPid(string pipeName, out int processId)
     {
