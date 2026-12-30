@@ -441,6 +441,8 @@ impl FiveMTelemetryRuntime {
     /// snapshot fusion on the telemetry/UI worker.
     pub fn ingest_bridge_vehicle_state(
         &self,
+        process_id: u32,
+        process_started_at_100ns: u64,
         source: String,
         throttle: f32,
         brake: f32,
@@ -453,7 +455,10 @@ impl FiveMTelemetryRuntime {
         seated_vehicle: bool,
     ) {
         let Ok(mut slot) = self.session.lock() else { return; };
-        let Some(session) = slot.as_mut() else { return; };
+        let Some(session) = slot.as_mut().filter(|session|
+            session.process_id == process_id
+                && session.process_started_at_100ns == process_started_at_100ns
+        ) else { return; };
         if source != "fivem" || !throttle.is_finite() || !brake.is_finite()
             || !(0.0..=1.0).contains(&throttle) || !(0.0..=1.0).contains(&brake)
             || speed_kmh.is_some_and(|v| !v.is_finite() || !(0.0..=600.0).contains(&v))
