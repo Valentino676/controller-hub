@@ -834,8 +834,6 @@ impl ControllerService {
     /// native vehicle telemetry. R2/L2 are treated as accelerator/brake axes;
     /// this is not proof that the player is in a vehicle.
     pub fn set_local_drive_assist(&self, enabled: bool) -> Result<(), String> {
-        let _assist_guard = self.local_assist_output_lock.lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
         if enabled {
             if !self.haptics_enabled.load(Ordering::Acquire) {
                 return Err("Aktiviere zuerst Haptic Intelligence.".into());
@@ -853,10 +851,17 @@ impl ControllerService {
                 return Err("Der lokale Fahrassistenz-Worker ist nicht verfügbar.".into());
             }
             drop(worker);
+            let _assist_guard = self.local_assist_output_lock.lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if !self.haptics_enabled.load(Ordering::Acquire) {
+                return Err("Haptic Intelligence wurde während der Aktivierung deaktiviert.".into());
+            }
             self.output.set_vehicle_triggers(0, 0)
                 .map_err(|error| format!("Trigger-Reset vor Aktivierung fehlgeschlagen: {error}"))?;
             self.local_drive_assist_enabled.store(true, Ordering::Release);
         } else {
+            let _assist_guard = self.local_assist_output_lock.lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             self.local_drive_assist_enabled.store(false, Ordering::Release);
             self.output.set_vehicle_triggers(0, 0)
                 .map_err(|error| format!("Lokaler Trigger-Reset fehlgeschlagen: {error}"))?;
