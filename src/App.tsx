@@ -1108,9 +1108,11 @@ export default function App() {
       // Disarm FiveM-only output producers before NSIS starts. The backend
       // independently resets both triggers when the HID/controller service exits.
       if (FIVEM_ENABLED) {
-        await invoke("set_fivem_local_drive_assist", { enabled: false }).catch(() => undefined);
+        // Fail closed: never let the updater proceed if the trigger reset or
+        // telemetry shutdown cannot be confirmed by the native backend.
+        await invoke("set_fivem_local_drive_assist", { enabled: false });
         setLocalDriveAssist(false);
-        await invoke("stop_fivem_telemetry").catch(() => undefined);
+        await invoke("stop_fivem_telemetry");
       }
       // Always ask the native XInput service to confirm a safe shutdown before
       // NSIS starts. The frontend flag can be stale after a helper crash or
