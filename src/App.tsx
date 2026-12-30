@@ -895,6 +895,9 @@ export default function App() {
         ? "HUD-Aufnahme freigegeben. Windows zeigt den systemseitigen Aufnahmehinweis."
         : "HUD-Aufnahme widerrufen; gespeicherter OCR-Kontext wurde gelöscht.");
     } catch (error) {
+      // Revocation closes the native in-memory gate before persistence. Keep
+      // the UI deny-by-default even when the disk write reports an error.
+      if (!granted) setHudCaptureConsent(false);
       setHudCaptureMessage("HUD-Freigabe konnte nicht geändert werden: " + String(error));
     } finally {
       setHudCaptureBusy(false);
