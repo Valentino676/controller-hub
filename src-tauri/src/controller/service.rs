@@ -493,6 +493,7 @@ impl ControllerService {
         let output = Arc::new(OutputWorkerHandle::new()?);
         let output_sender = output.sender.clone();
         let worker_output_sender = output_sender.clone();
+        #[cfg(feature = "fivem-telemetry")]
         let assist_output_sender = output_sender.clone();
         let worker_connection_state = output.connection_state();
         let (sender, receiver) = mpsc::channel();
@@ -536,8 +537,7 @@ impl ControllerService {
             )
         };
         #[cfg(not(feature = "fivem-telemetry"))]
-        let (worker_local_assist_sender, worker_local_assist_enabled, local_assist_worker) =
-            (None, None, ());
+        let (worker_local_assist_sender, worker_local_assist_enabled) = (None, None);
         let join = thread::Builder::new()
             .name("controller-hub-hid".into())
             .spawn(move || worker_loop(
