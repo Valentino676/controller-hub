@@ -1391,6 +1391,25 @@ pub fn run() {
     let builder = builder.manage(telemetry_runtime.clone());
 
     let builder = builder.setup(|app| {
+        #[cfg(feature = "fivem-telemetry")]
+        {
+            // Persisted consent is loaded once. Missing, unreadable, or invalid
+            // state defaults to deny; it never grants Windows capture permission.
+            let granted = match app.path().app_config_dir() {
+                Ok(config_dir) => match games::hud_capture_consent::load(&config_dir) {
+                    Ok(consent) => consent.granted,
+                    Err(error) => {
+                        diagnostics::record("fivem_hud_capture", &format!("consent_rejected_default_deny:{error}"));
+                        false
+                    }
+                },
+                Err(error) => {
+                    diagnostics::record("fivem_hud_capture", &format!("config_dir_unavailable_default_deny:{error}"));
+                    false
+                }
+            };
+            app.manage(games::hud_capture_consent::RuntimeConsent::new(granted));
+        }
         #[cfg(all(windows, feature = "xinput-compatibility"))]
         {
             match controller::virtual_output::recover_hidhide_on_startup(&app.handle()) {
@@ -1542,6 +1561,12 @@ pub fn run() {
         stop_fivem_telemetry,
         #[cfg(feature = "fivem-telemetry")]
         get_fivem_telemetry_snapshot,
+        #[cfg(all(target_os = "windows", feature = "fivem-telemetry"))]
+        get_fivem_hud_capture_consent,
+        #[cfg(all(target_os = "windows", feature = "fivem-telemetry"))]
+        set_fivem_hud_capture_consent,
+        #[cfg(all(target_os = "windows", feature = "fivem-telemetry"))]
+        process_fivem_hud_frame,
         #[cfg(feature = "fivem-telemetry")]
         set_fivem_local_drive_assist,
         #[cfg(feature = "fivem-telemetry")]
@@ -1581,6 +1606,16 @@ pub fn run() {
         set_game_audio_capture_consent,
         get_running_game_profile,
         get_running_compatibility_target,
+        #[cfg(all(target_os = "windows", feature = "fivem-telemetry"))]
+        get_fivem_hud_capture_consent,
+        #[cfg(all(target_os = "windows", feature = "fivem-telemetry"))]
+        set_fivem_hud_capture_consent,
+        #[cfg(all(target_os = "windows", feature = "fivem-telemetry"))]
+        process_fivem_hud_frame,
+        #[cfg(feature = "fivem-telemetry")]
+        set_fivem_local_drive_assist,
+        #[cfg(feature = "fivem-telemetry")]
+        get_fivem_local_drive_assist,
         save_game_profile
     ]);
 
