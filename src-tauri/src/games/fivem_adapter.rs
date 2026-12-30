@@ -3,6 +3,8 @@
 //! FiveM-specific executable identification and launcher handling live here;
 //! generic game detection, profiles and session coordination do not depend on it.
 use super::process_lifecycle_adapter::ProcessIdentity;
+use super::detection::AdapterProcessMatch;
+use super::compatibility::NativeSupport;
 #[cfg(target_os = "windows")]
 use super::process_lifecycle_adapter::enumerate_running_processes;
 
@@ -16,6 +18,17 @@ pub fn find_fivem_process_identity() -> Result<Option<ProcessIdentity>, String> 
 #[cfg(not(target_os = "windows"))]
 pub fn find_fivem_process_identity() -> Result<Option<ProcessIdentity>, String> {
     Ok(None)
+}
+
+/// Publish a neutral match to the universal game detector. The adapter owns
+/// FiveM's process signature; the shared detector owns profile resolution and
+/// the universal XInput route.
+pub fn find_fivem_compatibility_match() -> Result<Option<AdapterProcessMatch>, String> {
+    Ok(find_fivem_process_identity()?.map(|process| AdapterProcessMatch {
+        executable: process.executable,
+        profile_id: "gta-v".into(),
+        native_support: NativeSupport::VerifiedGenericOnly,
+    }))
 }
 
 pub fn find_fivem_process_id() -> Result<Option<u32>, String> {
