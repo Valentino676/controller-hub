@@ -327,6 +327,9 @@ test('server-free FiveM drive assist uses bounded HID handoff and resets before 
   assert.match(service, /output: Arc<OutputWorkerHandle>/);
   assert.match(service, /output\.set_vehicle_triggers\(values\.0, values\.1\)/);
   assert.doesNotMatch(service, /OutputCommand::VehicleTriggers/);
+  assert.match(service, /local_assist_output_lock: Arc<Mutex<\(\)>>/);
+  assert.match(service, /let _assist_guard = self\.local_assist_output_lock\.lock\(\)/);
+  assert.match(service, /let _output_guard = output_lock\.lock\(\)/);
   assert.match(service, /local_drive_assist_enabled\.store\(false, Ordering::Release\)/);
   assert.match(lib, /set_fivem_local_drive_assist/);
   assert.match(lib, /let assist_result = service\.set_local_drive_assist\(false\)/);
