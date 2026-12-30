@@ -237,14 +237,14 @@ internal static class HidHideMask
     private static string[] GetProgramFilesInstallRoots() =>
         new[]
         {
+            // SpecialFolder values resolve through Windows Known Folders. Never
+            // trust ProgramFiles* environment variables inherited from a caller.
             Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
-            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
-            Environment.GetEnvironmentVariable("ProgramW6432"),
-            Environment.GetEnvironmentVariable("ProgramFiles"),
-            Environment.GetEnvironmentVariable("ProgramFiles(x86)")
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86)
         }
-        .Where(path => !string.IsNullOrWhiteSpace(path))
-        .Select(path => NormalizeWindowsPath(path!))
+        .Where(path => !string.IsNullOrWhiteSpace(path) && Path.IsPathFullyQualified(path))
+        .Select(path => NormalizeWindowsPath(path))
+        .Where(Directory.Exists)
         .Distinct(StringComparer.OrdinalIgnoreCase)
         .ToArray();
 
