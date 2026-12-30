@@ -231,6 +231,16 @@ mod tests {
     }
 
     #[test]
+    fn built_in_gta_profile_is_adapter_agnostic() {
+        let profile = default_profiles().into_iter()
+            .find(|profile| profile.id == "gta-v")
+            .expect("built-in GTA profile");
+        assert!(profile.executable_names.iter().all(|pattern| {
+            !pattern.to_ascii_lowercase().starts_with("fivem")
+        }));
+    }
+
+    #[test]
     fn rejects_global_or_ambiguous_executable_wildcards() {
         let mut profile = sample();
         profile.executable_names = vec!["*.exe".into()];
