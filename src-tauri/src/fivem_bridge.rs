@@ -200,34 +200,30 @@ mod peer_auth {
         name.starts_with("fivem_b") && name.ends_with("_gtaprocess.exe")
     }
 
-    fn is_fivem_process_or_descendant(
+    fn fivem_ancestor_identity(
         process_id: u32,
         processes: &HashMap<u32, ProcessInfo>,
-    ) -> bool {
+    ) -> Option<(u32, u64)> {
         let mut current = process_id;
         for _ in 0..32 {
-            let Some(info) = processes.get(&current) else {
-                return false;
-            };
+            let info = processes.get(&current)?;
             if is_fivem_game_executable(&info.executable) {
-                return true;
+                return Some((current, info.started_at_100ns));
             }
             let parent = info.parent_pid;
             if parent == 0 || parent == current {
-                return false;
+                return None;
             }
             // A real parent must predate its child. If a parent PID was reused
             // after the child started, reject the ancestry rather than trusting
             // the unrelated process now occupying that PID.
-            let Some(parent_info) = processes.get(&parent) else {
-                return false;
-            };
+            let parent_info = processes.get(&parent)?;
             if parent_info.started_at_100ns > info.started_at_100ns {
-                return false;
+                return None;
             }
             current = parent;
         }
-        false
+        None
     }
 
     fn process_snapshot() -> Option<HashMap<u32, ProcessInfo>> {
@@ -341,34 +337,26 @@ mod peer_auth {
         None
     }
 
-    pub fn authorize_peer(remote_port: u16) -> bool {
-        let Some(process_id) = tcp_owner_pid(remote_port) else {
-            return false;
-        };
-        let Some(processes) = process_snapshot() else {
-            return false;
-        };
+    pub fn authorized_fivem_process(remote_port: u16) -> Option<(u32, u64)> {
+        let process_id = tcp_owner_pid(remote_port)?;
+        let processes = process_snapshot()?;
         // Re-read the socket owner through a live process handle after the
         // snapshot. If its PID was reused during enumeration, the creation
         // timestamp and executable must still match the captured process info.
-        let Some((started_at_100ns, actual_path, _parent_pid)) = process_info(process_id) else {
-            return false;
-        };
-        let Some(snapshot_owner) = processes.get(&process_id) else {
-            return false;
-        };
+        let (started_at_100ns, actual_path, _parent_pid) = process_info(process_id)?;
+        let snapshot_owner = processes.get(&process_id)?;
         if snapshot_owner.started_at_100ns != started_at_100ns
             || !snapshot_name_matches(&snapshot_owner.executable, &actual_path)
         {
-            return false;
+            return None;
         }
-        is_fivem_process_or_descendant(process_id, &processes)
+        fivem_ancestor_identity(process_id, &processes)
     }
 
     #[cfg(test)]
     mod tests {
         use super::{
-            is_fivem_game_executable, is_fivem_process_or_descendant,
+            fivem_ancestor_identity, is_fivem_game_executable,
             snapshot_name_matches, ProcessInfo,
         };
         use std::collections::HashMap;
@@ -389,10 +377,10 @@ mod peer_auth {
                 (101, ProcessInfo { parent_pid: 100, started_at_100ns: 30, executable: "FiveM_CEF.exe".into() }),
                 (200, ProcessInfo { parent_pid: 1, started_at_100ns: 30, executable: "other.exe".into() }),
             ]);
-            assert!(is_fivem_process_or_descendant(100, &processes));
-            assert!(is_fivem_process_or_descendant(101, &processes));
-            assert!(!is_fivem_process_or_descendant(200, &processes));
-            assert!(!is_fivem_process_or_descendant(999, &processes));
+            assert_eq!(fivem_ancestor_identity(100, &processes), Some((100, 20)));
+            assert_eq!(fivem_ancestor_identity(101, &processes), Some((100, 20)));
+            assert_eq!(fivem_ancestor_identity(200, &processes), None);
+            assert_eq!(fivem_ancestor_identity(999, &processes), None);
         }
 
         #[test]
@@ -402,7 +390,7 @@ mod peer_auth {
                 (11, ProcessInfo { parent_pid: 1, started_at_100ns: 200, executable: "FiveM_b3095_GTAProcess.exe".into() }),
                 (1, ProcessInfo { parent_pid: 0, started_at_100ns: 1, executable: "explorer.exe".into() }),
             ]);
-            assert!(!is_fivem_process_or_descendant(10, &processes));
+            assert_eq!(fivem_ancestor_identity(10, &processes), None);
         }
 
         #[test]
@@ -412,7 +400,7 @@ mod peer_auth {
                 (11, ProcessInfo { parent_pid: 12, started_at_100ns: 20, executable: "middle.exe".into() }),
                 (12, ProcessInfo { parent_pid: 0, started_at_100ns: 10, executable: "parent.exe".into() }),
             ]);
-            assert!(!is_fivem_process_or_descendant(10, &processes));
+            assert_eq!(fivem_ancestor_identity(10, &processes), None);
         }
 
         #[test]
@@ -673,10 +661,19 @@ fn handle_connection(stream: TcpStream, service: &ControllerService, state: &Bri
         _ => return,
     };
     #[cfg(windows)]
-    if !peer_auth::authorize_peer(peer.port()) {
-        let mut stream = stream;
-        respond(&mut stream, "403 Forbidden", None);
-        return;
+    {
+        let Some((game_process_id, game_process_started_at_100ns)) = peer_auth::authorized_fivem_process(peer.port()) else {
+            let mut stream = stream;
+            respond(&mut stream, "403 Forbidden", None);
+            return;
+        };
+        // A valid FiveM process tree is not enough: bind the peer to the exact
+        // PID + creation-time identity of the currently active telemetry session.
+        if !telemetry.matches_process_identity(game_process_id, game_process_started_at_100ns) {
+            let mut stream = stream;
+            respond(&mut stream, "403 Forbidden", None);
+            return;
+        }
     }
     let _ = stream.set_read_timeout(Some(Duration::from_millis(300)));
     let _ = stream.set_write_timeout(Some(Duration::from_millis(300)));
