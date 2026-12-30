@@ -256,6 +256,10 @@ test('elevated operations require a protected per-machine installation', () => {
   assert.doesNotMatch(virtualOutput, /data1: 0xA77F5D77/);
   assert.match(helper, /EnsureControllerHubAppPathIsProtected/);
   assert.match(helper, /ProgramFilesX86/);
+  assert.doesNotMatch(helper, /GetEnvironmentVariable\("Program(?:W6432|Files)/);
+  assert.match(helper, /IsTrustedInstallOwner/);
+  assert.match(helper, /SelfTestInstallOwnerValidationRejectsUntrustedOwners/);
+  assert.match(helper, /AccessControlSections\.Access \| AccessControlSections\.Owner/);
   assert.match(helper, /DeleteSubdirectoriesAndFiles/);
   assert.match(helper, /Installationsverzeichnisse dürfen keine Junctions/);
   assert.equal((program.match(/EnsureControllerHubAppPathIsProtected\(appPath\)/g) || []).length, 4,
@@ -349,9 +353,13 @@ test('every Rust feature-matrix command fails immediately when its test run fail
 test('startup relaunch selects only the exact matching stable or development install executable', () => {
   const main = readFileSync(resolve('src-tauri/src/main.rs'), 'utf8');
   const identity = readFileSync(resolve('src-tauri/src/install_identity.rs'), 'utf8');
+  assert.match(main, /windows_program_files_root\(\)/);
   assert.match(main, /expected_executable_path\(&program_files, VERSION\)/);
   assert.match(main, /is_expected_install_executable/);
-  assert.match(main, /if expected\.exists\(\)/);
+  assert.match(main, /if expected\.is_file\(\)/);
+  assert.doesNotMatch(main, /var_os\("Program(?:W6432|Files)"\)/);
+  assert.match(identity, /SHGetKnownFolderPath/);
+  assert.match(identity, /FOLDERID_PROGRAM_FILES/);
   assert.match(main, /Die erwartete \{\}-Per-Machine-Installation wurde nicht gefunden/);
   assert.match(identity, /version\.contains\("-dev\."\)/);
   assert.match(identity, /"Controller Hub Dev"/);
