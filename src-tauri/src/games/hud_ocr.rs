@@ -42,7 +42,18 @@ pub fn parse_hud_text(text: &str) -> Option<HudReading> {
 }
 
 fn parse_number(value: &str) -> Option<f32> {
-    let parsed = value.parse::<f32>().ok()?;
+    // HUDs commonly render RPM with a locale-specific thousands separator
+    // (3.600 / 3,600). Treat three-digit groups as grouping, not decimals.
+    let parts = value.split('.').collect::<Vec<_>>();
+    let normalized = if parts.len() > 1
+        && parts[0].chars().all(|character| character.is_ascii_digit())
+        && parts.iter().skip(1).all(|part| part.len() == 3 && part.chars().all(|character| character.is_ascii_digit()))
+    {
+        parts.concat()
+    } else {
+        value.to_owned()
+    };
+    let parsed = normalized.parse::<f32>().ok()?;
     parsed.is_finite().then_some(parsed)
 }
 
@@ -126,6 +137,12 @@ mod tests {
         let reading = parse_hud_text("U/MIN 3600").unwrap();
         assert_eq!(reading.rpm, Some(3600.0));
         assert!(parse_hud_text("").is_none());
+    }
+
+    #[test]
+    fn parses_locale_grouped_rpm_values() {
+        assert_eq!(parse_hud_text("3.600 U/MIN").unwrap().rpm, Some(3600.0));
+        assert_eq!(parse_hud_text("4,200 RPM").unwrap().rpm, Some(4200.0));
     }
 
     #[test]
