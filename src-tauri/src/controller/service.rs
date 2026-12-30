@@ -31,7 +31,9 @@ pub struct ControllerService {
     output: Arc<OutputWorkerHandle>,
     latest_report: Arc<(Mutex<Option<([u8; 64], std::time::Instant)>>, Condvar)>,
     state_cache: Arc<Mutex<ControllerState>>,
-    latency_metrics: Arc<Mutex<LatencyAccumulator>>,
+    latency_metrics: Arc<Mutex<LatencyAccumulator)>>,
+    local_drive_assist_enabled: Arc<AtomicBool>,
+    local_assist_worker: Arc<LocalDriveAssistWorkerHandle>,
 }
 
 #[derive(Default)]
@@ -164,6 +166,18 @@ impl LatencyAccumulator {
 struct WorkerHandle {
     sender: mpsc::Sender<WorkerCommand>,
     join: Mutex<Option<JoinHandle<()>>>,
+}
+
+struct LocalDriveAssistWorkerHandle {
+    join: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl Drop for LocalDriveAssistWorkerHandle {
+    fn drop(&mut self) {
+        if let Ok(join) = self.join.get_mut() {
+            if let Some(handle) = join.take() { let _ = handle.join(); }
+        }
+    }
 }
 
 pub(super) enum HapticWorkerCommand {
@@ -482,9 +496,30 @@ impl ControllerService {
         let worker_state_cache = Arc::clone(&state_cache);
         let latency_metrics = Arc::new(Mutex::new(LatencyAccumulator::default()));
         let worker_latency_metrics = Arc::clone(&latency_metrics);
+        let haptics_enabled = Arc::new(AtomicBool::new(false));
+        let haptics_intensity = Arc::new(AtomicU8::new(70));
+        let local_drive_assist_enabled = Arc::new(AtomicBool::new(false));
+        let (local_assist_sender, local_assist_receiver) = mpsc::sync_channel::<ControllerInput>(1);
+        let assist_join = thread::Builder::new()
+            .name("controller-hub-local-drive-assist".into())
+            .spawn({
+                let enabled = Arc::clone(&local_drive_assist_enabled);
+                let haptics = Arc::clone(&haptics_enabled);
+                let intensity = Arc::clone(&haptics_intensity);
+                let output = output_sender.clone();
+                move || local_drive_assist_loop(local_assist_receiver, output, enabled, haptics, intensity)
+            })
+            .map_err(|error| format!("Lokaler Fahrassistenz-Worker konnte nicht gestartet werden: {error}"))?;
+        let local_assist_worker = Arc::new(LocalDriveAssistWorkerHandle { join: Mutex::new(Some(assist_join)) });
+        let worker_local_assist_sender = local_assist_sender;
+        let worker_local_assist_enabled = Arc::clone(&local_drive_assist_enabled);
         let join = thread::Builder::new()
             .name("controller-hub-hid".into())
-            .spawn(move || worker_loop(receiver, worker_output_sender, worker_connection_state, worker_report, worker_state_cache, worker_latency_metrics))
+            .spawn(move || worker_loop(
+                receiver, worker_output_sender, worker_connection_state, worker_report,
+                worker_state_cache, worker_latency_metrics, worker_local_assist_sender,
+                worker_local_assist_enabled,
+            ))
             .map_err(|error| format!("HID-Controller-Dienst konnte nicht gestartet werden: {error}"))?;
 
         let learning_enabled = Arc::new(AtomicBool::new(false));
@@ -495,9 +530,6 @@ impl ControllerService {
             Arc::clone(&learning_enabled),
             Arc::clone(&pending_haptic_feedback),
         )?);
-        let haptics_enabled = Arc::new(AtomicBool::new(false));
-        let haptics_intensity = Arc::new(AtomicU8::new(70));
-
         Ok(Self {
             latest_report,
             state_cache,
@@ -513,6 +545,8 @@ impl ControllerService {
                 join: Mutex::new(Some(join)),
             }),
             output,
+            local_drive_assist_enabled,
+            local_assist_worker,
         })
     }
 
@@ -634,6 +668,9 @@ impl ControllerService {
         })?;
         self.haptics_enabled.store(enabled, Ordering::Release);
         self.haptics_intensity.store(intensity_percent, Ordering::Release);
+        if !enabled {
+            self.local_drive_assist_enabled.store(false, Ordering::Release);
+        }
         Ok(())
     }
 
@@ -754,6 +791,31 @@ impl ControllerService {
         self.output.set_vehicle_triggers(throttle, brake)
     }
 
+    /// Arm a clearly-labelled local assist mode for servers that do not provide
+    /// native vehicle telemetry. R2/L2 are treated as accelerator/brake axes;
+    /// this is not proof that the player is in a vehicle.
+    pub fn set_local_drive_assist(&self, enabled: bool) -> Result<(), String> {
+        if enabled {
+            if !self.haptics_enabled.load(Ordering::Acquire) {
+                return Err("Aktiviere zuerst Haptic Intelligence.".into());
+            }
+            let state = self.state()?;
+            if state.devices.is_empty() || state.input.is_none() {
+                return Err("Für die lokale Fahrassistenz muss ein DualSense per USB verbunden sein.".into());
+            }
+            self.local_drive_assist_enabled.store(true, Ordering::Release);
+        } else {
+            self.local_drive_assist_enabled.store(false, Ordering::Release);
+            self.output.set_vehicle_triggers(0, 0)
+                .map_err(|error| format!("Lokaler Trigger-Reset fehlgeschlagen: {error}"))?;
+        }
+        Ok(())
+    }
+
+    pub fn local_drive_assist_enabled(&self) -> bool {
+        self.local_drive_assist_enabled.load(Ordering::Acquire)
+    }
+
     /// Forward game-originated XInput vibration directly to the physical
     /// DualSense output worker. This bypasses the Haptic Intelligence queue.
     pub fn forward_game_rumble(&self, left: u8, right: u8) -> Result<(), String> {
@@ -790,9 +852,14 @@ fn worker_loop(
     latest_report: Arc<(Mutex<Option<([u8; 64], std::time::Instant)>>, Condvar)>,
     state_cache: Arc<Mutex<ControllerState>>,
     latency_metrics: Arc<Mutex<LatencyAccumulator>>,
+    local_assist_sender: mpsc::SyncSender<ControllerInput>,
+    local_assist_enabled: Arc<AtomicBool>,
 ) {
     crate::diagnostics::record_async("hid", "worker_started");
-    let mut runtime = HidRuntime::new(latest_report, Arc::clone(&latency_metrics), output_sender, output_connection_state);
+    let mut runtime = HidRuntime::new(
+        latest_report, Arc::clone(&latency_metrics), output_sender, output_connection_state,
+        local_assist_sender, local_assist_enabled,
+    );
 
     loop {
         #[cfg(target_os = "windows")]
@@ -916,6 +983,8 @@ struct HidRuntime {
     output_connection_state: Arc<Mutex<Option<OutputCommand>>>,
     latest_report: Arc<(Mutex<Option<([u8; 64], std::time::Instant)>>, Condvar)>,
     latency_metrics: Arc<Mutex<LatencyAccumulator>>,
+    local_assist_sender: mpsc::SyncSender<ControllerInput>,
+    local_assist_enabled: Arc<AtomicBool>,
 }
 
 impl HidRuntime {
@@ -924,6 +993,8 @@ impl HidRuntime {
         latency_metrics: Arc<Mutex<LatencyAccumulator>>,
         output_sender: mpsc::SyncSender<OutputCommand>,
         output_connection_state: Arc<Mutex<Option<OutputCommand>>>,
+        local_assist_sender: mpsc::SyncSender<ControllerInput>,
+        local_assist_enabled: Arc<AtomicBool>,
     ) -> Self {
         Self {
             devices: Vec::new(),
@@ -945,6 +1016,8 @@ impl HidRuntime {
             output_connection_state,
             latest_report,
             latency_metrics,
+            local_assist_sender,
+            local_assist_enabled,
         }
     }
 
@@ -1150,6 +1223,11 @@ impl HidRuntime {
                     Instant::now(),
                 ) {
                     self.last_error = None;
+                    if self.local_assist_enabled.load(Ordering::Acquire) {
+                        if let Some(input) = self.input.as_ref() {
+                            let _ = self.local_assist_sender.try_send(input.clone());
+                        }
+                    }
                 }
             }
             Err(error) => {
@@ -1181,12 +1259,74 @@ impl HidRuntime {
         }
         self.active_device = None;
         self.active_product_id = None;
+        disarm_local_drive_assist(&self.local_assist_enabled, &self.local_assist_sender);
     }
 
     #[cfg(target_os = "windows")]
     fn clear_active_device(&mut self) {
         self.clear_active_device_handles();
         clear_hid_input_state(&mut self.input, &self.latest_report, &self.latency_metrics);
+    }
+}
+
+fn disarm_local_drive_assist(
+    enabled: &AtomicBool,
+    sender: &mpsc::SyncSender<ControllerInput>,
+) {
+    enabled.store(false, Ordering::Release);
+    let _ = sender.try_send(ControllerInput::neutral());
+}
+
+/// Isolated event-driven fallback. Only physical R2/L2 axes are mirrored after
+/// explicit user arming; this does not infer driver identity or vehicle state.
+fn local_drive_assist_loop(
+    receiver: mpsc::Receiver<ControllerInput>,
+    output_sender: mpsc::SyncSender<OutputCommand>,
+    enabled: Arc<AtomicBool>,
+    haptics_enabled: Arc<AtomicBool>,
+    intensity: Arc<AtomicU8>,
+) {
+    let mut last_input_at: Option<Instant> = None;
+    let mut last_output: Option<(u8, u8)> = None;
+    let mut reset_sent = false;
+    loop {
+        match receiver.recv_timeout(Duration::from_millis(50)) {
+            Ok(input) => {
+                last_input_at = Some(Instant::now());
+                if enabled.load(Ordering::Acquire) && haptics_enabled.load(Ordering::Acquire) {
+                    let scale = u16::from(intensity.load(Ordering::Acquire).min(100));
+                    let values = (
+                        ((u16::from(input.right_trigger) * scale) / 100) as u8,
+                        ((u16::from(input.left_trigger) * scale) / 100) as u8,
+                    );
+                    if last_output != Some(values) {
+                        if output_sender.send(OutputCommand::VehicleTriggers {
+                            throttle: values.0, brake: values.1,
+                        }).is_err() { break; }
+                        last_output = Some(values);
+                        reset_sent = false;
+                    }
+                } else if !reset_sent {
+                    if output_sender.send(OutputCommand::VehicleTriggers { throttle: 0, brake: 0 }).is_err() { break; }
+                    last_output = Some((0, 0));
+                    reset_sent = true;
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                let stale = last_input_at.is_none_or(|at| at.elapsed() > Duration::from_millis(150));
+                if (!enabled.load(Ordering::Acquire) || !haptics_enabled.load(Ordering::Acquire) || stale)
+                    && !reset_sent
+                {
+                    if output_sender.send(OutputCommand::VehicleTriggers { throttle: 0, brake: 0 }).is_err() { break; }
+                    last_output = Some((0, 0));
+                    reset_sent = true;
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                let _ = output_sender.send(OutputCommand::VehicleTriggers { throttle: 0, brake: 0 });
+                break;
+            }
+        }
     }
 }
 
