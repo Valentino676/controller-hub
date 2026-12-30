@@ -324,6 +324,9 @@ test('server-free FiveM drive assist uses bounded HID handoff and resets before 
   assert.match(service, /controller-hub-local-drive-assist/);
   assert.match(service, /if let \(Some\(enabled\), Some\(sender\)\)[\s\S]*?sender\.try_send\(input\.clone\(\)\)/);
   assert.match(service, /Duration::from_millis\(150\)/);
+  assert.match(service, /output: Arc<OutputWorkerHandle>/);
+  assert.match(service, /output\.set_vehicle_triggers\(values\.0, values\.1\)/);
+  assert.doesNotMatch(service, /OutputCommand::VehicleTriggers/);
   assert.match(service, /local_drive_assist_enabled\.store\(false, Ordering::Release\)/);
   assert.match(lib, /set_fivem_local_drive_assist/);
   assert.match(lib, /let assist_result = service\.set_local_drive_assist\(false\)/);
