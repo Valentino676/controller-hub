@@ -493,8 +493,6 @@ impl ControllerService {
         let output = Arc::new(OutputWorkerHandle::new()?);
         let output_sender = output.sender.clone();
         let worker_output_sender = output_sender.clone();
-        #[cfg(feature = "fivem-telemetry")]
-        let assist_output_sender = output_sender.clone();
         let worker_connection_state = output.connection_state();
         let (sender, receiver) = mpsc::channel();
         let latest_report: Arc<(Mutex<Option<([u8; 64], std::time::Instant)>>, Condvar)> =
@@ -527,7 +525,8 @@ impl ControllerService {
                     let enabled = Arc::clone(&local_drive_assist_enabled);
                     let haptics = Arc::clone(&haptics_enabled);
                     let intensity = Arc::clone(&haptics_intensity);
-                    move || local_drive_assist_loop(local_assist_receiver, assist_output_sender, enabled, haptics, intensity)
+                    let assist_output = Arc::clone(&output);
+                    move || local_drive_assist_loop(local_assist_receiver, assist_output, enabled, haptics, intensity)
                 })
                 .map_err(|error| format!("Lokaler Fahrassistenz-Worker konnte nicht gestartet werden: {error}"))?;
             (
@@ -1326,7 +1325,7 @@ fn disarm_local_drive_assist(
 #[cfg(feature = "fivem-telemetry")]
 fn local_drive_assist_loop(
     receiver: mpsc::Receiver<ControllerInput>,
-    output_sender: mpsc::SyncSender<OutputCommand>,
+    output: Arc<OutputWorkerHandle>,
     enabled: Arc<AtomicBool>,
     haptics_enabled: Arc<AtomicBool>,
     intensity: Arc<AtomicU8>,
@@ -1355,14 +1354,12 @@ fn local_drive_assist_loop(
                         ((u16::from(input.left_trigger) * scale) / 100) as u8,
                     );
                     if last_output != Some(values) {
-                        if output_sender.send(OutputCommand::VehicleTriggers {
-                            throttle: values.0, brake: values.1,
-                        }).is_err() { break; }
+                        if output.set_vehicle_triggers(values.0, values.1).is_err() { break; }
                         last_output = Some(values);
                         reset_sent = false;
                     }
                 } else if !reset_sent {
-                    if output_sender.send(OutputCommand::VehicleTriggers { throttle: 0, brake: 0 }).is_err() { break; }
+                    if output.set_vehicle_triggers(0, 0).is_err() { break; }
                     last_output = Some((0, 0));
                     reset_sent = true;
                 }
@@ -1372,13 +1369,13 @@ fn local_drive_assist_loop(
                 if (!enabled.load(Ordering::Acquire) || !haptics_enabled.load(Ordering::Acquire) || stale)
                     && !reset_sent
                 {
-                    if output_sender.send(OutputCommand::VehicleTriggers { throttle: 0, brake: 0 }).is_err() { break; }
+                    if output.set_vehicle_triggers(0, 0).is_err() { break; }
                     last_output = Some((0, 0));
                     reset_sent = true;
                 }
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
-                let _ = output_sender.send(OutputCommand::VehicleTriggers { throttle: 0, brake: 0 });
+                let _ = output.set_vehicle_triggers(0, 0);
                 break;
             }
         }
