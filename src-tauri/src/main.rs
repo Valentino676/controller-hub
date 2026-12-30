@@ -12,17 +12,20 @@ fn relaunch_from_machine_install() -> Result<bool, String> {
         .canonicalize()
         .map_err(|error| format!("Laufender Programm-Pfad konnte nicht aufgelöst werden: {error}"))?;
 
-    let program_files = std::env::var_os("ProgramW6432")
-        .or_else(|| std::env::var_os("ProgramFiles"))
-        .ok_or_else(|| "Windows-ProgramFiles-Verzeichnis konnte nicht ermittelt werden.".to_string())?;
-    let program_files = std::path::PathBuf::from(program_files)
+    // Resolve the machine install root through Windows Known Folders. Process
+    // environment variables are inherited from the caller and are not a trust
+    // source for locating an executable that will be relaunched.
+    let program_files = controller_hub_lib::install_identity::windows_program_files_root()?
         .canonicalize()
         .map_err(|error| format!("Windows-ProgramFiles-Verzeichnis konnte nicht aufgelöst werden: {error}"))?;
 
     let expected = controller_hub_lib::install_identity::expected_executable_path(&program_files, VERSION);
-    if expected.exists() {
+    if expected.is_file() {
         let canonical_expected = expected.canonicalize()
             .map_err(|error| format!("Per-Machine-Programmdatei konnte nicht aufgelöst werden: {error}"))?;
+        if !canonical_expected.is_file() {
+            return Err("Die erwartete Per-Machine-Programmdatei ist keine reguläre Datei.".into());
+        }
         if !controller_hub_lib::install_identity::is_expected_install_executable(
             &canonical_expected,
             std::slice::from_ref(&program_files),
