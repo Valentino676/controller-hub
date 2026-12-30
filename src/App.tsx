@@ -839,6 +839,12 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (hapticEnabled || !localDriveAssist) return;
+    setLocalDriveAssist(false);
+    void invoke("set_fivem_local_drive_assist", { enabled: false }).catch(() => undefined);
+  }, [hapticEnabled, localDriveAssist]);
+
+  useEffect(() => {
     if (!FIVEM_ENABLED) return;
     let mounted = true;
     void invoke<HudCaptureConsent>("get_fivem_hud_capture_consent")
