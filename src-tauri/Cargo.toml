@@ -9,8 +9,8 @@ edition = "2021"
 default = []
 xinput-compatibility = []
 fivem-adapter = []
-fivem-telemetry = ["fivem-adapter"]
-fivem-hud-capture = ["fivem-telemetry", "dep:windows", "dep:windows-capture"]
+fivem-telemetry = ["fivem-adapter", "dep:windows", "dep:windows-capture"]
+fivem-hud-capture = ["fivem-telemetry"]
 
 [lib]
 name = "controller_hub_lib"
