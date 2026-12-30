@@ -42,6 +42,76 @@ internal static class Program
         out uint inputBufferSize,
         out uint maxInstances);
 
+    private const uint SeKernelObject = 6;
+    private const uint SaclSecurityInformation = 0x00000008;
+    private const uint LabelSecurityInformation = 0x00000010;
+    private const uint AllSecurityInformation = 0x0000001F;
+    private const uint SecurityDescriptorRevision = 1;
+
+    [System.Runtime.InteropServices.DllImport("advapi32.dll", SetLastError = false)]
+    private static extern uint GetSecurityInfo(
+        Microsoft.Win32.SafeHandles.SafePipeHandle handle,
+        uint objectType,
+        uint securityInformation,
+        IntPtr owner,
+        IntPtr group,
+        IntPtr dacl,
+        IntPtr sacl,
+        out IntPtr securityDescriptor);
+
+    [System.Runtime.InteropServices.DllImport("advapi32.dll", EntryPoint = "ConvertSecurityDescriptorToStringSecurityDescriptorW", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+    private static extern bool ConvertSecurityDescriptorToStringSecurityDescriptor(
+        IntPtr securityDescriptor,
+        uint stringSDRevision,
+        uint securityInformation,
+        out IntPtr stringSecurityDescriptor,
+        out uint stringSecurityDescriptorLength);
+
+    private static string ReadNativePipeSecurityDescriptor(
+        Microsoft.Win32.SafeHandles.SafePipeHandle pipe)
+    {
+        var status = GetSecurityInfo(
+            pipe,
+            SeKernelObject,
+            SaclSecurityInformation | LabelSecurityInformation,
+            IntPtr.Zero,
+            IntPtr.Zero,
+            IntPtr.Zero,
+            IntPtr.Zero,
+            out var descriptor);
+        if (status != 0)
+            throw new System.ComponentModel.Win32Exception(
+                unchecked((int)status),
+                "GetSecurityInfo konnte die SACL/Integrity-Label der Named-Pipe nicht lesen.");
+
+        try
+        {
+            if (!ConvertSecurityDescriptorToStringSecurityDescriptor(
+                    descriptor,
+                    SecurityDescriptorRevision,
+                    AllSecurityInformation,
+                    out var stringDescriptor,
+                    out _))
+                throw new System.ComponentModel.Win32Exception(
+                    System.Runtime.InteropServices.Marshal.GetLastWin32Error(),
+                    "Der native Named-Pipe-Sicherheitsdeskriptor konnte nicht in SDDL umgewandelt werden.");
+
+            try
+            {
+                return System.Runtime.InteropServices.Marshal.PtrToStringUni(stringDescriptor)
+                    ?? throw new InvalidOperationException("Native SDDL conversion returned null.");
+            }
+            finally
+            {
+                LocalFree(stringDescriptor);
+            }
+        }
+        finally
+        {
+            LocalFree(descriptor);
+        }
+    }
+
     private static NamedPipeServerStream CreatePipeServer(string pipeName, PipeSecurity pipeSecurity)
     {
         // The helper runs elevated (High IL), while Controller Hub runs at Medium IL.
@@ -112,15 +182,28 @@ internal static class Program
 
                     try
                     {
-                        var appliedSddl = WithSecurityPrivilege(() =>
+                        var managedSddl = WithSecurityPrivilege(() =>
                             server.GetAccessControl().GetSecurityDescriptorSddlForm(AccessControlSections.All));
                         Console.Error.WriteLine(
-                            $"PIPE_SECURITY_APPLIED name={pipeName} sddl={appliedSddl}");
+                            $"PIPE_SECURITY_MANAGED_READBACK name={pipeName} sddl={managedSddl}");
                     }
                     catch (Exception securityReadException)
                     {
                         Console.Error.WriteLine(
-                            $"PIPE_SECURITY_READBACK_FAILED name={pipeName} exception={securityReadException.GetType().Name} message={securityReadException.Message}");
+                            $"PIPE_SECURITY_MANAGED_READBACK_FAILED name={pipeName} exception={securityReadException.GetType().Name} message={securityReadException.Message}");
+                    }
+
+                    try
+                    {
+                        var nativeSddl = WithSecurityPrivilege(() =>
+                            ReadNativePipeSecurityDescriptor(server.SafePipeHandle));
+                        Console.Error.WriteLine(
+                            $"PIPE_SECURITY_NATIVE_READBACK name={pipeName} sddl={nativeSddl}");
+                    }
+                    catch (Exception securityReadException)
+                    {
+                        Console.Error.WriteLine(
+                            $"PIPE_SECURITY_NATIVE_READBACK_FAILED name={pipeName} exception={securityReadException.GetType().Name} message={securityReadException.Message}");
                     }
                 }
                 catch
