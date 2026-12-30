@@ -133,23 +133,32 @@ pub fn resolve_adapter_process_matches(
         return existing_target;
     }
 
-    if existing_target.is_some() || adapter_matches.len() != 1 {
-        let mut names = adapter_matches.iter()
+    if adapter_matches.len() != 1 {
+        let names = adapter_matches.iter()
             .map(|item| item.executable.as_str())
             .collect::<Vec<_>>();
-        if let Some(existing) = existing_target.as_ref() {
-            names.push(existing.executable.as_str());
-        }
-        names.sort_unstable();
-        names.dedup();
         return Some(super::compatibility::RunningCompatibilityTarget {
             executable: names.join(", "),
             strategy: super::compatibility::InputStrategy::Unsupported,
-            reason: "Mehrere aktive Spielkontexte wurden von Universal-Erkennung und Adaptern gemeldet. Die Profilzuordnung ist nicht eindeutig; XInput bleibt deaktiviert.".into(),
+            reason: "Mehrere Adapter melden gleichzeitig aktive Spielprozesse. Die Profilzuordnung ist nicht eindeutig; XInput bleibt deaktiviert.".into(),
         });
     }
 
     let adapter_match = &adapter_matches[0];
+    // Older persisted GTA profiles may still contain the former FiveM
+    // executable pattern. If the generic detector reports that exact process,
+    // treat it as the same adapter-owned session rather than a second game.
+    let existing_target_is_same_process = existing_target.as_ref().is_some_and(|existing| {
+        existing.executable.to_ascii_lowercase()
+            .contains(&adapter_match.executable.to_ascii_lowercase())
+    });
+    if existing_target.is_some() && !existing_target_is_same_process {
+        return Some(super::compatibility::RunningCompatibilityTarget {
+            executable: format!("{}, {}", existing_target.unwrap().executable, adapter_match.executable),
+            strategy: super::compatibility::InputStrategy::Unsupported,
+            reason: "Mehrere aktive Spielkontexte wurden von Universal-Erkennung und Adaptern gemeldet. Die Profilzuordnung ist nicht eindeutig; XInput bleibt deaktiviert.".into(),
+        });
+    }
     let mut matching_profiles = profiles.iter()
         .filter(|profile| profile.id == adapter_match.profile_id);
     let Some(profile) = matching_profiles.next() else {
