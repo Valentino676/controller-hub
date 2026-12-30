@@ -9,7 +9,8 @@ edition = "2021"
 default = []
 xinput-compatibility = []
 fivem-adapter = []
-fivem-telemetry = ["fivem-adapter", "dep:windows", "dep:windows-capture"]
+game-hud-capture = ["dep:windows", "dep:windows-capture"]
+fivem-telemetry = ["fivem-adapter", "game-hud-capture"]
 fivem-hud-capture = ["fivem-telemetry"]
 
 [lib]
