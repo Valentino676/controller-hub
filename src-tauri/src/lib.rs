@@ -630,7 +630,11 @@ async fn process_fivem_hud_frame(
             if live.pid != process_id || live.started_at_100ns != process_started_at_100ns {
                 return Err("FiveM-Prozessidentität hat sich vor der HUD-Aufnahme geändert.".into());
             }
-            let frame = games::hud_capture::capture_one_frame_for_process(process_id)?;
+            let frame = games::hud_capture::capture_one_frame_for_process(
+                process_id,
+                worker_consent.clone(),
+                consent_generation,
+            )?;
             // The PID can exit or be reused while WGC is starting. Revalidate
             // immediately after capture before interpreting pixels from it.
             let after_capture = games::fivem_adapter::find_fivem_process_identity()?
