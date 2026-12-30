@@ -235,9 +235,8 @@ mod tests {
         let profile = default_profiles().into_iter()
             .find(|profile| profile.id == "gta-v")
             .expect("built-in GTA profile");
-        assert!(profile.executable_names.iter().all(|pattern| {
-            !pattern.to_ascii_lowercase().starts_with("fivem")
-        }));
+        let names = profile.executable_names.iter().map(String::as_str).collect::<Vec<_>>();
+        assert_eq!(names, vec!["GTA5.exe", "GTA5_Enhanced.exe"]);
     }
 
     #[test]
