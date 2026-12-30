@@ -59,22 +59,26 @@ internal static class Program
                 InheritHandle = 0
             };
 
-            var pipeHandle = WithSecurityPrivilege(() => CreateNamedPipeW(
-                BuildPipePath(pipeName),
-                PipeAccessDuplex | FileFlagOverlapped,
-                0,
-                1,
-                4096,
-                4096,
-                0,
-                ref securityAttributes));
-            if (pipeHandle.IsInvalid)
+            var pipeHandle = WithSecurityPrivilege(() =>
             {
-                var error = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
-                pipeHandle.Dispose();
-                throw new System.ComponentModel.Win32Exception(
-                    error, "CreateNamedPipeW konnte den XInput-Kanal nicht erzeugen.");
-            }
+                var handle = CreateNamedPipeW(
+                    BuildPipePath(pipeName),
+                    PipeAccessDuplex | FileFlagOverlapped,
+                    0,
+                    1,
+                    4096,
+                    4096,
+                    0,
+                    ref securityAttributes);
+                if (handle.IsInvalid)
+                {
+                    var error = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
+                    handle.Dispose();
+                    throw new System.ComponentModel.Win32Exception(
+                        error, "CreateNamedPipeW konnte den XInput-Kanal nicht erzeugen.");
+                }
+                return handle;
+            });
 
             try
             {
