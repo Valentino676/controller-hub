@@ -568,6 +568,135 @@ async fn load_gta_vehicle_reference(
         games::vehicle_reference::set_reference_databases(databases)?;
         Ok(reports)    }).await.map_err(|e| e.to_string())?
 }
+#[cfg(all(target_os = "windows", feature = "game-hud-capture"))]
+#[tauri::command]
+fn resolve_active_game_hud_target(
+    coordinator: State<'_, games::session_coordinator::GameSessionCoordinator>,
+) -> Result<games::session_coordinator::ResolvedGameSession, String> {
+    let target = coordinator.resolve_unique_active_game()?;
+    if !games::process_lifecycle_adapter::process_identity_is_current(
+        target.process_id,
+        target.process_started_at_100ns,
+    ) {
+        return Err("Die erkannte Spielprozess-Identität ist nicht mehr aktuell. HUD-Aufnahme wurde abgebrochen.".into());
+    }
+    Ok(target)
+}
+
+#[cfg(all(target_os = "windows", feature = "fivem-telemetry"))]
+#[tauri::command]
+fn get_fivem_hud_capture_consent(
+    consent: State<'_, games::hud_capture_consent::RuntimeConsent>,
+) -> games::hud_capture_consent::HudCaptureConsent {
+    games::hud_capture_consent::HudCaptureConsent {
+        schema_version: 1,
+        granted: consent.is_granted(),
+    }
+}
+
+#[cfg(all(target_os = "windows", feature = "fivem-telemetry"))]
+#[tauri::command]
+async fn set_fivem_hud_capture_consent(
+    app: tauri::AppHandle,
+    consent: State<'_, games::hud_capture_consent::RuntimeConsent>,
+    runtime: State<'_, games::telemetry_runtime::FiveMTelemetryRuntime>,
+    granted: bool,
+) -> Result<games::hud_capture_consent::HudCaptureConsent, String> {
+    // Revoke in memory before disk I/O so an in-flight OCR task cannot
+    // repopulate telemetry while the preference write is still pending.
+    if !granted {
+        consent.set_granted(false);
+        runtime.clear_hud_telemetry();
+    }
+    let dir = app.path().app_config_dir().map_err(|error| error.to_string())?;
+    let saved = tauri::async_runtime::spawn_blocking(move ||
+        games::hud_capture_consent::save(&dir, granted)
+    ).await.map_err(|error| format!("HUD-Freigabe-Speicherung fehlgeschlagen: {error}"))??;
+    if saved.granted {
+        consent.set_granted(true);
+    }
+    Ok(saved)
+}
+
+#[cfg(all(target_os = "windows", feature = "fivem-telemetry"))]
+#[tauri::command]
+async fn process_fivem_hud_frame(
+    runtime: State<'_, games::telemetry_runtime::FiveMTelemetryRuntime>,
+    consent: State<'_, games::hud_capture_consent::RuntimeConsent>,
+) -> Result<Option<games::hud_ocr::HudReading>, String> {
+    let consent_generation = consent.generation_if_granted()
+        .ok_or("HUD-Aufnahme ist nicht freigegeben. Bitte erteile zuerst die ausdrückliche Freigabe.")?;
+    let runtime = runtime.inner().clone();
+    let capture_consent = consent.inner().clone();
+    let (process_id, process_started_at_100ns) = runtime.begin_hud_ocr_frame()
+        .ok_or("HUD-Aufnahme ist nicht verfügbar, läuft bereits oder wurde gerade erst ausgeführt.")?;
+
+    let worker_runtime = runtime.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let worker_consent = capture_consent;
+        let result = (|| -> Result<Option<games::hud_ocr::HudReading>, String> {
+            if !worker_consent.is_granted_for_generation(consent_generation) {
+                return Err("HUD-Aufnahme wurde während des Starts widerrufen oder neu freigegeben.".into());
+            }
+            // Revalidate the full process identity immediately before capture;
+            // PID reuse or a replaced FiveM session must fail closed.
+            let live = games::fivem_adapter::find_fivem_process_identity()?
+                .ok_or("FiveM-GTA-Prozess wurde vor der HUD-Aufnahme beendet.")?;
+            if live.pid != process_id || live.started_at_100ns != process_started_at_100ns {
+                return Err("FiveM-Prozessidentität hat sich vor der HUD-Aufnahme geändert.".into());
+            }
+            let frame = games::hud_capture::capture_one_frame_for_process(
+                process_id,
+                worker_consent.clone(),
+                consent_generation,
+            )?;
+            if !worker_consent.is_granted_for_generation(consent_generation) {
+                return Err("HUD-Aufnahme wurde während der Bildaufnahme widerrufen.".into());
+            }
+            // The PID can exit or be reused while WGC is starting. Revalidate
+            // immediately after capture before interpreting pixels from it.
+            let after_capture = games::fivem_adapter::find_fivem_process_identity()?
+                .ok_or("FiveM-GTA-Prozess wurde während der HUD-Aufnahme beendet.")?;
+            if after_capture.pid != process_id || after_capture.started_at_100ns != process_started_at_100ns {
+                return Err("FiveM-Prozessidentität hat sich während der HUD-Aufnahme geändert.".into());
+            }
+            let text = games::hud_ocr::recognize_bgra(frame.width, frame.height, &frame.bgra)?;
+            let Some(reading) = games::hud_ocr::parse_hud_text(&text) else {
+                return Ok(None);
+            };
+            // Recheck consent and process identity after OCR so neither a
+            // revoke/re-grant nor a FiveM restart can publish an old frame.
+            if !worker_consent.is_granted_for_generation(consent_generation) {
+                return Err("HUD-Aufnahme wurde während der Auswertung widerrufen oder neu freigegeben.".into());
+            }
+            let after_ocr = games::fivem_adapter::find_fivem_process_identity()?
+                .ok_or("FiveM-GTA-Prozess wurde während der OCR-Auswertung beendet.")?;
+            if after_ocr.pid != process_id || after_ocr.started_at_100ns != process_started_at_100ns {
+                return Err("FiveM-Prozessidentität hat sich während der OCR-Auswertung geändert.".into());
+            }
+            worker_runtime.ingest_hud_vehicle_state(
+                &worker_consent,
+                consent_generation,
+                process_id,
+                process_started_at_100ns,
+                reading.speed_kmh,
+                reading.rpm,
+                reading.gear,
+            )?;
+            Ok(Some(reading))
+        })();
+        worker_runtime.finish_hud_ocr_frame(process_id, process_started_at_100ns);
+        result
+    })
+    .await
+    .unwrap_or_else(|error| {
+        // A panic in the blocking worker skips its normal finish callback.
+        // Release the reservation here so a later manual capture can recover.
+        runtime.finish_hud_ocr_frame(process_id, process_started_at_100ns);
+        Err(format!("HUD-Aufnahme/OCR-Arbeiter ist fehlgeschlagen: {error}"))
+    })
+}
+
 #[cfg(all(target_os = "windows", feature = "fivem-telemetry"))]
 #[tauri::command]
 async fn start_fivem_telemetry(
@@ -634,9 +763,12 @@ async fn stop_fivem_telemetry(
         let stop_result = runtime.stop();
         match (reset_result, stop_result) {
             (Ok(()), Ok(())) => Ok(()),
-            (Err(reset), Ok(())) => Err(format!("FiveM-Telemetrie gestoppt, aber Trigger-Reset fehlgeschlagen: {reset}")),
-            (Ok(()), Err(stop)) => Err(format!("Trigger zurückgesetzt, aber FiveM-Telemetrie konnte nicht beendet werden: {stop}")),
-            (Err(reset), Err(stop)) => Err(format!("Trigger-Reset fehlgeschlagen: {reset}; Telemetrie-Stopp fehlgeschlagen: {stop}")),
+            (reset, stop) => {
+                let errors = [reset.err(), stop.err()].into_iter().flatten().collect::<Vec<_>>();
+                if errors.is_empty() { Ok(()) } else {
+                    Err(format!("FiveM beendet; Sicherheits-Reset mit Fehler(n): {}", errors.join("; ")))
+                }
+            }
         }
     })
     .await
@@ -941,11 +1073,16 @@ async fn get_running_compatibility_target(
                 .into_iter()
                 .collect::<Vec<_>>();
             return Ok(games::detection::resolve_adapter_process_matches(
-                &profiles, target, &adapter_matches, backend_available,
+                &profiles,
+                target,
+                &adapter_matches,
+                backend_available,
             ));
         }
         #[cfg(not(feature = "fivem-adapter"))]
-        { Ok(target) }
+        {
+            Ok(target)
+        }
     })
     .await
     .map_err(|error| format!("Automatische Controller-Kompatibilität konnte nicht geprüft werden: {error}"))?
@@ -960,11 +1097,15 @@ async fn get_running_game_profile(
         let detected = games::detection::detect_running_profile(&profiles)?;
         #[cfg(feature = "fivem-adapter")]
         {
-            if detected.is_some() { return Ok(detected); }
+            if detected.is_some() {
+                return Ok(detected);
+            }
             if let Some(adapter_match) = games::fivem_adapter::find_fivem_compatibility_match()? {
                 let mut matches = profiles.iter().filter(|profile| profile.id == adapter_match.profile_id);
                 if let Some(profile) = matches.next() {
-                    if matches.next().is_none() { return Ok(Some(profile.clone())); }
+                    if matches.next().is_none() {
+                        return Ok(Some(profile.clone()));
+                    }
                 }
             }
         }
@@ -1254,6 +1395,25 @@ pub fn run() {
     let builder = builder.manage(telemetry_runtime.clone());
 
     let builder = builder.setup(|app| {
+        #[cfg(feature = "fivem-telemetry")]
+        {
+            // Persisted consent is loaded once. Missing, unreadable, or invalid
+            // state defaults to deny; it never grants Windows capture permission.
+            let granted = match app.path().app_config_dir() {
+                Ok(config_dir) => match games::hud_capture_consent::load(&config_dir) {
+                    Ok(consent) => consent.granted,
+                    Err(error) => {
+                        diagnostics::record("fivem_hud_capture", &format!("consent_rejected_default_deny:{error}"));
+                        false
+                    }
+                },
+                Err(error) => {
+                    diagnostics::record("fivem_hud_capture", &format!("config_dir_unavailable_default_deny:{error}"));
+                    false
+                }
+            };
+            app.manage(games::hud_capture_consent::RuntimeConsent::new(granted));
+        }
         #[cfg(all(windows, feature = "xinput-compatibility"))]
         {
             match controller::virtual_output::recover_hidhide_on_startup(&app.handle()) {
@@ -1395,6 +1555,8 @@ pub fn run() {
         set_game_audio_capture_consent,
         get_running_game_profile,
         get_running_compatibility_target,
+        #[cfg(all(target_os = "windows", feature = "game-hud-capture"))]
+        resolve_active_game_hud_target,
         #[cfg(feature = "fivem-adapter")]
         is_fivem_running,
         #[cfg(feature = "fivem-adapter")]
@@ -1405,6 +1567,12 @@ pub fn run() {
         stop_fivem_telemetry,
         #[cfg(feature = "fivem-telemetry")]
         get_fivem_telemetry_snapshot,
+        #[cfg(all(target_os = "windows", feature = "fivem-telemetry"))]
+        get_fivem_hud_capture_consent,
+        #[cfg(all(target_os = "windows", feature = "fivem-telemetry"))]
+        set_fivem_hud_capture_consent,
+        #[cfg(all(target_os = "windows", feature = "fivem-telemetry"))]
+        process_fivem_hud_frame,
         #[cfg(feature = "fivem-telemetry")]
         set_gta_vehicle_reference_edition,
         #[cfg(feature = "fivem-telemetry")]
@@ -1440,6 +1608,32 @@ pub fn run() {
         set_game_audio_capture_consent,
         get_running_game_profile,
         get_running_compatibility_target,
+        #[cfg(all(target_os = "windows", feature = "game-hud-capture"))]
+        resolve_active_game_hud_target,
+        #[cfg(feature = "fivem-adapter")]
+        is_fivem_running,
+        #[cfg(feature = "fivem-adapter")]
+        get_fivem_process_id,
+        #[cfg(all(target_os = "windows", feature = "fivem-telemetry"))]
+        start_fivem_telemetry,
+        #[cfg(all(target_os = "windows", feature = "fivem-telemetry"))]
+        stop_fivem_telemetry,
+        #[cfg(all(target_os = "windows", feature = "fivem-telemetry"))]
+        get_fivem_telemetry_snapshot,
+        #[cfg(all(target_os = "windows", feature = "fivem-telemetry"))]
+        get_fivem_hud_capture_consent,
+        #[cfg(all(target_os = "windows", feature = "fivem-telemetry"))]
+        set_fivem_hud_capture_consent,
+        #[cfg(all(target_os = "windows", feature = "fivem-telemetry"))]
+        process_fivem_hud_frame,
+        #[cfg(feature = "fivem-telemetry")]
+        set_gta_vehicle_reference_edition,
+        #[cfg(feature = "fivem-telemetry")]
+        import_gta_vehicle_reference,
+        #[cfg(feature = "fivem-telemetry")]
+        load_gta_vehicle_reference,
+        #[cfg(feature = "fivem-telemetry")]
+        label_fivem_vehicle,
         save_game_profile
     ]);
 
