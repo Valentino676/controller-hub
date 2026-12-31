@@ -370,6 +370,32 @@ internal static class Program
         }
     }
 
+    private static string ReadTokenIntegritySid(
+        Microsoft.Win32.SafeHandles.SafeAccessTokenHandle tokenHandle)
+    {
+        GetTokenInformation(tokenHandle, TokenIntegrityLevelClass, IntPtr.Zero, 0, out var requiredLength);
+        var sizingError = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
+        if (requiredLength < System.Runtime.InteropServices.Marshal.SizeOf<NativeSidAndAttributes>())
+            throw new System.ComponentModel.Win32Exception(sizingError, "Token-Integritätsstufe konnte nicht abgefragt werden.");
+
+        var buffer = System.Runtime.InteropServices.Marshal.AllocHGlobal(requiredLength);
+        try
+        {
+            if (!GetTokenInformation(tokenHandle, TokenIntegrityLevelClass, buffer, requiredLength, out _))
+                throw new System.ComponentModel.Win32Exception(
+                    System.Runtime.InteropServices.Marshal.GetLastWin32Error(),
+                    "Token-Integritätsstufe konnte nicht gelesen werden.");
+            var label = System.Runtime.InteropServices.Marshal.PtrToStructure<NativeSidAndAttributes>(buffer);
+            if (label.Sid == IntPtr.Zero)
+                return "unknown";
+            return new SecurityIdentifier(label.Sid).Value;
+        }
+        finally
+        {
+            System.Runtime.InteropServices.Marshal.FreeHGlobal(buffer);
+        }
+    }
+
     private static string GetTokenContextSummary(
         Microsoft.Win32.SafeHandles.SafeAccessTokenHandle tokenHandle)
     {
@@ -412,7 +438,7 @@ internal static class Program
         }
 
         var logonSid = ReadTokenSidInformation(tokenHandle, TokenLogonSidClass);
-        var integritySid = ReadTokenSidInformation(tokenHandle, TokenIntegrityLevelClass);
+        var integritySid = ReadTokenIntegritySid(tokenHandle);
         return $"authenticationId={authenticationId} sessionId={sessionId} elevationType={elevationType} logonSid={logonSid} integritySid={integritySid}";
     }
 
