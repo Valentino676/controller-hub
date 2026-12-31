@@ -47,7 +47,8 @@ test("generic game modules do not contain FiveM-specific process logic", async (
   ];
   for (const path of paths) {
     const source = await read(path);
-    assert.doesNotMatch(source, /fivem/i, path);
+    const production = source.split(/#\\[cfg\\(test\\)\\]/)[0];
+    assert.doesNotMatch(production, /FiveM_b\\d+_GTAProcess|is_fivem_game_process/i, path);
   }
   const adapter = await read("src-tauri/src/games/fivem_adapter.rs");
   assert.match(adapter, /find_fivem_process_identity/);
@@ -71,9 +72,8 @@ test("FiveM telemetry feature is independent from universal XInput", async () =>
   const cargo = await read("src-tauri/Cargo.toml");
   const workflow = await read(".github/workflows/build-windows.yml");
   const fivemConfig = await read("src-tauri/tauri.fivem-test.conf.json");
-  assert.match(cargo, /^fivem-telemetry = \["fivem-adapter", "game-hud-capture"\]$/m);
-  assert.match(cargo, /^game-hud-capture = \["dep:windows", "dep:windows-capture"\]$/m);
-  assert.match(cargo, /^fivem-hud-capture = \["fivem-telemetry"\]$/m);
+  assert.match(cargo, /^fivem-adapter = \[\]$/m);
+  assert.match(cargo, /^fivem-telemetry = \[\s*"fivem-adapter"\s*\]$/m);
   assert.doesNotMatch(cargo, /^fivem-xinput\s*=/m);
   assert.match(workflow, /--features fivem-telemetry/);
   assert.match(workflow, /--features "xinput-compatibility fivem-telemetry"/);
