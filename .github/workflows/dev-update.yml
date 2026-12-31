@@ -1,4 +1,5 @@
 # Publication trigger for the Windows-validated XInput pipe authentication and HidHide read-back fixes. [publish-dev]
+# Publish the validated named-pipe namespace visibility diagnostics (client and elevated helper). [publish-dev]
 # Approved development publication trigger for the validated Controller Hub dev update, including helper diagnostics and Settings/Info UI changes.
 # Publication authorization: validated Windows CI passed; signed dev package is approved for release.
 # Publication explicitly approved by the user after successful Windows CI validation.
