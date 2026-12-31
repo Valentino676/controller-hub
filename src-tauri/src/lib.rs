@@ -922,6 +922,15 @@ async fn discover_steam_games(
 
 #[cfg(windows)]
 #[tauri::command]
+fn get_local_game_store(
+    app: tauri::AppHandle,
+) -> Result<games::local_game_store::LocalGameStore, String> {
+    let config_dir = app.path().app_config_dir().map_err(|error| error.to_string())?;
+    load_local_game_store(&config_dir)
+}
+
+#[cfg(windows)]
+#[tauri::command]
 fn set_local_game_primary_executable(
     app: tauri::AppHandle,
     sessions: State<'_, games::session_coordinator::GameSessionCoordinator>,
@@ -1524,6 +1533,8 @@ pub fn run() {
         #[cfg(windows)]
         discover_steam_games,
         #[cfg(windows)]
+        get_local_game_store,
+        #[cfg(windows)]
         set_local_game_primary_executable,
         #[cfg(windows)]
         resolve_active_installed_game,
@@ -1574,6 +1585,8 @@ pub fn run() {
         get_running_game_profile,
         #[cfg(windows)]
         discover_steam_games,
+        #[cfg(windows)]
+        get_local_game_store,
         #[cfg(windows)]
         set_local_game_primary_executable,
         #[cfg(windows)]
