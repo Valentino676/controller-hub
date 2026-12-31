@@ -1430,7 +1430,6 @@ pub fn run() {
         set_game_audio_capture_consent,
         get_running_game_profile,
         get_foreground_game_candidate,
-        get_foreground_game_candidate,
         get_running_compatibility_target,
         save_game_profile
     ]);
