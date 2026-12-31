@@ -28,6 +28,9 @@ pub struct LocalInstallationRecord {
     /// are discovery hints only; runtime matching also verifies the full image
     /// path is inside this exact installation root.
     pub executable_names: Vec<String>,
+    /// User-confirmed main executable. Discovery never guesses this from filenames.
+    #[serde(default)]
+    pub primary_executable: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,6 +97,17 @@ impl LocalGameStore {
                 }
                 tracked_executables.insert(name.to_ascii_lowercase());
             }
+            if let Some(primary) = &record.primary_executable {
+                if primary.is_empty()
+                    || primary.trim() != primary
+                    || primary.len() > MAX_EXECUTABLE_NAME_BYTES
+                    || primary.contains('/') || primary.contains('\\\\')
+                    || !primary.to_ascii_lowercase().ends_with(\".exe\")
+                    || !record.executable_names.iter().any(|name| name.eq_ignore_ascii_case(primary))
+                {
+                    return Err(\"Local installation primary executable is invalid or not a discovered candidate.\".into());
+                }
+            }
         }
         if tracked_executables.len() > MAX_TOTAL_TRACKED_EXECUTABLE_NAMES {
             return Err("Local game store exceeds the global executable tracking limit.".into());
@@ -126,10 +140,15 @@ impl LocalGameStore {
             } else {
                 self.games.push(game);
             }
-            let record = LocalInstallationRecord { identity, executable_names };
+            let mut record = LocalInstallationRecord { identity, executable_names, primary_executable: None };
             if let Some(existing) = self.installations.iter_mut()
                 .find(|item| item.identity.id == record.identity.id)
             {
+                if let Some(primary) = existing.primary_executable.as_ref() {
+                    if record.executable_names.iter().any(|name| name.eq_ignore_ascii_case(primary)) {
+                        record.primary_executable = Some(primary.clone());
+                    }
+                }
                 *existing = record;
             } else {
                 self.installations.push(record);
@@ -140,6 +159,31 @@ impl LocalGameStore {
         }
         self.games.sort_by(|left, right| left.id.cmp(&right.id));
         self.installations.sort_by(|left, right| left.identity.id.cmp(&right.identity.id));
+        self.validate()
+    }
+
+    /// Select or clear the user-confirmed main executable for an installation.
+    /// The selection must match a basename discovered under that installation.
+    pub fn set_primary_executable(
+        &mut self,
+        installation_id: &str,
+        executable_name: Option<String>,
+    ) -> Result<(), String> {
+        let record = self.installations.iter_mut()
+            .find(|record| record.identity.id.as_str() == installation_id)
+            .ok_or_else(|| \"Local game installation was not found.\".to_string())?;
+        if let Some(name) = executable_name.as_ref() {
+            if name.is_empty()
+                || name.trim() != name
+                || name.len() > MAX_EXECUTABLE_NAME_BYTES
+                || name.contains('/') || name.contains('\\\\')
+                || !name.to_ascii_lowercase().ends_with(\".exe\")
+                || !record.executable_names.iter().any(|candidate| candidate.eq_ignore_ascii_case(name))
+            {
+                return Err(\"Selected primary executable is not a valid discovered candidate.\".into());
+            }
+        }
+        record.primary_executable = executable_name;
         self.validate()
     }
 
@@ -218,6 +262,7 @@ mod tests {
                 install_root: root.to_path_buf(),
             },
             executable_names: vec!["game.exe".into()],
+            primary_executable: Some("game.exe".into()),
         }
     }
 
