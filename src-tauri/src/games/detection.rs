@@ -5,6 +5,8 @@ use super::profile::GameProfile;
 #[derive(Debug, Clone)]
 pub struct AdapterProcessMatch {
     pub executable: String,
+    pub process_id: u32,
+    pub process_started_at_100ns: u64,
     pub profile_id: String,
     pub native_support: super::compatibility::NativeSupport,
 }
@@ -489,6 +491,8 @@ mod adapter_route_tests {
     fn adapter(executable: &str, profile_id: &str) -> AdapterProcessMatch {
         AdapterProcessMatch {
             executable: executable.into(),
+            process_id: 123,
+            process_started_at_100ns: 456,
             profile_id: profile_id.into(),
             native_support: NativeSupport::VerifiedGenericOnly,
         }
