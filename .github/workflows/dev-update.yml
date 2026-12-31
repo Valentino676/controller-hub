@@ -273,5 +273,3 @@ jobs:
           $tag = "dev-version/$env:VERSION"
           git tag $tag
           git push origin $tag
-
-# Publish the GLOBALROOT named-pipe client fallback after successful Windows validation. [publish-dev]
