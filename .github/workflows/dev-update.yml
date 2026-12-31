@@ -1,2 +1,277 @@
+# Publication trigger for the Windows-validated XInput pipe authentication and HidHide read-back fixes. [publish-dev]
+# Publish the validated named-pipe namespace visibility diagnostics (client and elevated helper). [publish-dev]
+# Publish the Windows-validated client/helper token context diagnostics (elevation, logon SID, integrity SID). [publish-dev]
+# Approved development publication trigger for the validated Controller Hub dev update, including helper diagnostics and Settings/Info UI changes.
+# Publication authorization: validated Windows CI passed; signed dev package is approved for release.
+# Publication explicitly approved by the user after successful Windows CI validation.
+# XInput pipe ACL now derives the allowed SID from the unelevated Controller Hub client process; Windows 11 validation passed. [publish-dev]
+name: Publish signed Controller Hub development update
+# [publish-dev] Rebuild the signed development installer after source changes.
+# Trigger note: workflow-file changes are included in the dev push path filter.
+# Installer lifecycle fixes and approved development changes are published through this signed dev channel.
+# Updates are blocked unless the app has confirmed graceful helper shutdown.
+# NSIS never force-terminates an active or unknown helper process.
+# FiveM telemetry is an optional adapter; universal XInput lifecycle is generic.
+# The signed universal dev package enables XInput compatibility and excludes FiveM-specific frontend code.
+# Named-pipe ACL fix: set the medium-integrity SACL without replacing the user DACL.
+# DualSense HID recovery: clear stale connection state after enumeration/open failures.
+# Latency Lab: publish native USB-HID receive timing telemetry and 60 Hz tester refresh.
+# Pipeline breakdown: publish relative delayed-report detection and universal XInput forwarding metrics.
+# XInput staging diagnostics use a per-launch ProgramData path independent of runtime directory setup. [publish-dev]
+# XInput ACL validation checks write-capable bits only; read-only Users ACEs remain trusted.
+# Design update 2f2decd validated successfully on Windows 11; publish approved dev package. [publish-dev]
+
+on:
+  push:
+    branches:
+      - dev
+    paths:
+      - "src/**"
+      - "src-tauri/**"
+      - "tools/**"
+      - "scripts/**"
+      - "public/**"
+      - "package.json"
+      - "package-lock.json"
+      - "index.html"
+      - "vite.config.ts"
+      - "tsconfig.json"
+      - ".github/actions/**"
+      - ".github/workflows/**"
+  workflow_dispatch:
+    inputs:
+      base_version:
+        description: "Development version prefix; next numeric suffix is appended (e.g. 0.3.1-dev.1.1)"
+        required: true
+        type: string
+        default: "0.3.1-dev.1.1"
+      publish:
+        description: "Explicitly publish the signed development release (otherwise do not create a release or tag)"
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: controller-hub-dev-update
+  cancel-in-progress: false
+
+jobs:
+  # Re-run this validation after rotating to the password-protected updater keypair.
+  signing-preflight:
+    # Push with [signing-preflight] to validate secrets without publishing a release.
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[signing-preflight]')
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+          targets: x86_64-pc-windows-msvc
+
+      - name: Build and verify the pinned HIDMaestro XInput helper
+        uses: ./.github/actions/build-xinput-helper
+      - name: Install locked frontend dependencies
+        run: npm ci
+
+      - name: Verify updater signing secrets
+        run: node scripts/validate-signing-env.mjs
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+
+      - name: Fingerprint updater private key without exposing it
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          $normalized = ($env:TAURI_SIGNING_PRIVATE_KEY -replace "`r`n", "`n" -replace "`r", "`n").Trim()
+          $bytes = [System.Text.Encoding]::UTF8.GetBytes($normalized)
+          $hash = [System.Security.Cryptography.SHA256]::HashData($bytes)
+          Write-Host "PRIVATE_KEY_LENGTH=$($normalized.Length)"
+          Write-Host "PRIVATE_KEY_SHA256=$([Convert]::ToHexString($hash))"
+
+      - name: Verify updater private key matches configured public key
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          $env:TAURI_SIGNING_PRIVATE_KEY = $env:TAURI_SIGNING_PRIVATE_KEY.Trim()
+          $probe = Join-Path $env:RUNNER_TEMP "controller-hub-signing-probe.txt"
+          [System.IO.File]::WriteAllText($probe, "Controller Hub updater key-pair preflight")
+          npm.cmd run tauri -- signer sign "$probe" --app-version 0.2.0
+          if ($LASTEXITCODE -ne 0) { throw "Tauri could not sign the updater preflight file." }
+          node scripts/validate-signing-key-match.mjs "$probe.sig"
+          if ($LASTEXITCODE -ne 0) { throw "The GitHub signing key does not match the public key trusted by the app." }
+          cargo run --manifest-path scripts/signing-preflight/Cargo.toml -- "$probe.sig.pub" "$probe.sig.raw" "$probe"
+          if ($LASTEXITCODE -ne 0) { throw "The signing key pair or generated signature failed verification." }
+          Remove-Item "$probe" -ErrorAction SilentlyContinue
+          Remove-Item "$probe.sig" -ErrorAction SilentlyContinue
+
+  validate-development-dispatch:
+    # A manual dispatch with publish=false is a real validation run, not a no-op.
+    if: github.event_name == 'workflow_dispatch' && inputs.publish != true
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+          targets: x86_64-pc-windows-msvc
+      - name: Build and verify the pinned HIDMaestro XInput helper
+        uses: ./.github/actions/build-xinput-helper
+      - name: Test development version and workflow preflight scripts
+        run: node --test scripts/prepare-dev-version.test.mjs scripts/workflow-preflight.test.mjs
+      - name: Install locked frontend dependencies
+        run: npm ci
+      - name: Build universal development frontend
+        run: npm run build
+        env:
+          VITE_FIVEM_ENABLED: "false"
+          VITE_XINPUT_ENABLED: "true"
+      - name: Run locked Rust tests for all supported feature sets
+        run: |
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --features xinput-compatibility
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --features fivem-telemetry
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --features "xinput-compatibility fivem-telemetry"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Validate development updater configuration
+        run: node scripts/validate-updater-config.mjs dev
+
+  publish-development-update:
+    # Do not publish on every dev push. Publishing requires an explicit
+    # A manual dispatch with publish=false is validation-only by default. Publishing requires
+    # the explicit publish=true confirmation or the [publish-dev] commit marker.
+    if: (github.event_name == 'workflow_dispatch' && inputs.publish == true) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[publish-dev]'))
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+          targets: x86_64-pc-windows-msvc
+      - name: Test development version generator
+        run: node --test scripts/prepare-dev-version.test.mjs scripts/workflow-preflight.test.mjs
+      - name: Determine next sequential development version
+        shell: pwsh
+        env:
+          BASE_VERSION: ${{ github.event.inputs.base_version || '0.3.1-dev.1.1' }}
+        run: |
+          git fetch --force --tags
+          $prefix = "dev-version/$($env:BASE_VERSION)."
+          $numbers = @()
+          git tag --list "$prefix*" | ForEach-Object {
+            if ($_ -match ([regex]::Escape($prefix) + '([0-9]+)$')) { $numbers += [int]$Matches[1] }
+          }
+          $next = if ($numbers.Count -eq 0) { 1 } else { (($numbers | Measure-Object -Maximum).Maximum + 1) }
+          "DEV_VERSION_SEQUENCE=$next" >> $env:GITHUB_ENV
+      - name: Prepare and validate increasing development version
+        id: version
+        shell: pwsh
+        env:
+          BASE_VERSION: ${{ github.event.inputs.base_version || '0.3.1-dev.1.1' }}
+        run: |
+          $version = node scripts/prepare-dev-version.mjs $env:BASE_VERSION
+          if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($version)) { throw "Development version preparation failed." }
+          "version=$($version.Trim())" >> $env:GITHUB_OUTPUT
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Build and verify the pinned HIDMaestro XInput helper
+        uses: ./.github/actions/build-xinput-helper
+      - name: Install locked frontend dependencies
+        run: npm ci
+      - name: Build universal frontend without the optional FiveM adapter
+        run: npm run build
+        env:
+          VITE_FIVEM_ENABLED: "false"
+          VITE_XINPUT_ENABLED: "true"
+      - name: Run locked Rust tests for all feature sets
+        run: |
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --features xinput-compatibility
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --features fivem-telemetry
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --features "xinput-compatibility fivem-telemetry"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Validate updater configuration and channel
+        run: node scripts/validate-updater-config.mjs dev
+      - name: Verify updater signing secrets
+        run: node scripts/validate-signing-env.mjs
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      - name: Verify updater private key matches configured public key
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          $env:TAURI_SIGNING_PRIVATE_KEY = $env:TAURI_SIGNING_PRIVATE_KEY.Trim()
+          $probe = Join-Path $env:RUNNER_TEMP "controller-hub-signing-probe.txt"
+          [System.IO.File]::WriteAllText($probe, "Controller Hub updater key-pair preflight")
+          npm.cmd run tauri -- signer sign "$probe"
+          if ($LASTEXITCODE -ne 0) { throw "Tauri could not sign the updater preflight file." }
+          node scripts/validate-signing-key-match.mjs "$probe.sig"
+          if ($LASTEXITCODE -ne 0) { throw "The GitHub signing key does not match the public key trusted by the app." }
+          Remove-Item "$probe" -ErrorAction SilentlyContinue
+          Remove-Item "$probe.sig" -ErrorAction SilentlyContinue
+      - uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          VITE_UPDATER_ENABLED: "true"
+          VITE_FIVEM_ENABLED: "false"
+          VITE_XINPUT_ENABLED: "true"
+        with:
+          tagName: dev
+          releaseName: "Controller Hub Development Channel"
+          releaseBody: "Signed development update ${{ steps.version.outputs.version }}. This prerelease is for the Controller Hub development installation."
+          releaseDraft: false
+          prerelease: true
+          uploadUpdaterJson: true
+          updaterJsonPreferNsis: true
+          args: "--config src-tauri/tauri.dev.conf.json --features xinput-compatibility --bundles nsis"
+      - name: Record published development version
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $tag = "dev-version/$env:VERSION"
+          git tag $tag
+          git push origin $tag
 
 # Publish the GLOBALROOT named-pipe client fallback after successful Windows validation. [publish-dev]
