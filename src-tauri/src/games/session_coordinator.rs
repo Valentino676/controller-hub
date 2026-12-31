@@ -381,9 +381,6 @@ mod tests {
 
 
     #[test]
-    #[test]
-    #[test]
-    #[test]
     fn coordinator_accepts_profile_updates_without_starting_capture_by_default() {
         let service = ControllerService::new().expect("controller service should initialize");
         let runtime = Arc::new(GameEventRuntime::new(service));
