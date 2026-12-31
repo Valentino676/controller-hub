@@ -1576,6 +1576,7 @@ mod tests {
             request_id: 17,
             event_type: "player.damage".into(),
             effective_confidence: 0.9,
+            game_partition_key: 1,
             applied_intensity: 0.7,
             technical: crate::learning_engine::HapticTechnicalMetrics {
                 delivered: true,
