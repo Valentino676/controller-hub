@@ -247,7 +247,7 @@ mod tests {
         InstallationIdentity {
             id: InstallationId::new(id).unwrap(),
             game_id: GameId::new("local-game-001").unwrap(),
-            provider_key: ProviderGameKey::new("steam", "123456").unwrap(),
+            provider_key: ProviderGameKey::new("provider-a", "123456").unwrap(),
             install_root: PathBuf::from(root),
         }
     }
@@ -270,7 +270,7 @@ mod tests {
         resolver.register_game(game()).unwrap();
         resolver.register_installation(installation("install-a", "C:/Games/A")).unwrap();
         resolver.register_installation(installation("install-b", "D:/Games/A")).unwrap();
-        let key = ProviderGameKey::new("steam", "123456").unwrap();
+        let key = ProviderGameKey::new("provider-a", "123456").unwrap();
         assert_eq!(resolver.installations_for_provider(&key).len(), 2);
     }
 
