@@ -1099,6 +1099,43 @@ mod tests {
     }
 
     #[test]
+    fn maximum_partitioned_store_round_trips_within_storage_limit() {
+        let mut engine = LearningEngine::new();
+        for event_key in 1..=MAX_LEGACY_MODEL_ENTRIES as u64 {
+            engine.update_model(Observation {
+                game_partition_key: None,
+                event_key,
+                confidence: 0.9,
+                applied_intensity: 0.5,
+                quality_score: 1.0,
+                dispatch_latency_ms: 3.0,
+                positive_confirmation: true,
+            });
+        }
+        for event_key in 1_001..=1_000 + MAX_GAME_MODEL_ENTRIES as u64 {
+            engine.update_model(Observation {
+                game_partition_key: Some(42),
+                event_key,
+                confidence: 0.9,
+                applied_intensity: 0.5,
+                quality_score: 1.0,
+                dispatch_latency_ms: 3.0,
+                positive_confirmation: true,
+            });
+        }
+
+        assert_eq!(engine.store.entries.len(), MAX_MODEL_ENTRIES);
+        let bytes = engine.export_store().expect("maximum model store must fit the storage limit");
+        assert!(bytes.len() <= MAX_STORE_BYTES);
+
+        let mut restored = LearningEngine::new();
+        restored.import_store(&bytes).unwrap();
+        assert_eq!(restored.store.entries.len(), MAX_MODEL_ENTRIES);
+        assert_eq!(restored.store.entries.iter().filter(|entry| entry.game_partition_key.is_none()).count(), MAX_LEGACY_MODEL_ENTRIES);
+        assert_eq!(restored.store.entries.iter().filter(|entry| entry.game_partition_key.is_some()).count(), MAX_GAME_MODEL_ENTRIES);
+    }
+
+    #[test]
     fn cpu_peak_window_includes_all_twenty_one_100ms_buckets() {
         let mut monitor = WorkerCpuMonitor::default();
         // At 2.05 s the trailing 2 s overlaps bucket 0 through bucket 20.
