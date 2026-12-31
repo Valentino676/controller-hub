@@ -35,6 +35,8 @@ pub fn find_fivem_compatibility_match() -> Result<Option<AdapterProcessMatch>, S
 fn compatibility_match(process: &ProcessIdentity) -> Option<AdapterProcessMatch> {
     is_fivem_game_process(&process.executable).then(|| AdapterProcessMatch {
         executable: process.executable.clone(),
+        process_id: process.pid,
+        process_started_at_100ns: process.started_at_100ns,
         profile_id: "gta-v".into(),
         native_support: NativeSupport::VerifiedGenericOnly,
     })
@@ -81,6 +83,8 @@ mod tests {
         };
         let matched = compatibility_match(&process).expect("FiveM game process should map");
         assert_eq!(matched.executable, process.executable);
+        assert_eq!(matched.process_id, 123);
+        assert_eq!(matched.process_started_at_100ns, 456);
         assert_eq!(matched.profile_id, "gta-v");
         assert_eq!(matched.native_support, NativeSupport::VerifiedGenericOnly);
     }
