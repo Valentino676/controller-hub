@@ -288,6 +288,11 @@ internal static class Program
     }
 
     [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetNamedPipeServerProcessId(
+        Microsoft.Win32.SafeHandles.SafePipeHandle pipe,
+        out uint serverProcessId);
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool GetNamedPipeClientProcessId(
         Microsoft.Win32.SafeHandles.SafePipeHandle pipe,
         out uint clientProcessId);
@@ -655,11 +660,6 @@ internal static class Program
             using var clientIdentity = new WindowsIdentity(clientToken.DangerousGetHandle());
             var userSid = clientIdentity.User
                 ?? throw new UnauthorizedAccessException("Die Benutzer-SID des Controller-Hub-Prozesses konnte nicht ermittelt werden.");
-            var pipeSecurity = new PipeSecurity();
-            pipeSecurity.SetAccessRule(new PipeAccessRule(
-                userSid, PipeAccessRights.ReadWrite, AccessControlType.Allow));
-            // The explicit DACL and mandatory-integrity SACL are applied together
-            // by CreatePipeServer. Keep this comment aligned with that native path.
             var helperIdentity = WindowsIdentity.GetCurrent();
             var helperSid = helperIdentity.User?.Value ?? "unknown";
             var helperSessionId = Process.GetCurrentProcess().SessionId;
@@ -677,55 +677,24 @@ internal static class Program
             var helperTokenContext = GetTokenContextSummary(helperToken);
             Console.Error.WriteLine(
                 $"PIPE_TOKEN_CONTEXT name={args[1]} client=[{clientTokenContext}] helper=[{helperTokenContext}] sameLogonSession={string.Equals(clientAuthenticationId, helperAuthenticationId, StringComparison.Ordinal)}");
-            var pipePath = BuildPipePath(args[1]);
             Console.Error.WriteLine(
-                $"PIPE_PREPARE name={args[1]} fullPath={pipePath} expectedClientPid={expectedClientPid} expectedClientSessionId={expectedClientSessionId} expectedClientSid={expectedClientSid} helperPid={Environment.ProcessId} helperSessionId={helperSessionId} helperSid={helperSid}");
+                $"PIPE_CONNECT_PREPARE name={args[1]} expectedServerPid={expectedClientPid} helperPid={Environment.ProcessId} sessionId={helperSessionId}");
 
-            using var pipe = CreatePipeServer(args[1], pipeSecurity);
-            Console.Error.WriteLine($"PIPE_SERVER_CREATED name={args[1]} fullPath={BuildPipePath(args[1])}");
-            Console.Error.WriteLine($"PIPE_NAMESPACE_PROBE name={args[1]} {ProbeNamedPipeNamespace(args[1])}");
-            var pipeDacl = pipe.GetAccessControl()
-                .GetSecurityDescriptorSddlForm(AccessControlSections.Access);
-            Console.Error.WriteLine(
-                $"PIPE_SECURITY name={args[1]} daclSddl={pipeDacl}");
-            Console.Error.WriteLine(
-                $"PIPE_READY_UTC={DateTimeOffset.UtcNow:O} name={args[1]} pid={Environment.ProcessId} sessionId={helperSessionId} userSid={helperSid} expectedClientPid={expectedClientPid} expectedClientSessionId={expectedClientSessionId} expectedClientSid={expectedClientSid}");
-            try
-            {
-                // Keep the listener alive beyond the Rust retry window while the
-                // elevated bootstrap and client process finish initializing.
-                using var connectTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(150));
-                pipe.WaitForConnectionAsync(connectTimeout.Token).GetAwaiter().GetResult();
-            }
-            catch (OperationCanceledException ex)
-            {
-                throw new TimeoutException(
-                    $"Named-pipe client did not connect within 150 seconds (pipe={args[1]}, helperPid={Environment.ProcessId}).",
-                    ex);
-            }
-            Console.Error.WriteLine($"PIPE_CONNECTED_UTC={DateTimeOffset.UtcNow:O} name={args[1]}");
-
-            // The pipe DACL limits access to this user SID, but other processes
-            // under the same account could still race the legitimate client.
-            // Bind the connection to the exact parent PID encoded by the app
-            // and verify that PID is running the executable supplied as appPath.
-            if (!GetNamedPipeClientProcessId(pipe.SafePipeHandle, out var clientPid))
+            // The unelevated Controller Hub process creates the pipe before
+            // UAC. The elevated helper connects to that existing endpoint.
+            // A random per-launch name plus kernel-reported server PID
+            // authentication prevents a same-user process from impersonating it.
+            using var pipe = new NamedPipeClientStream(
+                ".", args[1], PipeDirection.InOut, PipeOptions.None);
+            pipe.Connect(120000);
+            if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle, out var serverPid))
                 throw new System.ComponentModel.Win32Exception(
                     System.Runtime.InteropServices.Marshal.GetLastWin32Error(),
-                    "Der Named-Pipe-Client konnte nicht authentifiziert werden.");
-            if (clientPid != (uint)expectedClientPid)
-                throw new UnauthorizedAccessException("Ein fremder Prozess hat die Helper-Pipe vor Controller Hub geöffnet.");
-            using (var clientProcess = Process.GetProcessById(expectedClientPid))
-            {
-                var clientExecutable = clientProcess.MainModule?.FileName
-                    ?? throw new UnauthorizedAccessException("Der ausführende Controller-Hub-Prozesspfad konnte nicht gelesen werden.");
-                if (!string.Equals(
-                    Path.GetFullPath(clientExecutable),
-                    Path.GetFullPath(appPath),
-                    StringComparison.OrdinalIgnoreCase))
-                    throw new UnauthorizedAccessException("Der Pipe-Client stimmt nicht mit dem erwarteten Controller-Hub-Programm überein.");
-            }
-
+                    "Der Named-Pipe-Server konnte nicht authentifiziert werden.");
+            if (serverPid != (uint)expectedClientPid)
+                throw new UnauthorizedAccessException(
+                    $"Falscher Named-Pipe-Server: erwartet wurde Controller-Hub-PID {expectedClientPid}, Windows meldet {serverPid}.");
+            Console.Error.WriteLine($"PIPE_CONNECTED name={args[1]} serverPid={serverPid} helperPid={Environment.ProcessId}");
             WritePipeLine(pipe, "HELLO:" + Environment.ProcessId);
             var mapping = ParseMappingConfiguration(ReadPipeLine(pipe, 256));
             var outputForwardingEnabled = 0;

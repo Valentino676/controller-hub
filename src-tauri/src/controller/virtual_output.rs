@@ -560,154 +560,77 @@ fn named_pipe_namespace_probe(pipe_path: &str) -> String {
 }
 
 #[cfg(target_os = "windows")]
-fn open_windows_named_pipe(
-    pipe_path: &str,
-    expected_server_pid: u32,
-) -> std::io::Result<std::fs::File> {
-    use std::{ffi::OsStr, os::windows::{ffi::OsStrExt, io::FromRawHandle}, ptr};
+fn create_windows_named_pipe_server(pipe_path: &str) -> std::io::Result<std::fs::File> {
+    use std::{ffi::OsStr, os::windows::{ffi::OsStrExt, io::FromRawHandle}};
     use std::os::raw::c_void;
 
-    const GENERIC_READ: u32 = 0x8000_0000;
-    const GENERIC_WRITE: u32 = 0x4000_0000;
-    const OPEN_EXISTING: u32 = 3;
-    const INVALID_HANDLE_VALUE: *mut c_void = -1isize as *mut c_void;
+    #[repr(C)]
+    struct SecurityAttributes { length: u32, descriptor: *mut c_void, inherit: i32 }
 
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            string: *const u16, revision: u32, descriptor: *mut *mut c_void, size: *mut u32
+        ) -> i32;
+    }
     #[link(name = "kernel32")]
     extern "system" {
-        fn CreateFileW(
-            file_name: *const u16,
-            desired_access: u32,
-            share_mode: u32,
-            security_attributes: *mut c_void,
-            creation_disposition: u32,
-            flags_and_attributes: u32,
-            template_file: *mut c_void,
-        ) -> *mut c_void;
-        fn WaitNamedPipeW(pipe_name: *const u16, timeout_ms: u32) -> i32;
-        fn GetCurrentProcessId() -> u32;
-        fn ProcessIdToSessionId(process_id: u32, session_id: *mut u32) -> i32;
-        fn GetNamedPipeServerProcessId(pipe: *mut c_void, server_process_id: *mut u32) -> i32;
+        fn CreateNamedPipeW(name: *const u16, open_mode: u32, pipe_mode: u32,
+            max_instances: u32, out_size: u32, in_size: u32, timeout: u32,
+            attributes: *mut SecurityAttributes) -> *mut c_void;
+        fn ConnectNamedPipe(pipe: *mut c_void, overlapped: *mut c_void) -> i32;
+        fn GetNamedPipeClientProcessId(pipe: *mut c_void, pid: *mut u32) -> i32;
+        fn LocalFree(memory: *mut c_void) -> *mut c_void;
         fn CloseHandle(handle: *mut c_void) -> i32;
     }
 
-    let path: Vec<u16> = OsStr::new(pipe_path).encode_wide().chain(Some(0)).collect();
-    // Capture the pipe rendezvous result independently from CreateFileW. This
-    // distinguishes a pipe that is not visible in this logon/session namespace
-    // from a pipe that exists but rejects or cannot accept the client handle.
-    let wait_available = unsafe { WaitNamedPipeW(path.as_ptr(), 0) };
-    let wait_error = if wait_available == 0 {
-        std::io::Error::last_os_error().raw_os_error().unwrap_or_default()
-    } else {
-        0
+    const INVALID_HANDLE_VALUE: *mut c_void = -1isize as *mut c_void;
+    let sddl: Vec<u16> = OsStr::new("D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)S:(ML;;NW;;;ME)")
+        .encode_wide().chain(Some(0)).collect();
+    let mut descriptor = std::ptr::null_mut();
+    if unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.as_ptr(), 1, &mut descriptor, std::ptr::null_mut()) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let mut attributes = SecurityAttributes {
+        length: std::mem::size_of::<SecurityAttributes>() as u32,
+        descriptor,
+        inherit: 0,
     };
-    let mut session_id = 0u32;
-    let process_id = unsafe { GetCurrentProcessId() };
-    let session_known = unsafe { ProcessIdToSessionId(process_id, &mut session_id) } != 0;
-
-    let mut handle = unsafe {
-        CreateFileW(
-            path.as_ptr(),
-            GENERIC_READ | GENERIC_WRITE,
-            0,
-            ptr::null_mut(),
-            OPEN_EXISTING,
-            0,
-            ptr::null_mut(),
-        )
-    };
-    let mut used_globalroot_fallback = false;
+    let name: Vec<u16> = OsStr::new(pipe_path).encode_wide().chain(Some(0)).collect();
+    let handle = unsafe { CreateNamedPipeW(name.as_ptr(), 0x00000003, 0, 1, 4096, 4096, 0, &mut attributes) };
+    unsafe { LocalFree(descriptor); }
     if handle == INVALID_HANDLE_VALUE {
-        let canonical_error = std::io::Error::last_os_error();
-        let mut fallback_error = None;
-
-        // UAC can give the filtered and elevated linked tokens different
-        // Authentication IDs. Resolve the pipe through the NT device object
-        // directly as a fallback, bypassing any per-logon DOS-device alias
-        // that could shadow the canonical \\.\pipe path. This still opens
-        // the same NPFS pipe object and does not relax its DACL or integrity label.
-        if canonical_error.raw_os_error() == Some(2) {
-            const CANONICAL_PIPE_PREFIX: &str = "\\\\.\\pipe\\";
-            if let Some(pipe_name) = pipe_path.strip_prefix(CANONICAL_PIPE_PREFIX)
-                .filter(|name| !name.is_empty() && !name.contains('\\') && !name.contains('/'))
-            {
-                let globalroot_path = format!(
-                    "\\\\?\\GLOBALROOT\\Device\\NamedPipe\\{pipe_name}"
-                );
-                let globalroot_wide: Vec<u16> = OsStr::new(&globalroot_path)
-                    .encode_wide()
-                    .chain(Some(0))
-                    .collect();
-                handle = unsafe {
-                    CreateFileW(
-                        globalroot_wide.as_ptr(),
-                        GENERIC_READ | GENERIC_WRITE,
-                        0,
-                        ptr::null_mut(),
-                        OPEN_EXISTING,
-                        0,
-                        ptr::null_mut(),
-                    )
-                };
-                if handle == INVALID_HANDLE_VALUE {
-                    fallback_error = Some(std::io::Error::last_os_error());
-                } else {
-                    used_globalroot_fallback = true;
-                }
-            }
-        }
-
-        if handle == INVALID_HANDLE_VALUE {
-            let fallback_detail = fallback_error
-                .map(|error| format!(" GLOBALROOT-CreateFileW=failed win32={} ({})", error.raw_os_error().unwrap_or_default(), error))
-                .unwrap_or_else(|| " GLOBALROOT-CreateFileW=not-attempted".to_string());
-            return Err(std::io::Error::new(
-                canonical_error.kind(),
-                format!(
-                    "CreateFileW konnte die XInput-Named-Pipe nicht öffnen (Win32-Code {}: {}). WaitNamedPipeW={} (Win32-Code {}), clientPid={}, clientSessionId={}, clientAuthenticationId={}.{}",
-                    canonical_error.raw_os_error().unwrap_or_default(),
-                    canonical_error,
-                    if wait_available != 0 { "available" } else { "not-available" },
-                    wait_error,
-                    process_id,
-                    if session_known { session_id.to_string() } else { "unknown".to_string() },
-                    current_token_authentication_id().unwrap_or_else(|| "unavailable".to_string()),
-                    fallback_detail,
-                ),
-            ));
-        }
+        return Err(std::io::Error::last_os_error());
     }
-
-    // The pipe name is not an authentication mechanism. A process running
-    // under the same user SID can discover and race this endpoint, and the
-    // HELLO line is only self-reported data. Authenticate the kernel-reported
-    // server PID on the connected handle before sending profile/controller data.
-    let mut server_pid = 0u32;
-    if unsafe { GetNamedPipeServerProcessId(handle, &mut server_pid) } == 0 {
-        let error = std::io::Error::last_os_error();
-        unsafe { CloseHandle(handle); }
-        return Err(std::io::Error::new(
-            error.kind(),
-            format!("Der Windows-Serverprozess der XInput-Pipe konnte nicht authentifiziert werden: {error}"),
-        ));
-    }
-    if !pipe_server_pid_matches(expected_server_pid, server_pid) {
-        unsafe { CloseHandle(handle); }
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            format!(
-                "Falscher Named-Pipe-Server: erwartet wurde Helper-PID {expected_server_pid}, Windows meldet Server-PID {server_pid}."
-            ),
-        ));
-    }
-
-    if used_globalroot_fallback {
-        crate::diagnostics::record_async(
-            "xinput_pipe",
-            "Connected to the authenticated XInput helper through the GLOBALROOT NT device path fallback.",
-        );
-    }
-
     Ok(unsafe { std::fs::File::from_raw_handle(handle) })
+}
+
+#[cfg(target_os = "windows")]
+fn connect_windows_named_pipe_server(pipe: &std::fs::File, expected_client_pid: u32) -> std::io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use std::os::raw::c_void;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn ConnectNamedPipe(pipe: *mut c_void, overlapped: *mut c_void) -> i32;
+        fn GetNamedPipeClientProcessId(pipe: *mut c_void, pid: *mut u32) -> i32;
+    }
+    let handle = pipe.as_raw_handle() as *mut c_void;
+    let connected = unsafe { ConnectNamedPipe(handle, std::ptr::null_mut()) };
+    if connected == 0 {
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() != Some(535) { // ERROR_PIPE_CONNECTED
+            return Err(error);
+        }
+    }
+    let mut client_pid = 0u32;
+    if unsafe { GetNamedPipeClientProcessId(handle, &mut client_pid) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    if client_pid != expected_client_pid {
+        return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied,
+            format!("Falscher Named-Pipe-Client: erwartet {expected_client_pid}, Windows meldet {client_pid}.")));
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "windows")]
@@ -836,6 +759,12 @@ pub fn start(
     let helper_stderr = helper_runtime_dir.join(format!("helper-stderr-{nonce}.txt"));
     let helper_stdout = helper_runtime_dir.join(format!("helper-stdout-{nonce}.txt"));
     let pipe_name = format!("controllerhub-xinput-{}-{nonce}", std::process::id());
+    let pipe_path = format!(r"\\.\pipe\{pipe_name}");
+    // Create the rendezvous endpoint in the unelevated app before UAC starts
+    // the helper. The elevated process connects as a client; both peer PIDs
+    // are verified by the kernel on the connected pipe handle.
+    let mut pipe_server = create_windows_named_pipe_server(&pipe_path)
+        .map_err(|error| format!("Die XInput-Pipe konnte vor dem UAC-Start nicht erstellt werden: {error}"))?;
     // Keep diagnostics in ProgramData itself so failures while creating or protecting
     // ControllerHub\\HelperRuntime can still be reported to the unelevated app.
     // A per-launch filename prevents stale errors from earlier attempts being reused.
@@ -1082,56 +1011,17 @@ Protect-File $pidFile
             launch_stdout.trim()
         )),
     };
-    let pipe_path = format!(r"\\.\pipe\{pipe_name}");
-    // UAC may start the elevated .NET helper under a separate token. Keep
-    // the client rendezvous window comfortably longer than helper initialization
-    // so a slow first launch cannot abandon the pipe before it is created.
-    // The helper deliberately retains its listener for 150 seconds.
-    let deadline = Instant::now() + Duration::from_secs(120);
-    let mut pipe: Option<File> = None;
-    let mut last_error = String::new();
-    let mut client_namespace_probe = "not-run".to_string();
-    let mut next_namespace_probe = Instant::now();
-    while Instant::now() < deadline {
-        if Instant::now() >= next_namespace_probe {
-            client_namespace_probe = named_pipe_namespace_probe(&pipe_path);
-            next_namespace_probe = Instant::now() + Duration::from_secs(5);
+    if let Err(error) = connect_windows_named_pipe_server(&pipe_server, launched_pid) {
+        drop(pipe_server);
+        if let Err(cleanup_error) = wait_for_helper_exit(launched_pid, 12) {
+            retain_helper_session(state, launched_pid, &mask_state);
+            return Err(format!("Keine authentifizierte Verbindung zum XInput-Helper: {error}. Helper-Ende nicht bestätigt: {cleanup_error}"));
         }
-        match open_windows_named_pipe(&pipe_path, launched_pid) {
-            Ok(file) => {
-                pipe = Some(file);
-                break;
-            }
-            Err(error) => {
-                last_error = format!("{} (Pipe: {})", error, pipe_path);
-                std::thread::sleep(Duration::from_millis(150));
-            }
-        }
+        let helper_detail = std::fs::read_to_string(&helper_stderr)
+            .ok().map(|value| value.trim().to_string()).filter(|value| !value.is_empty());
+        return Err(format!("Keine authentifizierte Verbindung zum XInput-Helper: {error}. {}", helper_detail.unwrap_or_default()));
     }
-    let mut pipe = match pipe {
-        Some(pipe) => pipe,
-        None => {
-            if let Err(cleanup_error) = wait_for_helper_exit(launched_pid, 12) {
-                retain_helper_session(state, launched_pid, &mask_state);
-                return Err(format!("Keine Verbindung zum erhöhten XInput-Helfer. {last_error} Helper-Ende nicht bestätigt: {cleanup_error}"));
-            }
-            let helper_detail = std::fs::read_to_string(&helper_stderr)
-                .ok()
-                .map(|value| value.trim().to_string())
-                .filter(|value| !value.is_empty())
-                .or_else(|| std::fs::read_to_string(&helper_stdout)
-                    .ok()
-                    .map(|value| value.trim().to_string())
-                    .filter(|value| !value.is_empty()));
-            let detail = helper_detail
-                .map(|value| format!(" Helper-Ausgabe: {value}"))
-                .unwrap_or_default();
-            let client_namespace = client_namespace_probe;
-            return Err(format!(
-                "Keine Verbindung zum erhöhten XInput-Helfer. {last_error} Prozess-ID: {launched_pid}. Der Helper hat vor dem Aufbau des authentifizierten Kanals beendet. Client-Pipe-Namespace: {client_namespace}.{detail}"
-            ));
-        }
-    };
+    let mut pipe = pipe_server;
 
     let hello = match read_pipe_line(&mut pipe, Duration::from_secs(10)) {
         Ok(hello) => hello,
