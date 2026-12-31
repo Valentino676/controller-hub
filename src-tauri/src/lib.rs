@@ -1378,26 +1378,13 @@ pub fn run() {
                     Vec::new()
                 }
             };
-            let local_game_store = match app.path().app_config_dir() {
-                Ok(config_dir) => match load_local_game_store(&config_dir) {
-                    Ok(store) => store,
-                    Err(error) => {
-                        diagnostics::record("game_discovery", &format!("local_store_rejected; discovered-game matching disabled: {error}"));
-                        games::local_game_store::LocalGameStore::default()
-                    }
-                },
-                Err(error) => {
-                    diagnostics::record("game_discovery", &format!("config_dir_unavailable; discovered-game matching disabled: {error}"));
-                    games::local_game_store::LocalGameStore::default()
-                }
-            };
+            // Runtime process tracking is independent of storefront installation inventories.
             // Derive process-monitor targets from the same validated profile set
             // given to the session coordinator. An empty set deliberately keeps
             // automatic matching disabled when persistent configuration is rejected.
             let mut executable_names = profiles.iter()
                 .flat_map(|profile| profile.executable_names.iter().cloned())
                 .collect::<Vec<_>>();
-            executable_names.extend(local_game_store.tracked_executable_names());
             let runtime = app.state::<std::sync::Arc<controller::game_event_runtime::GameEventRuntime>>()
                 .inner().clone();
 
@@ -1406,9 +1393,6 @@ pub fn run() {
                 profiles,
             ) {
                 Ok(coordinator) => {
-                    if let Err(error) = coordinator.update_local_game_store(local_game_store.clone()) {
-                        diagnostics::record("game_discovery", &format!("local_store_runtime_rejected:{error}"));
-                    }
                     let observer = coordinator.observer();
                     app.manage(coordinator);
                     match games::process_lifecycle_adapter::ProcessLifecycleMonitor::start_with_observer(
