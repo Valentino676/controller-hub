@@ -7,8 +7,6 @@ use crate::controller::game_event_runtime::GameEventRuntime;
 use crate::games::process_audio_adapter::ProcessAudioFeatureMonitor;
 use crate::games::process_lifecycle_adapter::{ProcessIdentity, ProcessLifecycleChange};
 use crate::games::profile::GameProfile;
-use crate::games::local_game_store::LocalGameStore;
-use std::path::Path;
 use std::collections::HashMap;
 use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Arc, RwLock};
@@ -32,25 +30,10 @@ pub struct ResolvedGameSession {
     pub process_started_at_100ns: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ResolvedInstalledGameSession {
-    pub game_id: String,
-    pub installation_id: String,
-    pub provider_id: String,
-    pub external_game_id: String,
-    pub display_name: String,
-    pub process_id: u32,
-    pub executable: String,
-    pub image_path: String,
-    pub process_started_at_100ns: u64,
-}
-
 #[derive(Clone, Default)]
 struct ResolverSnapshot {
     profiles: Vec<GameProfile>,
     active: HashMap<u32, ProcessIdentity>,
-    local_game_store: LocalGameStore,
 }
 
 pub struct GameSessionCoordinator {
@@ -68,7 +51,6 @@ impl GameSessionCoordinator {
         let resolver = Arc::new(RwLock::new(ResolverSnapshot {
             profiles: profiles.clone(),
             active: HashMap::new(),
-            local_game_store: LocalGameStore::default(),
         }));
         let worker_resolver = Arc::clone(&resolver);
         let worker = thread::Builder::new()
@@ -171,64 +153,6 @@ impl GameSessionCoordinator {
         }
     }
 
-
-    /// Replace the local installation inventory used for path-verified runtime
-    /// attribution. This state is independent from user profiles and the
-    /// compatibility catalog.
-    pub fn update_local_game_store(&self, store: LocalGameStore) -> Result<(), String> {
-        store.validate()?;
-        let mut snapshot = self.resolver.write()
-            .map_err(|_| "Game-session resolver state is unavailable.".to_string())?;
-        snapshot.local_game_store = store;
-        Ok(())
-    }
-
-    /// Resolve a single active process whose verified image path is contained
-    /// by exactly one discovered installation. The process monitor only tracks
-    /// bounded executable-name hints; the full canonical path is authoritative.
-    pub fn resolve_unique_installed_game(&self) -> Result<ResolvedInstalledGameSession, String> {
-        let snapshot = self.resolver.read()
-            .map_err(|_| "Game-session resolver state is unavailable.".to_string())?;
-        let mut matches = Vec::new();
-        for process in snapshot.active.values() {
-            if process.image_path.is_empty() {
-                continue;
-            }
-            let Ok(image_path) = Path::new(&process.image_path).canonicalize() else { continue; };
-            let matching = snapshot.local_game_store.installations.iter()
-                .filter(|record| {
-                    record.primary_executable.as_deref()
-                        .is_some_and(|primary| primary.eq_ignore_ascii_case(&process.executable))
-                        && record.identity.install_root.canonicalize()
-                            .is_ok_and(|root| root.is_dir() && image_path.starts_with(root))
-                })
-                .collect::<Vec<_>>();
-            if matching.len() > 1 {
-                return Err("Der Prozess liegt in mehreren lokalen Spielinstallationen. Die Spielzuordnung wurde aus Sicherheitsgründen abgebrochen.".into());
-            }
-            if let Some(record) = matching.first() {
-                let game = snapshot.local_game_store.games.iter()
-                    .find(|game| game.id == record.identity.game_id)
-                    .ok_or_else(|| "Lokale Spielidentität fehlt im Installationsspeicher.".to_string())?;
-                matches.push(ResolvedInstalledGameSession {
-                    game_id: game.id.as_str().to_string(),
-                    installation_id: record.identity.id.as_str().to_string(),
-                    provider_id: record.identity.provider_key.provider_id.clone(),
-                    external_game_id: record.identity.provider_key.external_game_id.clone(),
-                    display_name: game.display_name.clone(),
-                    process_id: process.pid,
-                    executable: process.executable.clone(),
-                    image_path: image_path.to_string_lossy().into_owned(),
-                    process_started_at_100ns: process.started_at_100ns,
-                });
-            }
-        }
-        match matches.len() {
-            0 => Err("Kein eindeutig zuordenbarer Prozess innerhalb einer bekannten lokalen Spielinstallation gefunden. Die universellen Controller-Funktionen bleiben unabhängig davon verfügbar.".into()),
-            1 => Ok(matches.remove(0)),
-            _ => Err("Mehrere Prozesse aus lokalen Spielinstallationen sind aktiv. Eine automatische Spielauswahl wäre mehrdeutig.".into()),
-        }
-    }
 
     fn flush(&self) -> Result<(), String> {
         let (completed_sender, completed_receiver) = mpsc::sync_channel(1);
@@ -457,178 +381,8 @@ mod tests {
 
 
     #[test]
-    fn resolves_discovered_installation_by_canonical_process_path_not_name_prefix() {
-        use crate::games::identity::{GameId, GameIdentity, InstallationId, InstallationIdentity, ProviderGameKey};
-        use crate::games::local_game_store::{LocalGameStore, LocalInstallationRecord};
-        use std::time::{SystemTime, UNIX_EPOCH};
-
-        let root = std::env::temp_dir().join(format!(
-            "controller-hub-session-install-{}-{}",
-            std::process::id(),
-            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
-        ));
-        let install = root.join("Example");
-        let sibling = root.join("Example2");
-        std::fs::create_dir_all(&install).unwrap();
-        std::fs::create_dir_all(&sibling).unwrap();
-        let executable = install.join("game.exe");
-        let sibling_executable = sibling.join("game.exe");
-        std::fs::write(&executable, b"test executable placeholder").unwrap();
-        std::fs::write(&sibling_executable, b"test executable placeholder").unwrap();
-
-        let store = LocalGameStore {
-            schema_version: crate::games::local_game_store::LOCAL_GAME_STORE_SCHEMA_VERSION,
-            games: vec![GameIdentity {
-                id: GameId::new("steam-123").unwrap(),
-                display_name: "Example Game".into(),
-            }],
-            installations: vec![LocalInstallationRecord {
-                identity: InstallationIdentity {
-                    id: InstallationId::new("steam-123-install").unwrap(),
-                    game_id: GameId::new("steam-123").unwrap(),
-                    provider_key: ProviderGameKey::new("steam", "123").unwrap(),
-                    install_root: install.canonicalize().unwrap(),
-                },
-                executable_names: vec!["game.exe".into()],
-                primary_executable: Some("game.exe".into()),
-            }],
-        };
-
-        let coordinator = GameSessionCoordinator::new(
-            Arc::new(GameEventRuntime::new(
-                ControllerService::new().expect("controller service should initialize"),
-            )),
-            vec![profile(false)],
-        ).expect("coordinator should start");
-        coordinator.update_local_game_store(store).unwrap();
-
-        let observer = coordinator.observer();
-        observer(ProcessLifecycleChange::Started(ProcessIdentity {
-            pid: 51,
-            executable: "game.exe".into(),
-            image_path: executable.canonicalize().unwrap().to_string_lossy().into_owned(),
-            started_at_100ns: 999,
-        }));
-        coordinator.flush().unwrap();
-        let resolved = coordinator.resolve_unique_installed_game().unwrap();
-        assert_eq!(resolved.game_id, "steam-123");
-        assert_eq!(resolved.installation_id, "steam-123-install");
-        assert_eq!(resolved.process_id, 51);
-
-        drop(coordinator);
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
     #[test]
-    fn does_not_attribute_an_unconfirmed_helper_executable_to_an_installed_game() {
-        use crate::games::identity::{GameId, GameIdentity, InstallationId, InstallationIdentity, ProviderGameKey};
-        use crate::games::local_game_store::{LocalGameStore, LocalInstallationRecord};
-        use std::time::{SystemTime, UNIX_EPOCH};
-
-        let root = std::env::temp_dir().join(format!(
-            "controller-hub-session-unconfirmed-{}-{}",
-            std::process::id(),
-            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
-        ));
-        std::fs::create_dir_all(&root).unwrap();
-        let executable = root.join("crash-handler.exe");
-        std::fs::write(&executable, b"test executable placeholder").unwrap();
-
-        let store = LocalGameStore {
-            schema_version: crate::games::local_game_store::LOCAL_GAME_STORE_SCHEMA_VERSION,
-            games: vec![GameIdentity {
-                id: GameId::new("steam-123").unwrap(),
-                display_name: "Example Game".into(),
-            }],
-            installations: vec![LocalInstallationRecord {
-                identity: InstallationIdentity {
-                    id: InstallationId::new("steam-123-install").unwrap(),
-                    game_id: GameId::new("steam-123").unwrap(),
-                    provider_key: ProviderGameKey::new("steam", "123").unwrap(),
-                    install_root: root.canonicalize().unwrap(),
-                },
-                executable_names: vec!["crash-handler.exe".into()],
-                primary_executable: None,
-            }],
-        };
-
-        let coordinator = GameSessionCoordinator::new(
-            Arc::new(GameEventRuntime::new(
-                ControllerService::new().expect("controller service should initialize"),
-            )),
-            vec![profile(false)],
-        ).expect("coordinator should start");
-        coordinator.update_local_game_store(store).unwrap();
-        let observer = coordinator.observer();
-        observer(ProcessLifecycleChange::Started(ProcessIdentity {
-            pid: 53,
-            executable: "crash-handler.exe".into(),
-            image_path: executable.canonicalize().unwrap().to_string_lossy().into_owned(),
-            started_at_100ns: 1000,
-        }));
-        coordinator.flush().unwrap();
-        assert!(coordinator.resolve_unique_installed_game().is_err());
-
-        drop(coordinator);
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
     #[test]
-    fn rejects_process_from_sibling_directory_with_similar_name() {
-        use crate::games::identity::{GameId, GameIdentity, InstallationId, InstallationIdentity, ProviderGameKey};
-        use crate::games::local_game_store::{LocalGameStore, LocalInstallationRecord};
-        use std::time::{SystemTime, UNIX_EPOCH};
-
-        let root = std::env::temp_dir().join(format!(
-            "controller-hub-session-sibling-{}-{}",
-            std::process::id(),
-            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
-        ));
-        let install = root.join("Example");
-        let sibling = root.join("Example2");
-        std::fs::create_dir_all(&install).unwrap();
-        std::fs::create_dir_all(&sibling).unwrap();
-        let executable = sibling.join("game.exe");
-        std::fs::write(&executable, b"test executable placeholder").unwrap();
-
-        let store = LocalGameStore {
-            schema_version: crate::games::local_game_store::LOCAL_GAME_STORE_SCHEMA_VERSION,
-            games: vec![GameIdentity {
-                id: GameId::new("steam-123").unwrap(),
-                display_name: "Example Game".into(),
-            }],
-            installations: vec![LocalInstallationRecord {
-                identity: InstallationIdentity {
-                    id: InstallationId::new("steam-123-install").unwrap(),
-                    game_id: GameId::new("steam-123").unwrap(),
-                    provider_key: ProviderGameKey::new("steam", "123").unwrap(),
-                    install_root: install.canonicalize().unwrap(),
-                },
-                executable_names: vec!["game.exe".into()],
-            }],
-        };
-
-        let coordinator = GameSessionCoordinator::new(
-            Arc::new(GameEventRuntime::new(
-                ControllerService::new().expect("controller service should initialize"),
-            )),
-            vec![profile(false)],
-        ).expect("coordinator should start");
-        coordinator.update_local_game_store(store).unwrap();
-        let observer = coordinator.observer();
-        observer(ProcessLifecycleChange::Started(ProcessIdentity {
-            pid: 52,
-            executable: "game.exe".into(),
-            image_path: executable.canonicalize().unwrap().to_string_lossy().into_owned(),
-            started_at_100ns: 1000,
-        }));
-        coordinator.flush().unwrap();
-        assert!(coordinator.resolve_unique_installed_game().is_err());
-
-        drop(coordinator);
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
     #[test]
     fn coordinator_accepts_profile_updates_without_starting_capture_by_default() {
         let service = ControllerService::new().expect("controller service should initialize");
