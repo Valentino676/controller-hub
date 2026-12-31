@@ -194,11 +194,12 @@ test('FiveM telemetry is excluded from stable XInput builds', () => {
   const gameModules = readFileSync(resolve('src-tauri/src/games/mod.rs'), 'utf8');
   const devWorkflow = readFileSync(resolve('.github/workflows/dev-update.yml'), 'utf8');
   const releaseWorkflow = readFileSync(resolve('.github/workflows/release.yml'), 'utf8');
-  assert.match(cargo, /^fivem-telemetry\s*=\s*\["fivem-adapter", "dep:windows", "dep:windows-capture"\]$/m);
+  assert.match(cargo, /^fivem-telemetry\s*=\s*\["fivem-adapter", "game-hud-capture"\]$/m);
+  assert.match(cargo, /^game-hud-capture\s*=\s*\["dep:windows", "dep:windows-capture"\]$/m);
   assert.match(cargo, /^fivem-hud-capture\s*=\s*\["fivem-telemetry"\]$/m);
-  assert.match(gameModules, /#\[cfg\(feature = "fivem-telemetry"\)\]\s*pub mod hud_ocr/);
-  assert.match(gameModules, /#\[cfg\(all\(feature = "fivem-telemetry", target_os = "windows"\)\)\]\s*pub mod hud_capture/);
-  assert.match(gameModules, /#\[cfg\(feature = "fivem-telemetry"\)\]\s*pub mod hud_capture_consent/);
+  assert.match(gameModules, /#\[cfg\(feature = "game-hud-capture"\)\]\s*pub mod hud_ocr/);
+  assert.match(gameModules, /#\[cfg\(all\(feature = "game-hud-capture", target_os = "windows"\)\)\]\s*pub mod hud_capture/);
+  assert.match(gameModules, /#\[cfg\(feature = "game-hud-capture"\)\]\s*pub mod hud_capture_consent/);
   assert.match(lib, /process_fivem_hud_frame/);
   assert.match(lib, /get_fivem_hud_capture_consent/);
   assert.match(lib, /set_fivem_hud_capture_consent/);
