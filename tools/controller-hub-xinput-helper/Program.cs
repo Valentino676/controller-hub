@@ -695,27 +695,6 @@ internal static class Program
                 throw new UnauthorizedAccessException(
                     $"Falscher Named-Pipe-Server: erwartet wurde Controller-Hub-PID {expectedClientPid}, Windows meldet {serverPid}.");
             Console.Error.WriteLine($"PIPE_CONNECTED name={args[1]} serverPid={serverPid} helperPid={Environment.ProcessId}");
-            // The pipe DACL limits access to this user SID, but other processes
-            // under the same account could still race the legitimate client.
-            // Bind the connection to the exact parent PID encoded by the app
-            // and verify that PID is running the executable supplied as appPath.
-            if (!GetNamedPipeClientProcessId(pipe.SafePipeHandle, out var clientPid))
-                throw new System.ComponentModel.Win32Exception(
-                    System.Runtime.InteropServices.Marshal.GetLastWin32Error(),
-                    "Der Named-Pipe-Client konnte nicht authentifiziert werden.");
-            if (clientPid != (uint)expectedClientPid)
-                throw new UnauthorizedAccessException("Ein fremder Prozess hat die Helper-Pipe vor Controller Hub geöffnet.");
-            using (var clientProcess = Process.GetProcessById(expectedClientPid))
-            {
-                var clientExecutable = clientProcess.MainModule?.FileName
-                    ?? throw new UnauthorizedAccessException("Der ausführende Controller-Hub-Prozesspfad konnte nicht gelesen werden.");
-                if (!string.Equals(
-                    Path.GetFullPath(clientExecutable),
-                    Path.GetFullPath(appPath),
-                    StringComparison.OrdinalIgnoreCase))
-                    throw new UnauthorizedAccessException("Der Pipe-Client stimmt nicht mit dem erwarteten Controller-Hub-Programm überein.");
-            }
-
             WritePipeLine(pipe, "HELLO:" + Environment.ProcessId);
             var mapping = ParseMappingConfiguration(ReadPipeLine(pipe, 256));
             var outputForwardingEnabled = 0;
