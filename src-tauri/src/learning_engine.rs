@@ -1188,6 +1188,39 @@ mod tests {
     }
 
     #[test]
+    fn full_legacy_store_does_not_block_bounded_game_models() {
+        let mut engine = LearningEngine::new();
+        let entries: Vec<_> = (1u64..=MAX_LEGACY_MODEL_ENTRIES as u64)
+            .map(|event_key| serde_json::json!({
+                "eventKey": event_key,
+                "totalSamples": 20,
+                "successfulSamples": 20,
+                "qualityEma": 0.95,
+                "latencyEmaMs": 4.0,
+                "successfulIntensityEma": 0.5
+            }))
+            .collect();
+        let legacy = serde_json::json!({ "schemaVersion": 2, "entries": entries });
+        engine.import_store(&serde_json::to_vec(&legacy).unwrap()).unwrap();
+
+        engine.update_model(Observation {
+            game_partition_key: Some(77),
+            event_key: 9001,
+            confidence: 0.9,
+            applied_intensity: 0.5,
+            quality_score: 1.0,
+            dispatch_latency_ms: 2.0,
+            positive_confirmation: true,
+        });
+
+        assert_eq!(engine.store.entries.len(), MAX_LEGACY_MODEL_ENTRIES + 1);
+        assert_eq!(engine.store.entries.iter().filter(|entry| entry.game_partition_key.is_none()).count(), MAX_LEGACY_MODEL_ENTRIES);
+        assert_eq!(engine.store.entries.iter().filter(|entry| entry.game_partition_key.is_some()).count(), 1);
+        assert!(engine.proposal(1).is_some());
+        assert!(engine.proposal_for_game(77, 9001).is_none());
+    }
+
+    #[test]
     fn legacy_schema_two_entries_stay_unscoped_after_migration() {
         let mut engine = LearningEngine::new();
         let legacy = serde_json::json!({
