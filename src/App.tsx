@@ -102,7 +102,6 @@ const XINPUT_ENABLED = import.meta.env.VITE_XINPUT_ENABLED === "true";
 const nav = [
   { id: "overview", label: "Übersicht", Icon: Home },
   { id: "profiles", label: "Profile", Icon: SlidersHorizontal },
-  { id: "games", label: "Spiele", Icon: Gamepad2 },
   { id: "controller", label: "Controller", Icon: Gamepad2 },
   { id: "haptics", label: "HAPTIC INTELLIGENCE", Icon: BrainCircuit },
   ...(FIVEM_ENABLED ? [{ id: "latency", label: "Latency Lab", Icon: Activity }] : []),
@@ -1572,15 +1571,6 @@ export default function App() {
               ))}
             </div>
             {profiles.length === 0 && <div className="console-empty-card"><Layers3 size={28}/><strong>Noch keine Profile</strong><span>Gespeicherte Spielprofile werden hier angezeigt.</span></div>}
-          </div>
-        ) : active === "games" ? (
-          <div className="console-page">
-            <div className="console-page-heading"><div className="console-eyebrow">CONTROLLER HUB / SPIELE</div><h1>Spiele</h1><p>Controller Hub überwacht laufende Prozesse und wählt das passende gespeicherte Profil.</p></div>
-            <div className="games-feature-card">
-              <div className="games-feature-icon"><Gamepad2 size={42}/></div>
-              <div><div className="console-eyebrow">AUTOMATISCHE SPIELERKENNUNG</div><h2>{activeGameProfile ? activeGameProfile.displayName : "Kein unterstütztes Spiel erkannt"}</h2><p>{activeGameProfile ? "Aktives Profil · " + activeGameProfile.executableNames.join(", ") : "Sobald ein Spiel aus deinen Profilen gestartet wird, erscheint es hier automatisch."}</p></div>
-              <span className={activeGameProfile ? "channel-state" : "coming-label"}>{activeGameProfile ? "AKTIV" : "BEREIT"}</span>
-            </div>
           </div>
         ) : active === "updates" ? (
           <div className="console-page">
