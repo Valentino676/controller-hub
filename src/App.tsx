@@ -222,15 +222,6 @@ export default function App() {
   });
   const latencyRef = useRef({ lastAt: 0, intervals: [] as number[], lastInput: "", changes: 0 });
 
-  // Keep the game catalogue invisible: refresh the bounded local Steam
-  // inventory in the background without exposing a library or manual scan UI.
-  useEffect(() => {
-    void invoke("discover_steam_games", { steamRoot: null }).catch(() => {
-      // Discovery is optional and must never prevent the universal controller
-      // path or normal application startup from working.
-    });
-  }, []);
-
   useEffect(() => {
     if (active !== "settings" || learningStatus?.state !== "enabled") return;
     let mounted = true;
