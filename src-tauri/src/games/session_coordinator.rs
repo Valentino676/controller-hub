@@ -147,11 +147,6 @@ impl GameSessionCoordinator {
             .map_err(|_| "Game-session resolver state is unavailable.".to_string())?;
         let mut matches = Vec::new();
         for process in snapshot.active.values() {
-            // Launcher processes are never promoted to game sessions even if a
-            // user accidentally adds their executable to a profile.
-            if process.executable.eq_ignore_ascii_case("steam.exe") {
-                continue;
-            }
             let matching = snapshot.profiles.iter().filter(|profile| {
                 profile.executable_names.iter().any(|name|
                     super::profile::executable_matches(name, &process.executable))
@@ -196,7 +191,7 @@ impl GameSessionCoordinator {
             .map_err(|_| "Game-session resolver state is unavailable.".to_string())?;
         let mut matches = Vec::new();
         for process in snapshot.active.values() {
-            if process.executable.eq_ignore_ascii_case("steam.exe") || process.image_path.is_empty() {
+            if process.image_path.is_empty() {
                 continue;
             }
             let Ok(image_path) = Path::new(&process.image_path).canonicalize() else { continue; };
@@ -278,10 +273,6 @@ fn publish_resolver_snapshot(
 }
 
 fn profile_for_process<'a>(profiles: &'a [GameProfile], process: &ProcessIdentity) -> Option<&'a GameProfile> {
-    // Steam is a launcher rather than a game process.
-    if process.executable.eq_ignore_ascii_case("steam.exe") {
-        return None;
-    }
     let mut matching_profiles = profiles.iter().filter(|profile| {
         profile.executable_names.iter().any(|name|
             super::profile::executable_matches(name, &process.executable))
