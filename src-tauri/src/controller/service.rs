@@ -10,7 +10,7 @@ use std::collections::{HashSet, VecDeque};
 use serde::Serialize;
 use super::model::HidLatencyMetrics;
 use crate::haptics::{HapticEngine, HapticEvent, HapticEventKind, HapticLearningContext, HapticOutput, HapticProfile};
-use crate::learning_engine::{HapticOutcome, HapticTechnicalMetrics, LearningIngress, SubmitResult, UserFeedback};
+use crate::learning_engine::{stable_game_partition_key, HapticOutcome, HapticTechnicalMetrics, LearningIngress, SubmitResult, UserFeedback};
 use crate::games::event_core::AcceptedGameEvent;
 use super::output_worker::{OutputCommand, OutputWorkerHandle};
 
@@ -194,6 +194,7 @@ struct PendingHapticFeedback {
     request_id: u64,
     event_type: String,
     effective_confidence: f32,
+    game_partition_key: u64,
     applied_intensity: f32,
     technical: HapticTechnicalMetrics,
     created_at: Instant,
@@ -221,6 +222,7 @@ fn record_haptic_completion(
             request_id: completion.request_id,
             event_type: context.event_type,
             effective_confidence: context.effective_confidence,
+            game_partition_key: context.game_partition_key,
             applied_intensity: completion.applied_intensity,
             technical: HapticTechnicalMetrics {
                 delivered: completion.delivered,
@@ -692,7 +694,8 @@ impl ControllerService {
             return Err("Das Zeitfenster für diese Haptik-Bewertung ist abgelaufen.".into());
         }
         let item = pending.take().expect("pending feedback checked above");
-        let result = ingress.submit(
+        let result = ingress.submit_for_game(
+            item.game_partition_key,
             &item.event_type,
             item.effective_confidence,
             HapticOutcome {
@@ -728,10 +731,17 @@ impl ControllerService {
         kind: HapticEventKind,
         intensity: f32,
     ) -> Result<(), String> {
-        let context = self.learning_enabled.load(Ordering::Acquire).then(|| HapticLearningContext {
-            event_type: accepted.event.event_type.clone(),
-            effective_confidence: accepted.effective_confidence,
-        });
+        let context = if self.learning_enabled.load(Ordering::Acquire)
+            && matches!(accepted.event.quality.trust, crate::games::event_core::SourceTrust::GameAdapter | crate::games::event_core::SourceTrust::AuthenticatedAdapter)
+        {
+            stable_game_partition_key(&accepted.event.game_id).map(|game_partition_key| HapticLearningContext {
+                event_type: accepted.event.event_type.clone(),
+                effective_confidence: accepted.effective_confidence,
+                game_partition_key,
+            })
+        } else {
+            None
+        };
         self.haptics.submit_correlated(
             HapticEvent { kind, intensity, occurred_at_ms: 0 },
             context,
@@ -1370,6 +1380,7 @@ mod tests {
         crate::haptics::HapticLearningContext {
             event_type: "player.damage".into(),
             effective_confidence: 0.9,
+            game_partition_key: 1,
         }
     }
 
