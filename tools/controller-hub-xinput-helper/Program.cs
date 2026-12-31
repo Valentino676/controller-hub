@@ -324,6 +324,98 @@ internal static class Program
         int tokenInformationLength,
         out int returnLength);
 
+    private const int TokenSessionIdClass = 12;
+    private const int TokenElevationTypeClass = 18;
+    private const int TokenLogonSidClass = 28;
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct NativeSidAndAttributes
+    {
+        public IntPtr Sid;
+        public uint Attributes;
+    }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct NativeTokenGroupsFirstEntry
+    {
+        public uint GroupCount;
+        public NativeSidAndAttributes FirstGroup;
+    }
+
+    private static string ReadTokenSidInformation(
+        Microsoft.Win32.SafeHandles.SafeAccessTokenHandle tokenHandle,
+        int informationClass)
+    {
+        GetTokenInformation(tokenHandle, informationClass, IntPtr.Zero, 0, out var requiredLength);
+        var sizingError = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
+        if (requiredLength <= 0)
+            throw new System.ComponentModel.Win32Exception(sizingError, "Token-SID-Information konnte nicht abgefragt werden.");
+
+        var buffer = System.Runtime.InteropServices.Marshal.AllocHGlobal(requiredLength);
+        try
+        {
+            if (!GetTokenInformation(tokenHandle, informationClass, buffer, requiredLength, out _))
+                throw new System.ComponentModel.Win32Exception(
+                    System.Runtime.InteropServices.Marshal.GetLastWin32Error(),
+                    "Token-SID-Information konnte nicht gelesen werden.");
+
+            var groups = System.Runtime.InteropServices.Marshal.PtrToStructure<NativeTokenGroupsFirstEntry>(buffer);
+            if (groups.GroupCount == 0 || groups.FirstGroup.Sid == IntPtr.Zero)
+                return "none";
+            return new SecurityIdentifier(groups.FirstGroup.Sid).Value;
+        }
+        finally
+        {
+            System.Runtime.InteropServices.Marshal.FreeHGlobal(buffer);
+        }
+    }
+
+    private static string GetTokenContextSummary(
+        Microsoft.Win32.SafeHandles.SafeAccessTokenHandle tokenHandle)
+    {
+        var authenticationId = GetTokenAuthenticationId(tokenHandle);
+
+        var sessionBuffer = System.Runtime.InteropServices.Marshal.AllocHGlobal(sizeof(uint));
+        string sessionId;
+        try
+        {
+            if (!GetTokenInformation(tokenHandle, TokenSessionIdClass, sessionBuffer, sizeof(uint), out _))
+                throw new System.ComponentModel.Win32Exception(
+                    System.Runtime.InteropServices.Marshal.GetLastWin32Error(),
+                    "Token-Session-ID konnte nicht gelesen werden.");
+            sessionId = unchecked((uint)System.Runtime.InteropServices.Marshal.ReadInt32(sessionBuffer)).ToString(CultureInfo.InvariantCulture);
+        }
+        finally
+        {
+            System.Runtime.InteropServices.Marshal.FreeHGlobal(sessionBuffer);
+        }
+
+        var elevationBuffer = System.Runtime.InteropServices.Marshal.AllocHGlobal(sizeof(int));
+        string elevationType;
+        try
+        {
+            if (!GetTokenInformation(tokenHandle, TokenElevationTypeClass, elevationBuffer, sizeof(int), out _))
+                throw new System.ComponentModel.Win32Exception(
+                    System.Runtime.InteropServices.Marshal.GetLastWin32Error(),
+                    "Token-Elevation-Type konnte nicht gelesen werden.");
+            elevationType = System.Runtime.InteropServices.Marshal.ReadInt32(elevationBuffer) switch
+            {
+                1 => "Default",
+                2 => "Full",
+                3 => "Limited",
+                var value => value.ToString(CultureInfo.InvariantCulture)
+            };
+        }
+        finally
+        {
+            System.Runtime.InteropServices.Marshal.FreeHGlobal(elevationBuffer);
+        }
+
+        var logonSid = ReadTokenSidInformation(tokenHandle, TokenLogonSidClass);
+        var integritySid = ReadTokenSidInformation(tokenHandle, TokenIntegrityLevelClass);
+        return $"authenticationId={authenticationId} sessionId={sessionId} elevationType={elevationType} logonSid={logonSid} integritySid={integritySid}";
+    }
+
     private static string GetTokenAuthenticationId(
         Microsoft.Win32.SafeHandles.SafeAccessTokenHandle tokenHandle)
     {
@@ -555,8 +647,10 @@ internal static class Program
                     "Das eigene Helper-Token konnte zur Logon-ID-Prüfung nicht geöffnet werden.");
             using var helperTokenLifetime = helperToken;
             var helperAuthenticationId = GetTokenAuthenticationId(helperToken);
+            var clientTokenContext = GetTokenContextSummary(clientToken);
+            var helperTokenContext = GetTokenContextSummary(helperToken);
             Console.Error.WriteLine(
-                $"PIPE_TOKEN_CONTEXT name={args[1]} clientAuthenticationId={clientAuthenticationId} helperAuthenticationId={helperAuthenticationId} sameLogonSession={string.Equals(clientAuthenticationId, helperAuthenticationId, StringComparison.Ordinal)}");
+                $"PIPE_TOKEN_CONTEXT name={args[1]} client=[{clientTokenContext}] helper=[{helperTokenContext}] sameLogonSession={string.Equals(clientAuthenticationId, helperAuthenticationId, StringComparison.Ordinal)}");
             var pipePath = BuildPipePath(args[1]);
             Console.Error.WriteLine(
                 $"PIPE_PREPARE name={args[1]} fullPath={pipePath} expectedClientPid={expectedClientPid} expectedClientSessionId={expectedClientSessionId} expectedClientSid={expectedClientSid} helperPid={Environment.ProcessId} helperSessionId={helperSessionId} helperSid={helperSid}");
