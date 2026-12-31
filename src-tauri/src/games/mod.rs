@@ -1,7 +1,5 @@
 pub mod compatibility;
 pub mod identity;
-pub mod local_game_store;
-pub mod discovery;
 pub mod profile;
 pub mod detection;
 pub mod audio_features;
