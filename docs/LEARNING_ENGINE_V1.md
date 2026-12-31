@@ -3,10 +3,10 @@
 ## Purpose
 
 The Learning Engine is a game-independent, opt-in consumer of accepted Event Core
-events and evaluated haptic outcomes. Its API accepts only the normalized event-type
-key and effective confidence, so the module has no compile-time dependency on the
-Event Core or any game adapter. It is separate from Haptic Intelligence,
-controller input, HID output and all game adapters.
+events and evaluated haptic outcomes. Game-aware submissions carry a bounded stable
+partition key derived from the accepted adapter's canonical game ID; raw game IDs,
+paths, PIDs, event IDs and payloads are not stored. The engine remains separate from
+Haptic Intelligence, controller input, HID output and all game adapters.
 
 ## Data flow
 
@@ -17,7 +17,7 @@ controller input, HID output and all game adapters.
 4. The user may optionally rate the effect as positive, neutral or negative.
    Missing feedback is unknown, never negative.
 5. An accepted-event consumer submits the compact technical result and optional
-   rating through `LearningIngress::submit`.
+   rating through `LearningIngress::submit_for_game` when a trusted game identity is available.
 6. The Event Core consumer passes only the accepted event-type key and effective
    confidence to the Learning Engine; the engine aggregates only that key, confidence,
    applied intensity, combined quality score and average dispatch latency. The
@@ -30,8 +30,12 @@ user explicitly rated the effect positively. Neutral, negative or missing user
 feedback never counts as a successful sample. Haptic Intelligence must
 independently validate and decide whether to apply it.
 
-Raw event payloads, event IDs, source IDs, session IDs and game-specific data are
-not copied into the learning queue or model.
+Raw event payloads, event IDs, source IDs, session IDs and executable paths are not
+copied into the learning queue or model. The only game-specific model discriminator
+is a domain-separated stable 64-bit partition key derived from a trusted adapter's
+canonical game ID. The accepted-event integration only creates this key for
+`GameAdapter` or `AuthenticatedAdapter` trust; lower-trust process candidates cannot
+enter game-specific learning.
 
 ## Resource and lifecycle rules
 
@@ -60,9 +64,11 @@ not copied into the learning queue or model.
 - The RAM gate accounts for the engine's bounded owned allocations; it is not
   a measurement of the entire app's working set. Windows runtime profiling is
   still required before activation.
-- The v2 model import/export is capped at 64 KiB, well below the absolute 100 MiB
-  storage ceiling. The model itself is further bounded to 64 event-type
-  aggregates.
+- The v3 model import/export is capped at 64 KiB, well below the absolute 100 MiB
+  storage ceiling. The model itself is further bounded to 64 composite game/event
+  aggregates. Schema-v2 event-only entries are retained as unscoped legacy entries;
+  they are never assigned to a game by inference and cannot appear in game-scoped
+  proposals.
 
 ## Current integration status and explicit gap
 
