@@ -1501,12 +1501,6 @@ pub fn run() {
         delete_game_profile,
         set_game_audio_capture_consent,
         get_running_game_profile,
-        #[cfg(windows)]
-        discover_steam_games,
-        #[cfg(windows)]
-        #[cfg(windows)]
-        #[cfg(windows)]
-        resolve_active_installed_game,
         get_running_compatibility_target,
         #[cfg(feature = "fivem-telemetry")]
         is_fivem_running,
@@ -1552,12 +1546,6 @@ pub fn run() {
         delete_game_profile,
         set_game_audio_capture_consent,
         get_running_game_profile,
-        #[cfg(windows)]
-        discover_steam_games,
-        #[cfg(windows)]
-        #[cfg(windows)]
-        #[cfg(windows)]
-        resolve_active_installed_game,
         get_running_compatibility_target,
         save_game_profile
     ]);
