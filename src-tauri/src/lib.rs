@@ -922,6 +922,26 @@ async fn discover_steam_games(
 
 #[cfg(windows)]
 #[tauri::command]
+fn set_local_game_primary_executable(
+    app: tauri::AppHandle,
+    sessions: State<'_, games::session_coordinator::GameSessionCoordinator>,
+    installation_id: String,
+    executable_name: Option<String>,
+) -> Result<(), String> {
+    let config_dir = app.path().app_config_dir().map_err(|error| error.to_string())?;
+    let mut store = load_local_game_store(&config_dir)?;
+    store.set_primary_executable(&installation_id, executable_name)?;
+    let serialized = serde_json::to_vec_pretty(&store).map_err(|error| error.to_string())?;
+    if serialized.len() as u64 > MAX_LOCAL_GAME_STORE_BYTES {
+        return Err("Lokaler Spielinstallationsspeicher überschreitet das Größenlimit.".into());
+    }
+    write_file_atomically(&config_dir.join("local_game_installations.json"), &serialized)?;
+    sessions.update_local_game_store(store)?;
+    Ok(())
+}
+
+#[cfg(windows)]
+#[tauri::command]
 fn resolve_active_installed_game(
     sessions: State<'_, games::session_coordinator::GameSessionCoordinator>,
 ) -> Result<games::session_coordinator::ResolvedInstalledGameSession, String> {
@@ -1504,6 +1524,8 @@ pub fn run() {
         #[cfg(windows)]
         discover_steam_games,
         #[cfg(windows)]
+        set_local_game_primary_executable,
+        #[cfg(windows)]
         resolve_active_installed_game,
         get_running_compatibility_target,
         #[cfg(feature = "fivem-telemetry")]
@@ -1552,6 +1574,8 @@ pub fn run() {
         get_running_game_profile,
         #[cfg(windows)]
         discover_steam_games,
+        #[cfg(windows)]
+        set_local_game_primary_executable,
         #[cfg(windows)]
         resolve_active_installed_game,
         get_running_compatibility_target,
