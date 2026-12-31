@@ -172,6 +172,9 @@ pub struct LearningProposal {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 struct ModelEntry {
+    /// None is reserved for isolated pre-v3 legacy aggregates.
+    #[serde(default)]
+    game_partition_key: Option<u64>,
     event_key: u64,
     total_samples: u32,
     successful_samples: u32,
@@ -189,12 +192,13 @@ pub struct LearningStore {
 
 impl Default for LearningStore {
     fn default() -> Self {
-        Self { schema_version: 2, entries: Vec::with_capacity(MAX_MODEL_ENTRIES) }
+        Self { schema_version: 3, entries: Vec::with_capacity(MAX_MODEL_ENTRIES) }
     }
 }
 
 #[derive(Debug, Clone, Copy)]
 struct Observation {
+    game_partition_key: Option<u64>,
     event_key: u64,
     confidence: f32,
     applied_intensity: f32,
@@ -401,7 +405,20 @@ impl LearningIngress {
     /// Haptic Intelligence produced a quality-scored outcome. Pass only the
     /// normalized event type and effective confidence; raw payloads, IDs and
     /// source telemetry are intentionally not accepted or persisted.
+    /// Legacy unscoped observations remain isolated from all game-specific models.
     pub fn submit(&self, event_type: &str, effective_confidence: f32, outcome: HapticOutcome) -> SubmitResult {
+        self.submit_partitioned(None, event_type, effective_confidence, outcome)
+    }
+
+    /// Submit only with a non-zero partition key derived from a trusted accepted game identity.
+    pub fn submit_for_game(&self, game_partition_key: u64, event_type: &str, effective_confidence: f32, outcome: HapticOutcome) -> SubmitResult {
+        if game_partition_key == 0 {
+            return SubmitResult::InvalidEvent;
+        }
+        self.submit_partitioned(Some(game_partition_key), event_type, effective_confidence, outcome)
+    }
+
+    fn submit_partitioned(&self, game_partition_key: Option<u64>, event_type: &str, effective_confidence: f32, outcome: HapticOutcome) -> SubmitResult {
         match self.state.load(Ordering::Acquire) {
             STATE_DISABLED => return SubmitResult::Disabled,
             STATE_PAUSED_BY_BUDGET => return SubmitResult::Paused,
@@ -427,6 +444,7 @@ impl LearningIngress {
         }
 
         let observation = Observation {
+            game_partition_key,
             event_key: stable_event_key(event_type),
             confidence: effective_confidence,
             applied_intensity: outcome.applied_intensity,
@@ -644,7 +662,16 @@ impl LearningEngine {
     }
 
     pub fn proposal(&self, event_key: u64) -> Option<LearningProposal> {
-        let entry = self.store.entries.iter().find(|entry| entry.event_key == event_key)?;
+        self.proposal_in_partition(None, event_key)
+    }
+
+    pub fn proposal_for_game(&self, game_partition_key: u64, event_key: u64) -> Option<LearningProposal> {
+        if game_partition_key == 0 { return None; }
+        self.proposal_in_partition(Some(game_partition_key), event_key)
+    }
+
+    fn proposal_in_partition(&self, game_partition_key: Option<u64>, event_key: u64) -> Option<LearningProposal> {
+        let entry = self.store.entries.iter().find(|entry| entry.game_partition_key == game_partition_key && entry.event_key == event_key)?;
         if entry.successful_samples < MIN_SUCCESSFUL_SAMPLES
             || entry.quality_ema < MIN_POSITIVE_FEEDBACK
         {
@@ -674,7 +701,7 @@ impl LearningEngine {
         }
         let parsed: LearningStore =
             serde_json::from_slice(bytes).map_err(|_| "learning store is invalid")?;
-        if parsed.schema_version != 2 || parsed.entries.len() > MAX_MODEL_ENTRIES {
+        if !matches!(parsed.schema_version, 2 | 3) || parsed.entries.len() > MAX_MODEL_ENTRIES {
             return Err("learning store schema or entry count is unsupported");
         }
         for (index, entry) in parsed.entries.iter().enumerate() {
@@ -686,12 +713,16 @@ impl LearningEngine {
                 || !(0.0..=10_000.0).contains(&entry.latency_ema_ms)
                 || !entry.successful_intensity_ema.is_finite()
                 || !(0.0..=1.0).contains(&entry.successful_intensity_ema)
-                || parsed.entries[..index].iter().any(|other| other.event_key == entry.event_key)
+                || parsed.entries[..index].iter().any(|other| other.game_partition_key == entry.game_partition_key && other.event_key == entry.event_key)
             {
                 return Err("learning store contains invalid model data");
             }
         }
-        self.store = parsed;
+        let mut migrated = parsed;
+        // Schema-v2 entries have no game identity. Keep them in the legacy-only
+        // partition; never guess which game owns historical aggregates.
+        migrated.schema_version = 3;
+        self.store = migrated;
         Ok(())
     }
 
@@ -708,10 +739,11 @@ impl LearningEngine {
     }
 
     fn update_model(&mut self, observation: Observation) {
-        let index = match self.store.entries.iter().position(|entry| entry.event_key == observation.event_key) {
+        let index = match self.store.entries.iter().position(|entry| entry.game_partition_key == observation.game_partition_key && entry.event_key == observation.event_key) {
             Some(index) => index,
             None if self.store.entries.len() < MAX_MODEL_ENTRIES => {
                 self.store.entries.push(ModelEntry {
+                    game_partition_key: observation.game_partition_key,
                     event_key: observation.event_key,
                     total_samples: 0,
                     successful_samples: 0,
@@ -752,6 +784,20 @@ impl LearningEngine {
             Err(poisoned) => poisoned.into_inner().clear(),
         }
     }
+}
+
+/// Stable, domain-separated key for a canonical game ID. The caller must
+/// establish trust/verification before requesting this partition key.
+pub fn stable_game_partition_key(game_id: &str) -> Option<u64> {
+    if game_id.is_empty() || game_id.len() > 64
+        || !game_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-')
+    { return None; }
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in b"controller-hub.game-partition.v1:".iter().chain(game_id.as_bytes()) {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    (hash != 0).then_some(hash)
 }
 
 pub fn stable_event_key(event_type: &str) -> u64 {
