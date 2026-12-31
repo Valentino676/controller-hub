@@ -194,18 +194,12 @@ test('FiveM telemetry is excluded from stable XInput builds', () => {
   const gameModules = readFileSync(resolve('src-tauri/src/games/mod.rs'), 'utf8');
   const devWorkflow = readFileSync(resolve('.github/workflows/dev-update.yml'), 'utf8');
   const releaseWorkflow = readFileSync(resolve('.github/workflows/release.yml'), 'utf8');
-  assert.match(cargo, /^fivem-telemetry\s*=\s*\["fivem-adapter", "game-hud-capture"\]$/m);
-  assert.match(cargo, /^game-hud-capture\s*=\s*\["dep:windows", "dep:windows-capture"\]$/m);
-  assert.match(cargo, /^fivem-hud-capture\s*=\s*\["fivem-telemetry"\]$/m);
-  assert.match(gameModules, /#\[cfg\(feature = "game-hud-capture"\)\]\s*pub mod hud_ocr/);
-  assert.match(gameModules, /#\[cfg\(all\(feature = "game-hud-capture", target_os = "windows"\)\)\]\s*pub mod hud_capture/);
-  assert.match(gameModules, /#\[cfg\(feature = "game-hud-capture"\)\]\s*pub mod hud_capture_consent/);
-  assert.match(lib, /process_fivem_hud_frame/);
-  assert.match(lib, /get_fivem_hud_capture_consent/);
-  assert.match(lib, /set_fivem_hud_capture_consent/);
+  assert.match(cargo, /^fivem-adapter\s*=\s*\[\]$/m);
+  assert.match(cargo, /^fivem-telemetry\s*=\s*\[\s*"fivem-adapter"\s*\]$/m);
   assert.doesNotMatch(cargo, /^fivem-xinput\s*=/m);
   assert.match(lib, /#\[cfg\(feature = "fivem-telemetry"\)\]\s*mod fivem_bridge/);
   assert.match(gameModules, /#\[cfg\(feature = "fivem-telemetry"\)\]\s*pub mod telemetry_runtime/);
+  assert.match(gameModules, /#\[cfg\(feature = "fivem-adapter"\)\]\s*pub mod fivem_adapter/);
   assert.match(gameModules, /#\[cfg\(feature = "fivem-telemetry"\)\]\s*pub mod vehicle_reference/);
   assert.match(lib, /#\[cfg\(feature = "fivem-telemetry"\)\]\s*let telemetry_runtime/);
   assert.match(lib, /#\[cfg\(feature = "fivem-telemetry"\)\]\s*let builder = builder\.manage\(telemetry_runtime/);
@@ -316,31 +310,6 @@ test('stable updater build cannot invoke the FiveM-only shutdown command', () =>
   const releaseConfig = JSON.parse(readFileSync(resolve('src-tauri/tauri.release.conf.json'), 'utf8'));
   assert.ok(releaseConfig.bundle.resources.includes('resources/controller-hub-xinput-helper.exe'));
   assert.ok(releaseConfig.bundle.resources.includes('resources/HIDMaestroUninstall.exe'));
-});
-
-test('server-free FiveM drive assist uses bounded HID handoff and resets before update shutdown', () => {
-  const service = readFileSync(resolve('src-tauri/src/controller/service.rs'), 'utf8');
-  const lib = readFileSync(resolve('src-tauri/src/lib.rs'), 'utf8');
-  const app = readFileSync(resolve('src/App.tsx'), 'utf8');
-  assert.match(service, /controller-hub-local-drive-assist/);
-  assert.match(service, /if let \(Some\(enabled\), Some\(sender\)\)[\s\S]*?sender\.try_send\(input\.clone\(\)\)/);
-  assert.match(service, /Duration::from_millis\(150\)/);
-  assert.match(service, /output: Arc<OutputWorkerHandle>/);
-  assert.match(service, /output\.set_vehicle_triggers\(values\.0, values\.1\)/);
-  assert.doesNotMatch(service, /OutputCommand::VehicleTriggers/);
-  assert.match(service, /local_assist_output_lock: Arc<Mutex<\(\)>>/);
-  assert.match(service, /let _assist_guard = self\.local_assist_output_lock\.lock\(\)/);
-  assert.match(service, /let _output_guard = output_lock\.lock\(\)/);
-  assert.match(service, /local_drive_assist_enabled\.store\(false, Ordering::Release\)/);
-  assert.match(lib, /set_fivem_local_drive_assist/);
-  assert.match(lib, /let assist_result = service\.set_local_drive_assist\(false\)/);
-  const updaterStart = app.indexOf('const installAvailableUpdate = async () => {');
-  const updaterEnd = app.indexOf('const connected =', updaterStart);
-  assert.ok(updaterStart >= 0 && updaterEnd > updaterStart, 'updater handler must exist');
-  const updater = app.slice(updaterStart, updaterEnd);
-  assert.match(updater, /if \(FIVEM_ENABLED\)\s*\{[\s\S]*?await invoke\("set_fivem_local_drive_assist", \{ enabled: false \}\);\s*setLocalDriveAssist\(false\);\s*await invoke\("stop_fivem_telemetry"\);/);
-  assert.doesNotMatch(updater, /await invoke\("set_fivem_local_drive_assist"[\s\S]{0,150}\.catch/);
-  assert.doesNotMatch(updater, /await invoke\("stop_fivem_telemetry"\)\.catch/);
 });
 
 test('game process detection uses native snapshots and titlebar supports explicit dragging', () => {
