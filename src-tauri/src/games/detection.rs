@@ -1,5 +1,17 @@
 use super::profile::GameProfile;
 
+/// Neutral process match supplied by an optional game-specific adapter.
+/// The universal detector owns profile resolution and controller routing.
+#[derive(Debug, Clone)]
+pub struct AdapterProcessMatch {
+    pub executable: String,
+    pub process_id: u32,
+    pub process_started_at_100ns: u64,
+    pub profile_id: String,
+    pub native_support: super::compatibility::NativeSupport,
+}
+
+
 #[cfg(target_os = "windows")]
 pub fn detect_running_profile(profiles: &[GameProfile]) -> Result<Option<GameProfile>, String> {
     let executable_names = profiles.iter()
@@ -150,6 +162,66 @@ fn choose_compatibility_target(
         executable,
         strategy: decision.strategy,
         reason: decision.reason,
+    })
+}
+
+
+/// Merge adapter discoveries into the universal routing decision. Adapters
+/// provide only process identity, shared profile identity and generic input
+/// capability; the universal XInput backend remains the sole output path.
+pub fn resolve_adapter_process_matches(
+    profiles: &[GameProfile],
+    existing_target: Option<super::compatibility::RunningCompatibilityTarget>,
+    adapter_matches: &[AdapterProcessMatch],
+    backend_available: bool,
+) -> Option<super::compatibility::RunningCompatibilityTarget> {
+    if adapter_matches.is_empty() {
+        return existing_target;
+    }
+    if adapter_matches.len() != 1 {
+        let names = adapter_matches.iter().map(|item| item.executable.as_str()).collect::<Vec<_>>();
+        return Some(super::compatibility::RunningCompatibilityTarget {
+            executable: names.join(", "),
+            strategy: super::compatibility::InputStrategy::Unsupported,
+            reason: "Mehrere Spieladapterprozesse sind gleichzeitig aktiv. Die Sitzung ist nicht eindeutig; XInput bleibt deaktiviert.".into(),
+        });
+    }
+
+    let adapter_match = &adapter_matches[0];
+    let expected_suffix = format!("({})", adapter_match.executable.to_ascii_lowercase());
+    let existing_is_same_process = existing_target.as_ref().is_some_and(|existing| {
+        existing.executable.to_ascii_lowercase().ends_with(&expected_suffix)
+    });
+    if existing_target.is_some() && !existing_is_same_process {
+        let existing = existing_target.expect("checked above");
+        return Some(super::compatibility::RunningCompatibilityTarget {
+            executable: format!("{}, {}", existing.executable, adapter_match.executable),
+            strategy: super::compatibility::InputStrategy::Unsupported,
+            reason: "Universal-Erkennung und Spieladapter melden unterschiedliche aktive Spielkontexte. XInput bleibt bis zur eindeutigen Zuordnung deaktiviert.".into(),
+        });
+    }
+
+    let mut matching_profiles = profiles.iter().filter(|profile| profile.id == adapter_match.profile_id);
+    let Some(profile) = matching_profiles.next() else {
+        return Some(super::compatibility::RunningCompatibilityTarget {
+            executable: adapter_match.executable.clone(),
+            strategy: super::compatibility::InputStrategy::Unsupported,
+            reason: format!("Der Spieladapter verweist auf das nicht vorhandene Profil '{}'. XInput bleibt deaktiviert.", adapter_match.profile_id),
+        });
+    };
+    if matching_profiles.next().is_some() {
+        return Some(super::compatibility::RunningCompatibilityTarget {
+            executable: adapter_match.executable.clone(),
+            strategy: super::compatibility::InputStrategy::Unsupported,
+            reason: format!("Die Profil-ID '{}' ist mehrfach vorhanden. XInput bleibt deaktiviert.", adapter_match.profile_id),
+        });
+    }
+
+    let decision = super::compatibility::decide(adapter_match.native_support, backend_available);
+    Some(super::compatibility::RunningCompatibilityTarget {
+        executable: format!("{} ({})", profile.display_name, adapter_match.executable),
+        strategy: decision.strategy,
+        reason: format!("Adapter '{}': {}", decision.reason),
     })
 }
 
@@ -408,5 +480,72 @@ mod profile_route_tests {
     fn compatibility_profile_reports_missing_backend() {
         let decision = profile_fallback_decision(&profile("compatibility"), false);
         assert_eq!(decision.strategy, InputStrategy::Unsupported);
+    }
+}
+
+#[cfg(test)]
+mod adapter_route_tests {
+    use super::{resolve_adapter_process_matches, AdapterProcessMatch};
+    use crate::games::{compatibility::{InputStrategy, NativeSupport, RunningCompatibilityTarget}, profile::default_profiles};
+
+    fn adapter(executable: &str, profile_id: &str) -> AdapterProcessMatch {
+        AdapterProcessMatch {
+            executable: executable.into(),
+            process_id: 123,
+            process_started_at_100ns: 456,
+            profile_id: profile_id.into(),
+            native_support: NativeSupport::VerifiedGenericOnly,
+        }
+    }
+
+    #[test]
+    fn adapter_uses_the_shared_gta_profile_and_universal_xinput_decision() {
+        let target = resolve_adapter_process_matches(
+            &default_profiles(), None, &[adapter("FiveM_b3095_GTAProcess.exe", "gta-v")], true,
+        ).expect("adapter match");
+        assert_eq!(target.strategy, InputStrategy::XInputCompatibility);
+        assert!(target.executable.contains("Grand Theft Auto V"));
+    }
+
+    #[test]
+    fn missing_shared_profile_fails_closed() {
+        let target = resolve_adapter_process_matches(
+            &default_profiles(), None, &[adapter("FiveM_b3095_GTAProcess.exe", "missing")], true,
+        ).expect("adapter match");
+        assert_eq!(target.strategy, InputStrategy::Unsupported);
+    }
+
+    #[test]
+    fn different_universal_and_adapter_processes_fail_closed() {
+        let existing = RunningCompatibilityTarget {
+            executable: "other-game.exe".into(),
+            strategy: InputStrategy::XInputCompatibility,
+            reason: "existing".into(),
+        };
+        let target = resolve_adapter_process_matches(
+            &default_profiles(), Some(existing), &[adapter("FiveM_b3095_GTAProcess.exe", "gta-v")], true,
+        ).expect("conflicting match");
+        assert_eq!(target.strategy, InputStrategy::Unsupported);
+    }
+
+    #[test]
+    fn multiple_adapter_processes_fail_closed() {
+        let target = resolve_adapter_process_matches(
+            &default_profiles(), None,
+            &[adapter("FiveM_b3095_GTAProcess.exe", "gta-v"), adapter("FiveM_b3258_GTAProcess.exe", "gta-v")],
+            true,
+        ).expect("ambiguous matches");
+        assert_eq!(target.strategy, InputStrategy::Unsupported);
+    }
+
+    #[test]
+    fn no_adapter_match_preserves_universal_detection() {
+        let existing = RunningCompatibilityTarget {
+            executable: "other-game.exe".into(),
+            strategy: InputStrategy::XInputCompatibility,
+            reason: "existing".into(),
+        };
+        let target = resolve_adapter_process_matches(&default_profiles(), Some(existing.clone()), &[], true);
+        assert_eq!(target.unwrap().executable, existing.executable);
     }
 }

@@ -194,10 +194,12 @@ test('FiveM telemetry is excluded from stable XInput builds', () => {
   const gameModules = readFileSync(resolve('src-tauri/src/games/mod.rs'), 'utf8');
   const devWorkflow = readFileSync(resolve('.github/workflows/dev-update.yml'), 'utf8');
   const releaseWorkflow = readFileSync(resolve('.github/workflows/release.yml'), 'utf8');
-  assert.match(cargo, /^fivem-telemetry\s*=\s*\[\]$/m);
+  assert.match(cargo, /^fivem-adapter\s*=\s*\[\]$/m);
+  assert.match(cargo, /^fivem-telemetry\s*=\s*\[\s*"fivem-adapter"\s*\]$/m);
   assert.doesNotMatch(cargo, /^fivem-xinput\s*=/m);
   assert.match(lib, /#\[cfg\(feature = "fivem-telemetry"\)\]\s*mod fivem_bridge/);
   assert.match(gameModules, /#\[cfg\(feature = "fivem-telemetry"\)\]\s*pub mod telemetry_runtime/);
+  assert.match(gameModules, /#\[cfg\(feature = "fivem-adapter"\)\]\s*pub mod fivem_adapter/);
   assert.match(gameModules, /#\[cfg\(feature = "fivem-telemetry"\)\]\s*pub mod vehicle_reference/);
   assert.match(lib, /#\[cfg\(feature = "fivem-telemetry"\)\]\s*let telemetry_runtime/);
   assert.match(lib, /#\[cfg\(feature = "fivem-telemetry"\)\]\s*let builder = builder\.manage\(telemetry_runtime/);

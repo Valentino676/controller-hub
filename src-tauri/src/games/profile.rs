@@ -247,8 +247,17 @@ mod tests {
         profile.preferred_strategy = "unknown".into();
         assert!(profile.validate().is_err());
     }
+    #[test]
+    fn built_in_gta_profile_is_adapter_agnostic() {
+        let profile = default_profiles().into_iter()
+            .find(|profile| profile.id == "gta-v")
+            .expect("built-in GTA profile");
+        assert_eq!(
+            profile.executable_names.iter().map(String::as_str).collect::<Vec<_>>(),
+            vec!["GTA5.exe", "GTA5_Enhanced.exe"],
+        );
+    }
 }
-
 
 pub fn default_profiles() -> Vec<GameProfile> {
     let gta_executables = vec!["GTA5.exe".into(), "GTA5_Enhanced.exe".into()];
