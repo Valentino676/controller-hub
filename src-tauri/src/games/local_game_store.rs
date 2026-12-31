@@ -101,7 +101,7 @@ impl LocalGameStore {
                 if primary.is_empty()
                     || primary.trim() != primary
                     || primary.len() > MAX_EXECUTABLE_NAME_BYTES
-                    || primary.contains('/') || primary.contains('\\\\')
+                    || primary.contains('/') || primary.contains('\\')
                     || !primary.to_ascii_lowercase().ends_with(\".exe\")
                     || !record.executable_names.iter().any(|name| name.eq_ignore_ascii_case(primary))
                 {
@@ -176,7 +176,7 @@ impl LocalGameStore {
             if name.is_empty()
                 || name.trim() != name
                 || name.len() > MAX_EXECUTABLE_NAME_BYTES
-                || name.contains('/') || name.contains('\\\\')
+                || name.contains('/') || name.contains('\\')
                 || !name.to_ascii_lowercase().ends_with(\".exe\")
                 || !record.executable_names.iter().any(|candidate| candidate.eq_ignore_ascii_case(name))
             {
