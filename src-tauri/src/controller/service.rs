@@ -31,13 +31,13 @@ pub struct ControllerService {
     latest_report: Arc<(Mutex<Option<([u8; 64], std::time::Instant)>>, Condvar)>,
     state_cache: Arc<Mutex<ControllerState>>,
     latency_metrics: Arc<Mutex<LatencyAccumulator>>,
-    #[cfg(feature = "fivem-telemetry")]
+    #[cfg(feature = "manual-trigger-assist")]
     local_drive_assist_enabled: Arc<AtomicBool>,
-    #[cfg(feature = "fivem-telemetry")]
+    #[cfg(feature = "manual-trigger-assist")]
     local_assist_output_lock: Arc<Mutex<()>>,
     // Drop after the HID input worker but before the output worker so its
     // disconnect path can send a final neutral trigger command.
-    #[cfg(feature = "fivem-telemetry")]
+    #[cfg(feature = "manual-trigger-assist")]
     local_assist_worker: Arc<LocalDriveAssistWorkerHandle>,
     output: Arc<OutputWorkerHandle>,
 }
@@ -174,12 +174,12 @@ struct WorkerHandle {
     join: Mutex<Option<JoinHandle<()>>>,
 }
 
-#[cfg(feature = "fivem-telemetry")]
+#[cfg(feature = "manual-trigger-assist")]
 struct LocalDriveAssistWorkerHandle {
     join: Mutex<Option<JoinHandle<()>>>,
 }
 
-#[cfg(feature = "fivem-telemetry")]
+#[cfg(feature = "manual-trigger-assist")]
 impl Drop for LocalDriveAssistWorkerHandle {
     fn drop(&mut self) {
         if let Ok(join) = self.join.get_mut() {
@@ -506,9 +506,9 @@ impl ControllerService {
         let worker_latency_metrics = Arc::clone(&latency_metrics);
         let haptics_enabled = Arc::new(AtomicBool::new(false));
         let haptics_intensity = Arc::new(AtomicU8::new(70));
-        #[cfg(feature = "fivem-telemetry")]
+        #[cfg(feature = "manual-trigger-assist")]
         let local_drive_assist_enabled = Arc::new(AtomicBool::new(false));
-        #[cfg(feature = "fivem-telemetry")]
+        #[cfg(feature = "manual-trigger-assist")]
         let local_assist_output_lock = Arc::new(Mutex::new(()));
         let learning_enabled = Arc::new(AtomicBool::new(false));
         let learning_ingress = Arc::new(Mutex::new(None));
@@ -520,7 +520,7 @@ impl ControllerService {
             Arc::clone(&learning_enabled),
             Arc::clone(&pending_haptic_feedback),
         )?);
-        #[cfg(feature = "fivem-telemetry")]
+        #[cfg(feature = "manual-trigger-assist")]
         let (worker_local_assist_sender, worker_local_assist_enabled, local_assist_worker) = {
             let (local_assist_sender, local_assist_receiver) = mpsc::sync_channel::<ControllerInput>(1);
             let assist_join = thread::Builder::new()
@@ -540,7 +540,7 @@ impl ControllerService {
                 Arc::new(LocalDriveAssistWorkerHandle { join: Mutex::new(Some(assist_join)) }),
             )
         };
-        #[cfg(not(feature = "fivem-telemetry"))]
+        #[cfg(not(feature = "manual-trigger-assist"))]
         let (worker_local_assist_sender, worker_local_assist_enabled) = (None, None);
         let join = thread::Builder::new()
             .name("controller-hub-hid".into())
@@ -566,11 +566,11 @@ impl ControllerService {
                 join: Mutex::new(Some(join)),
             }),
             output,
-            #[cfg(feature = "fivem-telemetry")]
+            #[cfg(feature = "manual-trigger-assist")]
             local_drive_assist_enabled,
-            #[cfg(feature = "fivem-telemetry")]
+            #[cfg(feature = "manual-trigger-assist")]
             local_assist_output_lock,
-            #[cfg(feature = "fivem-telemetry")]
+            #[cfg(feature = "manual-trigger-assist")]
             local_assist_worker,
         })
     }
@@ -678,7 +678,7 @@ impl ControllerService {
 
     /// Apply the persisted UI profile to the isolated haptic evaluator.
     pub fn set_haptic_profile(&self, enabled: bool, intensity_percent: u8) -> Result<(), String> {
-        #[cfg(feature = "fivem-telemetry")]
+        #[cfg(feature = "manual-trigger-assist")]
         let _assist_guard = self.local_assist_output_lock.lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if intensity_percent > 100 { return Err("Haptik-Intensität muss zwischen 0 und 100 liegen.".into()); }
@@ -696,7 +696,7 @@ impl ControllerService {
         })?;
         self.haptics_enabled.store(enabled, Ordering::Release);
         self.haptics_intensity.store(intensity_percent, Ordering::Release);
-        #[cfg(feature = "fivem-telemetry")]
+        #[cfg(feature = "manual-trigger-assist")]
         if !enabled {
             self.local_drive_assist_enabled.store(false, Ordering::Release);
         }
@@ -806,13 +806,13 @@ impl ControllerService {
 
     /// Update the independent R2 accelerator and L2 brake resistance from normalized FiveM controls.
     pub fn set_vehicle_trigger_input(&self, throttle: f32, brake: f32) -> Result<(), String> {
-        #[cfg(feature = "fivem-telemetry")]
+        #[cfg(feature = "manual-trigger-assist")]
         let _assist_guard = self.local_assist_output_lock.lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if !throttle.is_finite() || !brake.is_finite() {
             return Err("Ungültige Fahrzeug-Triggerdaten.".into());
         }
-        #[cfg(feature = "fivem-telemetry")]
+        #[cfg(feature = "manual-trigger-assist")]
         if self.local_drive_assist_enabled.load(Ordering::Acquire) {
             // The explicitly armed local assist worker is the sole trigger writer
             // while active; native telemetry cannot race it with a second output.
@@ -829,7 +829,7 @@ impl ControllerService {
         self.output.set_vehicle_triggers(throttle, brake)
     }
 
-    #[cfg(feature = "fivem-telemetry")]
+    #[cfg(feature = "manual-trigger-assist")]
     /// Arm a clearly-labelled local assist mode for servers that do not provide
     /// native vehicle telemetry. R2/L2 are treated as accelerator/brake axes;
     /// this is not proof that the player is in a vehicle.
@@ -869,7 +869,7 @@ impl ControllerService {
         Ok(())
     }
 
-    #[cfg(feature = "fivem-telemetry")]
+    #[cfg(feature = "manual-trigger-assist")]
     pub fn local_drive_assist_enabled(&self) -> bool {
         self.local_drive_assist_enabled.load(Ordering::Acquire)
     }
@@ -1342,7 +1342,7 @@ fn disarm_local_drive_assist(
 
 /// Isolated event-driven fallback. Only physical R2/L2 axes are mirrored after
 /// explicit user arming; this does not infer driver identity or vehicle state.
-#[cfg(feature = "fivem-telemetry")]
+#[cfg(feature = "manual-trigger-assist")]
 fn local_drive_assist_loop(
     receiver: mpsc::Receiver<ControllerInput>,
     output: Arc<OutputWorkerHandle>,
