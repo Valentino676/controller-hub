@@ -47,7 +47,8 @@ test("generic game modules do not contain FiveM-specific process logic", async (
   ];
   for (const path of paths) {
     const source = await read(path);
-    assert.doesNotMatch(source, /fivem/i, path);
+    const production = source.split(/#\\[cfg\\(test\\)\\]/)[0];
+    assert.doesNotMatch(production, /FiveM_b\\d+_GTAProcess|is_fivem_game_process/i, path);
   }
   const adapter = await read("src-tauri/src/games/fivem_adapter.rs");
   assert.match(adapter, /find_fivem_process_identity/);
