@@ -7,10 +7,17 @@ pub mod audio_source_attribution;
 pub mod process_audio;
 pub mod process_audio_adapter;
 
-// FiveM-only telemetry and vehicle-learning implementation. The universal
-// controller core does not compile or link these modules in stable XInput builds.
+// FiveM vehicle telemetry remains adapter-specific. HUD capture, consent and OCR
+// are shared game-intelligence primitives and can be enabled independently for
+// any supported game adapter through the game-hud-capture feature.
 #[cfg(feature = "fivem-telemetry")]
 pub mod telemetry_runtime;
+#[cfg(feature = "game-hud-capture")]
+pub mod hud_ocr;
+#[cfg(all(feature = "game-hud-capture", target_os = "windows"))]
+pub mod hud_capture;
+#[cfg(feature = "game-hud-capture")]
+pub mod hud_capture_consent;
 #[cfg(feature = "fivem-telemetry")]
 pub mod vehicle_reference;
 #[cfg(feature = "fivem-telemetry")]
