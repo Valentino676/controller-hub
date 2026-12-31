@@ -84,6 +84,7 @@ pub enum EnqueueResult {
 pub struct HapticLearningContext {
     pub event_type: String,
     pub effective_confidence: f32,
+    pub game_partition_key: u64,
 }
 
 /// One selected event and its exact output decision. The context travels with
@@ -164,6 +165,7 @@ impl HapticEngine {
                 || !context.event_type.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-')
                 || !context.effective_confidence.is_finite()
                 || !(0.0..=1.0).contains(&context.effective_confidence)
+                || context.game_partition_key == 0
         }) {
             return EnqueueResult::InvalidContext;
         }
@@ -323,6 +325,7 @@ mod tests {
         let context = HapticLearningContext {
             event_type: "combat.impact".into(),
             effective_confidence: 0.9,
+            game_partition_key: 1,
         };
         assert_eq!(
             engine.push_correlated(
@@ -344,10 +347,12 @@ mod tests {
         let low_context = HapticLearningContext {
             event_type: "world.impact".into(),
             effective_confidence: 0.8,
+            game_partition_key: 1,
         };
         let high_context = HapticLearningContext {
             event_type: "player.damage".into(),
             effective_confidence: 0.95,
+            game_partition_key: 1,
         };
         assert_eq!(
             engine.push_correlated(event(HapticEventKind::Impact, 0.7, 10), Some(low_context), 10),
@@ -401,6 +406,7 @@ mod tests {
                 Some(HapticLearningContext {
                     event_type: "movement.landing".into(),
                     effective_confidence: 0.88,
+                    game_partition_key: 1,
                 }),
                 15,
             ),
