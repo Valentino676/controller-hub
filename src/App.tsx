@@ -193,8 +193,6 @@ export default function App() {
   const lastXInputProfileKeyRef = useRef<string | null>(null);
   const [telemetry, setTelemetry] = useState<FiveMTelemetrySnapshot | null>(null);
   const [telemetryMessage, setTelemetryMessage] = useState("");
-  const [localDriveAssist, setLocalDriveAssist] = useState(false);
-  const [localDriveAssistBusy, setLocalDriveAssistBusy] = useState(false);
   const [hudCaptureConsent, setHudCaptureConsent] = useState(false);
   const [hudCaptureConsentLoaded, setHudCaptureConsentLoaded] = useState(false);
   const [hudCaptureBusy, setHudCaptureBusy] = useState(false);
@@ -839,13 +837,6 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (hapticEnabled || !localDriveAssist) return;
-    // The native set_haptic_profile(false) path already serializes and confirms
-    // the trigger reset before publishing haptics-off. Only mirror that state here.
-    setLocalDriveAssist(false);
-  }, [hapticEnabled, localDriveAssist]);
-
-  useEffect(() => {
     if (!FIVEM_ENABLED) return;
     let mounted = true;
     void invoke<HudCaptureConsent>("get_fivem_hud_capture_consent")
@@ -866,23 +857,6 @@ export default function App() {
       });
     return () => { mounted = false; };
   }, []);
-
-  const toggleLocalDriveAssist = async () => {
-    if (localDriveAssistBusy) return;
-    const enabled = !localDriveAssist;
-    setLocalDriveAssistBusy(true);
-    try {
-      await invoke("set_fivem_local_drive_assist", { enabled });
-      setLocalDriveAssist(enabled);
-      setTelemetryMessage(enabled
-        ? "Lokale Fahrassistenz aktiv: R2 steuert Gaswiderstand, L2 Bremswiderstand. Keine Server-Ressource erforderlich."
-        : "Lokale Fahrassistenz beendet; beide Trigger wurden zurückgesetzt.");
-    } catch (error) {
-      setTelemetryMessage("Lokale Fahrassistenz konnte nicht geändert werden: " + String(error));
-    } finally {
-      setLocalDriveAssistBusy(false);
-    }
-  };
 
   const updateHudCaptureConsent = async (granted: boolean) => {
     if (hudCaptureBusy) return;
@@ -1109,13 +1083,9 @@ export default function App() {
     let downloaded = 0;
     let total = 0;
     try {
-      // Disarm FiveM-only output producers before NSIS starts. The backend
-      // independently resets both triggers when the HID/controller service exits.
+      // Stop optional FiveM telemetry before NSIS starts. The native telemetry
+      // shutdown path resets vehicle-trigger input before releasing the session.
       if (FIVEM_ENABLED) {
-        // Fail closed: never let the updater proceed if the trigger reset or
-        // telemetry shutdown cannot be confirmed by the native backend.
-        await invoke("set_fivem_local_drive_assist", { enabled: false });
-        setLocalDriveAssist(false);
         await invoke("stop_fivem_telemetry");
       }
       // Always ask the native XInput service to confirm a safe shutdown before
@@ -1554,18 +1524,6 @@ export default function App() {
                 <span className={"tester-output-tag " + (telemetry?.running ? "channel-state" : "")}>{telemetry?.running ? "CAPTURE LIVE" : "WARTET"}</span>
               </div>
               <p className="tester-footnote">Lokale Prozess-Audioanalyse ohne Server-Script. Die Werte sind technische Schätzungen und noch keine echten RPM-, Gang- oder Geschwindigkeitsdaten.</p>
-              <div className="profile-editor fivem-reference-tools">
-                <div className="tester-card-heading">
-                  <div><div className="console-eyebrow">SERVERFREIER MODUS</div><h3>Lokale Fahrassistenz</h3></div>
-                  <span className={"tester-output-tag " + (localDriveAssist ? "channel-state" : "")}>{localDriveAssist ? "AKTIV" : "INAKTIV"}</span>
-                </div>
-                <p className="tester-footnote">Nach deiner ausdrücklichen Aktivierung werden die physischen DualSense-Achsen R2 (Gas) und L2 (Bremse) in progressive Trigger-Widerstände umgesetzt. Die Funktion benötigt keine Server-Ressource und erkennt weder Fahrersitz noch Fahrzeugzustand automatisch.</p>
-                <button className="test-action" disabled={localDriveAssistBusy || !connected || !telemetry?.running || !hapticEnabled} onClick={() => void toggleLocalDriveAssist()}>
-                  {localDriveAssistBusy ? "Wird umgeschaltet …" : localDriveAssist ? "Fahrassistenz stoppen" : "Ich fahre – Fahrassistenz aktivieren"}
-                </button>
-                {!hapticEnabled && <p className="tester-footnote">Aktiviere zuerst Haptic Intelligence.</p>}
-              </div>
-              {telemetryMessage && <p className="output-feedback">{telemetryMessage}</p>}
               <div className="profile-editor fivem-reference-tools">
                 <div className="tester-card-heading">
                   <div><div className="console-eyebrow">WINDOWS GRAPHICS CAPTURE / OCR</div><h3>HUD-Erkennung (Einzelaufnahme)</h3></div>
