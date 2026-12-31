@@ -1142,4 +1142,66 @@ mod tests {
         let (engine, _) = LearningEngine::new_with_ingress();
         assert!(engine.estimated_memory_bytes() < MAX_ENGINE_RAM_BYTES);
     }
+
+    #[test]
+    fn game_partition_keeps_identical_event_types_independent() {
+        let mut engine = LearningEngine::new();
+        let event_key = stable_event_key("player.damage");
+        for _ in 0..MIN_SUCCESSFUL_SAMPLES {
+            engine.update_model(Observation {
+                game_partition_key: Some(101),
+                event_key,
+                confidence: 1.0,
+                applied_intensity: 0.45,
+                quality_score: 1.0,
+                dispatch_latency_ms: 3.0,
+                positive_confirmation: true,
+            });
+            engine.update_model(Observation {
+                game_partition_key: Some(202),
+                event_key,
+                confidence: 1.0,
+                applied_intensity: 0.85,
+                quality_score: 1.0,
+                dispatch_latency_ms: 7.0,
+                positive_confirmation: true,
+            });
+        }
+        assert_eq!(engine.store.entries.len(), 2);
+        assert!(engine.proposal_for_game(101, event_key).is_some());
+        assert!(engine.proposal_for_game(202, event_key).is_some());
+        assert!(engine.proposal(event_key).is_none());
+        assert_ne!(
+            engine.proposal_for_game(101, event_key).unwrap().suggested_intensity,
+            engine.proposal_for_game(202, event_key).unwrap().suggested_intensity,
+        );
+    }
+
+    #[test]
+    fn legacy_schema_two_entries_stay_unscoped_after_migration() {
+        let mut engine = LearningEngine::new();
+        let legacy = serde_json::json!({
+            "schemaVersion": 2,
+            "entries": [{
+                "eventKey": stable_event_key("player.damage"),
+                "totalSamples": 20,
+                "successfulSamples": 20,
+                "qualityEma": 0.95,
+                "latencyEmaMs": 4.0,
+                "successfulIntensityEma": 0.5
+            }]
+        });
+        engine.import_store(&serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let event_key = stable_event_key("player.damage");
+        assert!(engine.proposal(event_key).is_some());
+        assert!(engine.proposal_for_game(101, event_key).is_none());
+        assert_eq!(engine.store.schema_version, 3);
+    }
+
+    #[test]
+    fn game_partition_key_is_stable_and_rejects_invalid_identity() {
+        assert_eq!(stable_game_partition_key("example.game"), stable_game_partition_key("example.game"));
+        assert_ne!(stable_game_partition_key("example.game"), stable_game_partition_key("other.game"));
+        assert!(stable_game_partition_key("../unknown").is_none());
+    }
 }
