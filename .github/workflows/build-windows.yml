@@ -53,7 +53,7 @@ jobs:
       - name: Build frontend for selected channel
         run: npm run build
         env:
-          VITE_FIVEM_ENABLED: ${{ (github.ref_name == 'feature/fivem-enhanced-telemetry-haptics' || github.base_ref == 'feature/fivem-enhanced-telemetry-haptics' || github.ref_name == 'feature/fivem-audio-telemetry-prototype' || github.ref_name == 'feature/gta-legacy-vehicle-reference') && 'true' || 'false' }}
+          VITE_FIVEM_ENABLED: ${{ (github.ref_name == 'feature/fivem-enhanced-telemetry-haptics' || github.base_ref == 'feature/fivem-enhanced-telemetry-haptics' || github.ref_name == 'feature/fivem-audio-telemetry-prototype' || github.ref_name == 'feature/gta-legacy-vehicle-reference' || github.head_ref == 'fix/fivem-legacy-xinput-routing' || github.ref_name == 'fix/fivem-legacy-xinput-routing') && 'true' || 'false' }}
           VITE_XINPUT_ENABLED: ${{ (github.ref_name == 'dev' || github.base_ref == 'dev' || github.ref_name == 'feature/universal-controller-compatibility' || github.head_ref == 'feature/universal-controller-compatibility' || github.base_ref == 'feature/fivem-enhanced-telemetry-haptics' || github.ref_name == 'feature/fivem-audio-telemetry-prototype' || github.ref_name == 'feature/gta-legacy-vehicle-reference') && 'true' || 'false' }}
 
       - name: Run Rust tests for all supported feature sets
@@ -62,13 +62,15 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --manifest-path src-tauri/Cargo.toml --features xinput-compatibility
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --manifest-path src-tauri/Cargo.toml --features fivem-adapter
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --manifest-path src-tauri/Cargo.toml --features "xinput-compatibility fivem-adapter"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --manifest-path src-tauri/Cargo.toml --features fivem-telemetry
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --manifest-path src-tauri/Cargo.toml --features "xinput-compatibility fivem-telemetry"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --features game-hud-capture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --features "xinput-compatibility game-hud-capture"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build universal controller compatibility Windows installer
@@ -101,6 +103,24 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: controller-hub-dev-universal-windows-x64
+          path: src-tauri/target/release/bundle/nsis/*.exe
+          if-no-files-found: error
+          retention-days: 14
+
+      # Build a combined, non-publishing installer so the FiveM telemetry UI/backend
+      # can be tested together with the universal DualSense-to-XInput helper.
+      - name: Build combined FiveM and universal XInput development installer
+        if: github.ref_name == 'dev' || github.base_ref == 'dev'
+        run: npm run tauri build -- --config src-tauri/tauri.dev-validation.conf.json --features "xinput-compatibility fivem-telemetry" --bundles nsis
+        env:
+          VITE_XINPUT_ENABLED: "true"
+          VITE_FIVEM_ENABLED: "true"
+
+      - name: Upload combined FiveM and universal XInput installer
+        if: github.ref_name == 'dev' || github.base_ref == 'dev'
+        uses: actions/upload-artifact@v4
+        with:
+          name: controller-hub-dev-fivem-xinput-windows-x64
           path: src-tauri/target/release/bundle/nsis/*.exe
           if-no-files-found: error
           retention-days: 14
