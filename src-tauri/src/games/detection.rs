@@ -183,7 +183,7 @@ pub fn resolve_adapter_process_matches(
         return Some(super::compatibility::RunningCompatibilityTarget {
             executable: names.join(", "),
             strategy: super::compatibility::InputStrategy::Unsupported,
-            reason: "Mehrere FiveM-Adapterprozesse sind gleichzeitig aktiv. Die Sitzung ist nicht eindeutig; XInput bleibt deaktiviert.".into(),
+            reason: "Mehrere Spieladapterprozesse sind gleichzeitig aktiv. Die Sitzung ist nicht eindeutig; XInput bleibt deaktiviert.".into(),
         });
     }
 
@@ -197,7 +197,7 @@ pub fn resolve_adapter_process_matches(
         return Some(super::compatibility::RunningCompatibilityTarget {
             executable: format!("{}, {}", existing.executable, adapter_match.executable),
             strategy: super::compatibility::InputStrategy::Unsupported,
-            reason: "Universal-Erkennung und FiveM-Adapter melden unterschiedliche aktive Spielkontexte. XInput bleibt bis zur eindeutigen Zuordnung deaktiviert.".into(),
+            reason: "Universal-Erkennung und Spieladapter melden unterschiedliche aktive Spielkontexte. XInput bleibt bis zur eindeutigen Zuordnung deaktiviert.".into(),
         });
     }
 
@@ -206,7 +206,7 @@ pub fn resolve_adapter_process_matches(
         return Some(super::compatibility::RunningCompatibilityTarget {
             executable: adapter_match.executable.clone(),
             strategy: super::compatibility::InputStrategy::Unsupported,
-            reason: format!("Der FiveM-Adapter verweist auf das nicht vorhandene Profil '{}'. XInput bleibt deaktiviert.", adapter_match.profile_id),
+            reason: format!("Der Spieladapter verweist auf das nicht vorhandene Profil '{}'. XInput bleibt deaktiviert.", adapter_match.profile_id),
         });
     };
     if matching_profiles.next().is_some() {
@@ -221,7 +221,7 @@ pub fn resolve_adapter_process_matches(
     Some(super::compatibility::RunningCompatibilityTarget {
         executable: format!("{} ({})", profile.display_name, adapter_match.executable),
         strategy: decision.strategy,
-        reason: format!("FiveM-Adapter: {}", decision.reason),
+        reason: format!("Adapter '{}': {}", decision.reason),
     })
 }
 
@@ -499,7 +499,7 @@ mod adapter_route_tests {
     }
 
     #[test]
-    fn fivem_uses_the_shared_gta_profile_and_universal_xinput_decision() {
+    fn adapter_uses_the_shared_gta_profile_and_universal_xinput_decision() {
         let target = resolve_adapter_process_matches(
             &default_profiles(), None, &[adapter("FiveM_b3095_GTAProcess.exe", "gta-v")], true,
         ).expect("adapter match");
