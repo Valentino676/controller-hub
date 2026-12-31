@@ -53,16 +53,7 @@ The Windows integration workflow tests:
 
 Physical Windows 11 / FiveM Legacy validation is still required for USB input, single virtual-device visibility, buttons, axes, triggers, rumble, reconnect/recovery and sustained-play latency. CI success alone does not prove hardware behavior.
 
-## Server-free local drive assist and HUD context
-
-The FiveM adapter remains process-only and never owns a controller output backend. The universal XInput core remains the only virtual Xbox-controller path.
-
-The optional local drive-assist mode is a separate, explicitly armed physical DualSense feature:
-- R2 input is mapped to accelerator trigger resistance; L2 input to brake resistance.
-- HID reports are handed to an isolated worker through a capacity-one non-blocking channel. No calculations or output writes are performed on the HID report hot path.
-- The worker emits only changed trigger values, uses the configured Haptic Intelligence intensity, and resets both triggers on stale input, disconnect, haptics-off, mode-off, FiveM shutdown, and application/update shutdown.
-- While this mode is armed, it is the sole writer for vehicle-trigger output; native telemetry cannot race it with a second trigger command.
-- This is manual assistance only. It does not identify the driver seat or infer authoritative vehicle state, and it requires no server resource or server-admin permission.
+## HUD context
 
 Optional HUD capture is a manual, consent-gated single-frame operation:
 - Capture is limited to the verified FiveM GTA process identity and fails closed if the process identity changes or multiple matching windows are found.
@@ -71,7 +62,11 @@ Optional HUD capture is a manual, consent-gated single-frame operation:
 - Consent defaults to deny, is persisted locally, can be revoked immediately, and is checked again after capture and OCR.
 - **Known packaging limitation:** Microsoft documents Windows.Media.Ocr as supported for desktop apps with Package Identity. The current NSIS build is unpackaged, so OCR initialization may fail until an MSIX/package-identity build or an alternative OCR backend is provided. HUD capture itself remains a separately testable component.
 
-Neither local drive assist nor HUD OCR changes the universal XInput architecture or creates a second virtual controller.
+## Deferred manual trigger assistance
+
+The former FiveM-scoped R2/L2 local drive-assist implementation has been removed from the FiveM UI and telemetry command surface. Its code is now behind the separate, opt-in Cargo feature `manual-trigger-assist`; `fivem-telemetry` does not enable it. It is not part of the current FiveM adapter or telemetry delivery.
+
+This is an intentional deferral, not a claim that the feature has been migrated into Haptic Intelligence. Before enabling it in a future build, its trigger intent must be represented and arbitrated inside the universal haptics architecture, with one physical DualSense output owner and regression coverage for native telemetry, stale input, disconnect/reconnect, haptics-off, and shutdown. Until then, manual R2/L2 trigger assistance is not a supported FiveM feature.
 
 ## Universal game intelligence boundary
 
