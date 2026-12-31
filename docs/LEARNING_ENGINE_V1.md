@@ -18,11 +18,11 @@ Haptic Intelligence, controller input, HID output and all game adapters.
    Missing feedback is unknown, never negative.
 5. An accepted-event consumer submits the compact technical result and optional
    rating through `LearningIngress::submit_for_game` when a trusted game identity is available.
-6. The Event Core consumer passes only the accepted event-type key and effective
-   confidence to the Learning Engine; the engine aggregates only that key, confidence,
-   applied intensity, combined quality score and average dispatch latency. The
-   combined score weights technical delivery at 60% and explicit user feedback
-   at 40%; without a rating, only the technical score is recorded.
+6. The Event Core consumer passes the accepted event-type key, effective confidence
+   and stable game partition key to the Learning Engine. Aggregation uses the composite
+   (game partition, event key), confidence, applied intensity, combined quality score
+   and average dispatch latency. The combined score weights technical delivery at 60%
+   and explicit user feedback at 40%; without a rating, only the technical score is recorded.
 
 A proposal is exposed only after at least 20 positive, confidence-weighted
 samples where technical delivery succeeded, no deadline was missed, and the
