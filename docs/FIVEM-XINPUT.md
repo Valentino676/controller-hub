@@ -254,3 +254,34 @@ Record only tests actually executed. For each run, include commit SHA, command/w
 - [Universal controller compatibility](CONTROLLER-COMPATIBILITY.md)
 - [Universal Game Intelligence](UNIVERSAL_GAME_INTELLIGENCE.md)
 - [Windows and FiveM validation plan](TEST-PLAN.md)
+
+## Phase 1 audit findings — PR #46 and PR #55
+
+The current `dev` tree was inspected directly. The shared process-audio pipeline and telemetry/fusion runtime exist, but there is no general-purpose Windows HUD/window-capture service in the current `dev` source tree. This distinction must remain explicit: an audio source is not proof that a universal video-capture service already exists.
+
+### PR #46 — superseded; do not merge
+
+- The PR adds a frontend-supplied pixel-buffer command (`process_fivem_hud_frame`). This makes the UI the source of frame bytes rather than using a shared, trusted capture service.
+- It adds a FiveM-specific HUD OCR parser/consent path and modifies `controller/service.rs` with a separate local drive-assist worker.
+- The `controller/service.rs` branch version is materially older than current `dev` and would overwrite newer universal haptic-learning, HID-completion and learning-ingress changes if merged as-is.
+- The drive-assist prototype is not native vehicle telemetry and must not be presented as such. Its user-armed R2/L2 fallback is deferred for a separate review in the universal haptics architecture; it is not transferred into the FiveM adapter.
+- The no-server requirements are already represented in `docs/FIVEM_NO_SERVER_MODE.md`. The additional PR document does not justify retaining the stale runtime implementation.
+
+**Disposition:** close as superseded/out of scope. No runtime code from #46 is merged. Preserve the manual drive-assist idea as a deferred universal-haptics design item, not as FiveM adapter code.
+
+### PR #55 — superseded; do not merge
+
+- The PR improves the capture trust boundary compared with #46: it captures a frame from the verified FiveM process window, keeps frames in memory, bounds/downscales the image, and revalidates process identity and consent generation.
+- However, it still introduces a FiveM-only Windows Graphics Capture implementation, FiveM-specific consent state and a FiveM OCR pipeline. That directly violates the ownership rule that capture, OCR and consent are universal services.
+- The OCR implementation also has a known Windows.Media.Ocr / Package Identity limitation in the current unpackaged NSIS build. A FiveM-only workaround is not acceptable.
+- The useful security properties (default-deny consent, generation invalidation, process identity checks, bounded frame size, no disk persistence, visible OS capture border and deterministic worker shutdown) should be treated as requirements for the future shared capture service. They are not a reason to keep a duplicate FiveM subsystem.
+
+**Disposition:** close as superseded/out of scope. No FiveM-specific capture or OCR code is merged. Revisit these safeguards only as part of the universal capture/intelligence implementation.
+
+### Consolidated workstream
+
+- #62 remains the architecture and roadmap record.
+- #63 remains the narrow process-adapter implementation.
+- #46 and #55 are not dependencies of #63 and must not be merged into it.
+- #57 remains open until its remaining non-duplicate changes are audited against #63 and the universal systems.
+- The deferred manual drive-assist idea requires a separate universal-haptics review before implementation.
