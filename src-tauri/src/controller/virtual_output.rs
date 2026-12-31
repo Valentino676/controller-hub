@@ -446,6 +446,7 @@ fn pipe_server_pid_matches(expected: u32, actual: u32) -> bool {
     expected != 0 && actual != 0 && expected == actual
 }
 
+// Diagnostic-only token logon identifier; never used to authorize the named-pipe connection.
 #[cfg(target_os = "windows")]
 fn current_token_authentication_id() -> Option<String> {
     use std::{ffi::c_void, mem::size_of, ptr};
