@@ -14,7 +14,9 @@ use std::time::Instant;
 
 pub const MAX_PENDING_OBSERVATIONS: usize = 64;
 const MAX_EVENT_TYPE_BYTES: usize = 96;
-pub const MAX_MODEL_ENTRIES: usize = 64;
+pub const MAX_LEGACY_MODEL_ENTRIES: usize = 64;
+pub const MAX_GAME_MODEL_ENTRIES: usize = 64;
+pub const MAX_MODEL_ENTRIES: usize = MAX_LEGACY_MODEL_ENTRIES + MAX_GAME_MODEL_ENTRIES;
 pub const MAX_BATCH_SIZE: usize = 8;
 pub const MAX_ENGINE_RAM_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_STORE_BYTES: usize = 64 * 1024;
@@ -704,6 +706,11 @@ impl LearningEngine {
         if !matches!(parsed.schema_version, 2 | 3) || parsed.entries.len() > MAX_MODEL_ENTRIES {
             return Err("learning store schema or entry count is unsupported");
         }
+        let legacy_count = parsed.entries.iter().filter(|entry| entry.game_partition_key.is_none()).count();
+        let game_count = parsed.entries.len().saturating_sub(legacy_count);
+        if legacy_count > MAX_LEGACY_MODEL_ENTRIES || game_count > MAX_GAME_MODEL_ENTRIES {
+            return Err("learning store exceeds a partition entry limit");
+        }
         for (index, entry) in parsed.entries.iter().enumerate() {
             if entry.total_samples == 0
                 || entry.successful_samples > entry.total_samples
@@ -741,7 +748,10 @@ impl LearningEngine {
     fn update_model(&mut self, observation: Observation) {
         let index = match self.store.entries.iter().position(|entry| entry.game_partition_key == observation.game_partition_key && entry.event_key == observation.event_key) {
             Some(index) => index,
-            None if self.store.entries.len() < MAX_MODEL_ENTRIES => {
+            None if match observation.game_partition_key {
+                None => self.store.entries.iter().filter(|entry| entry.game_partition_key.is_none()).count() < MAX_LEGACY_MODEL_ENTRIES,
+                Some(_) => self.store.entries.iter().filter(|entry| entry.game_partition_key.is_some()).count() < MAX_GAME_MODEL_ENTRIES,
+            } => {
                 self.store.entries.push(ModelEntry {
                     game_partition_key: observation.game_partition_key,
                     event_key: observation.event_key,
