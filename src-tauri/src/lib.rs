@@ -1533,9 +1533,7 @@ pub fn run() {
         #[cfg(windows)]
         discover_steam_games,
         #[cfg(windows)]
-        get_local_game_store,
         #[cfg(windows)]
-        set_local_game_primary_executable,
         #[cfg(windows)]
         resolve_active_installed_game,
         get_running_compatibility_target,
@@ -1586,9 +1584,7 @@ pub fn run() {
         #[cfg(windows)]
         discover_steam_games,
         #[cfg(windows)]
-        get_local_game_store,
         #[cfg(windows)]
-        set_local_game_primary_executable,
         #[cfg(windows)]
         resolve_active_installed_game,
         get_running_compatibility_target,
