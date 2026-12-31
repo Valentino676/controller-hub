@@ -233,3 +233,12 @@ Exit criteria: tests prove no consent transfer across games, no capture for prov
 ### Additional definition of done
 
 The universal game intelligence extension is complete only when one shared Learning Engine learns independently per verified game, unknown games retain universal controller support, event provenance and identity are auditable, consent is never cross-assigned, resource limits remain enforced, and Windows plus real-device validation passes.
+
+
+## Current implementation status — 2026-12-31
+
+- Baseline audit confirmed that the existing Learning Engine aggregates by event key only and therefore needs a game partition in its model key.
+- The accepted-event to haptic completion/feedback path has been traced in the current `dev` baseline. The first implementation extension is tracked separately in PR #60.
+- PR #60 adds trusted-adapter game partition propagation, composite game/event aggregation, game-scoped proposal lookup and schema-v2 legacy isolation. It remains Draft; tests, Windows CI and physical-device validation are pending.
+- The current Event Core exposes source trust and adapter-declared game IDs, but not a complete process/session identity verification state machine. Provisional foreground candidates from PR #58 remain diagnostic-only and are not authorized for learning.
+- No implementation PR is considered complete until its tests and validation gates pass. This status is a tracking note, not a claim of runtime or hardware validation.
