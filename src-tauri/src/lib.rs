@@ -963,17 +963,6 @@ async fn get_foreground_game_candidate(
 
 
 #[tauri::command]
-async fn get_foreground_game_candidate(
-) -> Result<Option<games::process_lifecycle_adapter::RuntimeGameCandidate>, String> {
-    tauri::async_runtime::spawn_blocking(
-        games::process_lifecycle_adapter::detect_foreground_game_candidate,
-    )
-    .await
-    .map_err(|error| format!("Aktive Prozessidentität konnte nicht ermittelt werden: {error}"))?
-}
-
-
-#[tauri::command]
 async fn save_game_profile(
     app: tauri::AppHandle,
     profile: games::profile::GameProfile,
@@ -1394,7 +1383,6 @@ pub fn run() {
         delete_game_profile,
         set_game_audio_capture_consent,
         get_running_game_profile,
-        get_foreground_game_candidate,
         get_foreground_game_candidate,
         get_running_compatibility_target,
         #[cfg(feature = "fivem-telemetry")]
