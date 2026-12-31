@@ -113,3 +113,123 @@ A phase is complete only when:
 - Update this document whenever architecture, thresholds, data sources, safety rules, or phase status changes.
 - Do not merge unrelated controller compatibility or FiveM work into this learning workstream.
 - No release, merge, or automatic application of learned settings without explicit review/approval.
+
+
+## Universal game identity and game-aware learning extension
+
+This section extends the existing Haptic Learning AI roadmap. It does not create a second workstream or a second Learning Engine. The existing Learning Engine and Learning Host remain the single canonical implementation; all game-aware learning work must extend them in place.
+
+### Product and architecture invariants
+
+1. Controller input, universal XInput and the shared DualSense output path must work for unknown or unlisted games without a catalogue entry, storefront, profile or verified game identity.
+2. Unknown games are not incompatible. They continue through the universal controller fallback.
+3. Detection and learning must not depend on Steam, Epic, GOG, Xbox or another storefront. Optional metadata providers may add evidence but cannot become runtime prerequisites.
+4. A foreground process is a candidate, not proof that it is a game.
+5. Provisional, ambiguous, missing or revoked identity is diagnostic only and cannot authorize game-specific routing, telemetry, capture or Learning Engine writes.
+6. Learning aggregates must be partitioned by a stable, verified game identity and normalized event key. Identical event types from different games must never share an aggregate.
+7. Only accepted, sufficiently trusted and correctly attributed observations may enter learning. Preserve actual HID completion and explicit positive-feedback requirements.
+8. Audio/HUD capture remains default-deny. Consent is bound to the correct verified game identity and must never transfer across uncertain identity mappings.
+9. No locks, allocations, filesystem operations or waits may be added to controller-input or HID hot paths.
+10. Preserve the existing queue, worker lifecycle, CPU/RAM/store limits, scoring, feedback semantics and fail-closed behavior unless a separately justified and tested change is approved.
+
+### Audited baseline and known gaps
+
+- The existing engine is bounded, opt-in and disabled by default; its worker and persistence remain the canonical implementation.
+- The current model aggregation key is event-key-only. ModelEntry and queued observations do not yet carry a verified game partition, so identical event types can currently aggregate across games.
+- The accepted Event Core event contains a game identity and effective confidence, but the complete path through haptic context, output completion, pending feedback and Learning ingress must be traced to verify that identity is preserved.
+- Pending haptic feedback must carry the same bounded verified game partition through its existing request correlation and expiry behavior.
+- Effective-confidence calculation and adapter trust registrations must be audited directly. Do not lower the learning threshold to hide a provenance or trust mismatch.
+- Generic process lifecycle events must not be mistaken for per-game events. Adapter descriptors must be tied to the verified active game identity.
+- Provisional executable-path identifiers are installation-scoped, not canonical cross-installation game identities.
+- Identity verification needs explicit evidence, provenance, confidence and state transitions. Installation identity must remain separate from canonical GameId and must not require a storefront key.
+- Process discovery must not depend solely on user-created profiles. Launcher handoff, child processes, multi-process games, PID reuse, restarts and stale foreground transitions need explicit handling.
+
+### Delivery phases for universal game intelligence
+
+#### Phase A — Baseline and integration audit (no code changes)
+
+- Re-read the latest dev Learning Engine, Learning Host, Event Core, identity resolver, detection/session coordinator, haptics and controller service before coding.
+- Compare current dev against the latest PR #58 head. Never copy an older PR implementation over newer dev work.
+- Trace accepted event → verified game identity → haptic correlation → actual output completion → explicit feedback → Learning ingress.
+- Confirm effective-confidence math, adapter trust registration, call sites and generic process-event handling.
+- Inventory persisted store schema and migration/rollback behavior.
+
+Exit criteria: reviewed call graph, confirmed source SHAs, schema migration proposal and test matrix. No code change in this phase.
+
+#### Phase B — Verified, storefront-independent game identity
+
+- Define canonical GameId semantics independently of installation path and storefront.
+- Keep InstallationId separate from canonical game identity.
+- Add explicit candidate/provisional/verified/ambiguous/revoked states, evidence provenance and bounded confidence.
+- Resolve multiple installations and versions without merging unrelated games.
+- Require trusted local evidence and revalidation for process/session attribution.
+- Keep uncertain identity provisional; do not write learning data or transfer consent.
+- Persist resolver state only after defining integrity, schema versioning and safe migration.
+
+Exit criteria: deterministic tests for same game/multiple installs, same-name different games, version differences, path changes, launcher handoff, ambiguity, stale process identity and restart.
+
+#### Phase C — Profile-independent runtime detection and session attribution
+
+- Discover likely game processes without relying on profile lists.
+- Distinguish launchers, helpers, child processes and actual game processes using evidence, not filename/title alone.
+- Track process creation time with PID to prevent PID-reuse confusion.
+- Handle multi-process games, rapid restarts, foreground changes, process exit and session replacement.
+- Keep unknown games on the universal controller fallback.
+- Do not let a UI-supplied PID or unverified candidate authorize privileged capture or telemetry.
+
+Exit criteria: Windows tests for baseline discovery, launcher-to-game transition, multi-process ambiguity, PID reuse, rapid restart, foreground switching and clean shutdown. Document false-positive handling.
+
+#### Phase D — Extend the existing Learning Engine with game partitioning
+
+- Modify the existing engine in place; do not create a second engine, worker, model store or learning algorithm.
+- Replace event-only aggregation with a bounded composite key: verified stable GameId + normalized event key.
+- Carry only the minimum validated partition identifier through the existing bounded observation queue and haptic feedback correlation.
+- Keep provisional, ambiguous, missing or revoked identities ineligible for model writes.
+- Keep source provenance/trust and effective-confidence gating explicit; do not lower thresholds as a shortcut.
+- Design a versioned store migration. Legacy event-only aggregates cannot be assigned to a game by guesswork; preserve them as isolated legacy data, migrate only when safe, or retain read-only compatibility.
+- Bound composite-key count and serialized size under existing resource ceilings. Define eviction/overflow behavior without silently mixing games.
+- Keep proposal lookup and application game-scoped.
+
+Exit criteria: tests prove the same event type across two games produces independent aggregates and proposals; invalid/provisional identity cannot enqueue; legacy records cannot leak into a game's model; queue and store limits remain enforced.
+
+#### Phase E — End-to-end event and haptic integration
+
+- Preserve verified GameId across accepted event, haptic context, output completion and explicit feedback.
+- Correlate by the existing bounded request identity and expire stale pending feedback safely.
+- Submit only completed output outcomes; do not treat command generation as delivery.
+- Missing player feedback remains unknown, not negative.
+- Keep learning ingress non-blocking and isolated from HID/input.
+- FiveM and future adapters use the same Event Core and the same Learning Engine; FiveM-specific acquisition remains in its separate adapter.
+
+Exit criteria: integration tests cover accepted/rejected events, source trust, delivery success/failure, missed deadlines, late feedback, disconnect, game switch, stale completion and learning disabled.
+
+#### Phase F — Consent, privacy and migration safety
+
+- Keep audio/HUD capture default-deny.
+- Bind explicit consent to verified game identity and the relevant capture capability.
+- Never migrate consent automatically across uncertain identity mappings.
+- Preserve existing profile data and legacy consent records; provide explicit, reviewable migration only.
+- Ensure revocation invalidates in-flight capture generations and pending operations.
+
+Exit criteria: tests prove no consent transfer across games, no capture for provisional identity, immediate revocation and rollback on persistence failure.
+
+#### Phase G — Performance, security and release validation
+
+- Verify no new allocations, blocking calls, locks or filesystem access enter controller/HID hot paths.
+- Measure Learning Engine CPU/RAM and controller latency on Windows 11 hardware.
+- Test malformed identity/evidence, oversized inputs, spoofed process metadata, PID reuse, replay/stale events, store corruption and migration rollback.
+- Run Rust tests for relevant feature sets and Windows CI.
+- Perform real-device tests for controller behavior; CI alone is not proof of physical behavior.
+- Keep implementation PRs Draft until stated gates pass. Report actual test/CI results only; do not infer Windows or hardware success from source inspection.
+
+### PR and branch separation
+
+- This document remains the single roadmap and architecture anchor for Haptic Learning AI and universal game-aware learning.
+- Implementation belongs in a separate focused PR based on the latest dev, linked to this roadmap.
+- PR #57 (FiveM adapter) and PR #58 (runtime detection) remain separate workstreams; do not silently rewrite or merge their scopes into the roadmap.
+- Before every implementation push, verify the current dev and target branch heads. Never force-push over unrelated work.
+- No merge, release or automatic application of learned settings without explicit review/approval.
+
+### Additional definition of done
+
+The universal game intelligence extension is complete only when one shared Learning Engine learns independently per verified game, unknown games retain universal controller support, event provenance and identity are auditable, consent is never cross-assigned, resource limits remain enforced, and Windows plus real-device validation passes.
