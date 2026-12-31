@@ -16,6 +16,22 @@ pub const PROCESS_LIFECYCLE_ADAPTER_ID: &str = "windows.process.lifecycle";
 pub const PROCESS_LIFECYCLE_GAME_ID: &str = "local.processes";
 const PROCESS_SOURCE_ID: &str = "windows.process.snapshot";
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeGameCandidate {
+    /// Provisional, installation-scoped identity derived from the verified image path.
+    /// It is not a verified title identity and must not authorize learning or capture.
+    pub game_id: String,
+    pub display_name: String,
+    pub executable: String,
+    pub image_path: String,
+    pub process_id: u32,
+    pub process_started_at_100ns: u64,
+    pub window_title: String,
+    pub identity_state: &'static str,
+    pub verified: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProcessIdentity {
     pub pid: u32,
@@ -286,6 +302,53 @@ mod tests {
 }
 
 
+/// Return the foreground application as an unverified runtime candidate.
+/// This is intentionally separate from profile matching and never enables
+/// capture, controller routing or learning by itself.
+#[cfg(windows)]
+pub fn detect_foreground_game_candidate() -> Result<Option<RuntimeGameCandidate>, String> {
+    windows_source::foreground_game_candidate()
+}
+
+#[cfg(not(windows))]
+pub fn detect_foreground_game_candidate() -> Result<Option<RuntimeGameCandidate>, String> {
+    Ok(None)
+}
+
+fn provisional_game_id(image_path: &str) -> String {
+    // Stable FNV-1a identity for the same installed executable path. This is
+    // deliberately provisional: paths cannot prove that two installs are the
+    // same title, and the identifier must not be treated as verified metadata.
+    let normalized = image_path.replace('/', "\\").to_ascii_lowercase();
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in normalized.as_bytes() {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("runtime-exe-{hash:016x}")
+}
+
+#[cfg(test)]
+mod runtime_identity_tests {
+    use super::provisional_game_id;
+
+    #[test]
+    fn provisional_identity_is_stable_across_path_case_and_separator_changes() {
+        assert_eq!(
+            provisional_game_id(r"C:\Games\Example\Game.exe"),
+            provisional_game_id("c:/games/example/game.EXE"),
+        );
+    }
+
+    #[test]
+    fn different_installation_paths_do_not_collapse_to_one_identity() {
+        assert_ne!(
+            provisional_game_id(r"C:\Games\Example\Game.exe"),
+            provisional_game_id(r"D:\Games\Example\Game.exe"),
+        );
+    }
+}
+
 #[cfg(windows)]
 pub fn process_identity_is_current(process_id: u32, started_at_100ns: u64) -> bool {
     windows_source::process_identity_is_current(process_id, started_at_100ns)
@@ -320,6 +383,14 @@ mod windows_source {
         executable: [u16; MAX_PATH],
     }
 
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetForegroundWindow() -> *mut c_void;
+        fn GetWindowThreadProcessId(window: *mut c_void, process_id: *mut u32) -> u32;
+        fn IsWindowVisible(window: *mut c_void) -> i32;
+        fn GetWindowTextW(window: *mut c_void, text: *mut u16, max_count: i32) -> i32;
+    }
+
     #[link(name = "kernel32")]
     extern "system" {
         fn CreateToolhelp32Snapshot(flags: u32, process_id: u32) -> *mut c_void;
@@ -351,6 +422,88 @@ mod windows_source {
 
     pub(super) fn process_identity_is_current(process_id: u32, started_at_100ns: u64) -> bool {
         process_identity_details(process_id).is_some_and(|(created_at, _)| created_at == started_at_100ns)
+    }
+
+    pub(super) fn foreground_game_candidate() -> Result<Option<RuntimeGameCandidate>, String> {
+        let window = unsafe { GetForegroundWindow() };
+        if window.is_null() || unsafe { IsWindowVisible(window) } == 0 {
+            return Ok(None);
+        }
+
+        let mut process_id = 0u32;
+        if unsafe { GetWindowThreadProcessId(window, &mut process_id) } == 0
+            || process_id == 0
+            || process_id == std::process::id()
+        {
+            return Ok(None);
+        }
+
+        let mut title_buffer = [0u16; 1024];
+        let title_length = unsafe {
+            GetWindowTextW(window, title_buffer.as_mut_ptr(), title_buffer.len() as i32)
+        };
+        let window_title = if title_length > 0 {
+            String::from_utf16_lossy(&title_buffer[..title_length as usize])
+                .chars()
+                .filter(|character| !character.is_control())
+                .take(256)
+                .collect::<String>()
+                .trim()
+                .to_string()
+        } else {
+            String::new()
+        };
+
+        let Some((started_at_100ns, image_path)) = process_identity_details(process_id) else {
+            // Foreground process can exit between window lookup and OpenProcess.
+            // Treat that race as no candidate, not as a detection failure.
+            return Ok(None);
+        };
+        let path = std::path::Path::new(&image_path);
+        let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
+            return Ok(None);
+        };
+        let executable = file_name.to_string();
+        let normalized_name = executable.to_ascii_lowercase();
+        if is_non_game_shell_process(&normalized_name) {
+            return Ok(None);
+        }
+        let display_name = path.file_stem()
+            .and_then(|name| name.to_str())
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or(&executable)
+            .to_string();
+
+        Ok(Some(RuntimeGameCandidate {
+            game_id: provisional_game_id(&image_path),
+            display_name,
+            executable,
+            image_path,
+            process_id,
+            process_started_at_100ns: started_at_100ns,
+            window_title,
+            identity_state: "provisional",
+            verified: false,
+        }))
+    }
+
+    fn is_non_game_shell_process(executable: &str) -> bool {
+        matches!(
+            executable,
+            "explorer.exe"
+                | "searchhost.exe"
+                | "startmenuexperiencehost.exe"
+                | "shellexperiencehost.exe"
+                | "textinputhost.exe"
+                | "lockapp.exe"
+                | "dwm.exe"
+                | "taskmgr.exe"
+                | "applicationframehost.exe"
+                | "systemsettings.exe"
+                | "ctfmon.exe"
+                | "widgets.exe"
+                | "widgetservice.exe"
+        )
     }
 
     /// Read the creation time and image path through the same process handle.
