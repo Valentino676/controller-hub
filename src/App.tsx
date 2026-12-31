@@ -1187,8 +1187,8 @@ export default function App() {
                       <span>{runtimeGameCandidate.windowTitle || runtimeGameCandidate.executable}</span>
                       <small>{runtimeGameCandidate.executable} · PID {runtimeGameCandidate.processId}</small>
                     </div>
-                    <span className="runtime-detection-badge">VORLÄUFIG</span>
-                    <p>Prozess erkannt. Die Spielidentität ist noch nicht verifiziert; daraus werden weder Controller-Modus noch Lernfreigaben abgeleitet.</p>
+                    <span className="runtime-detection-badge">LETZTER FUND</span>
+                    <p>Zuletzt erfasster Vordergrund-Prozess. Die Spielidentität ist noch nicht verifiziert; daraus werden weder Controller-Modus noch Lernfreigaben abgeleitet.</p>
                   </div>
                 ) : (
                   <div className="runtime-detection-empty">

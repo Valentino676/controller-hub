@@ -503,6 +503,15 @@ mod windows_source {
                 | "ctfmon.exe"
                 | "widgets.exe"
                 | "widgetservice.exe"
+                | "steam.exe"
+                | "epicgameslauncher.exe"
+                | "galaxyclient.exe"
+                | "xboxpcapp.exe"
+                | "battle.net.exe"
+                | "ubisoftconnect.exe"
+                | "eadesktop.exe"
+                | "riotclientux.exe"
+                | "riotclientservices.exe"
         )
     }
 

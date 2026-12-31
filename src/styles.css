@@ -1207,7 +1207,7 @@ body { background: var(--hub-bg); }
 .runtime-detection-empty strong { color:#e7effa; font-size:14px; }
 .runtime-detection-empty span { color:#9fb1c8; font-size:11px; line-height:1.45; }
 
-.reference-action-grid,.reference-game-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; }
+.reference-action-grid,.reference-game-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; }
 .reference-action-grid button,.reference-game-grid button { min-width:0; min-height:108px; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:8px; padding:9px 5px; border:1px solid rgba(91,145,204,.36); border-radius:13px; color:#f2f7ff; background:linear-gradient(145deg,rgba(21,44,74,.9),rgba(9,22,42,.96)); cursor:pointer; }
 .reference-action-grid button:hover,.reference-game-grid button:hover { border-color:#08a5ff; box-shadow:0 0 14px rgba(0,137,255,.16); }
 .reference-action-grid button svg,.reference-game-grid button svg { color:#eff6ff; }
