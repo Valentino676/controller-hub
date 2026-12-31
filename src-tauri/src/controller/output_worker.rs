@@ -730,6 +730,7 @@ mod haptic_completion_tests {
         let context = HapticLearningContext {
             event_type: "player.damage".into(),
             effective_confidence: 0.91,
+            game_partition_key: 1,
         };
         let completion = make_haptic_completion(
             42,
