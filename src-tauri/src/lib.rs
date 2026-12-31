@@ -759,13 +759,12 @@ async fn stop_fivem_telemetry(
         // session. Even if the output queue is unavailable, still stop the
         // session and report both failures; the bridge watchdog remains a
         // second independent reset path.
-        let assist_result = service.set_local_drive_assist(false);
         let reset_result = service.set_vehicle_trigger_input(0.0, 0.0);
         let stop_result = runtime.stop();
-        match (assist_result, reset_result, stop_result) {
-            (Ok(()), Ok(()), Ok(())) => Ok(()),
-            (assist, reset, stop) => {
-                let errors = [assist.err(), reset.err(), stop.err()].into_iter().flatten().collect::<Vec<_>>();
+        match (reset_result, stop_result) {
+            (Ok(()), Ok(())) => Ok(()),
+            (reset, stop) => {
+                let errors = [reset.err(), stop.err()].into_iter().flatten().collect::<Vec<_>>();
                 if errors.is_empty() { Ok(()) } else {
                     Err(format!("FiveM beendet; Sicherheits-Reset mit Fehler(n): {}", errors.join("; ")))
                 }
@@ -781,23 +780,6 @@ async fn stop_fivem_telemetry(
 fn get_fivem_telemetry_snapshot(
     runtime: State<'_, games::telemetry_runtime::FiveMTelemetryRuntime>,
 ) -> Result<games::telemetry_runtime::FiveMTelemetrySnapshot, String> { runtime.snapshot() }
-
-#[cfg(feature = "fivem-telemetry")]
-#[tauri::command]
-fn set_fivem_local_drive_assist(
-    service: State<'_, controller::ControllerService>,
-    enabled: bool,
-) -> Result<(), String> {
-    service.set_local_drive_assist(enabled)
-}
-
-#[cfg(feature = "fivem-telemetry")]
-#[tauri::command]
-fn get_fivem_local_drive_assist(
-    service: State<'_, controller::ControllerService>,
-) -> bool {
-    service.local_drive_assist_enabled()
-}
 
 #[cfg(feature = "fivem-telemetry")]
 #[tauri::command]
@@ -1592,10 +1574,6 @@ pub fn run() {
         #[cfg(all(target_os = "windows", feature = "fivem-telemetry"))]
         process_fivem_hud_frame,
         #[cfg(feature = "fivem-telemetry")]
-        set_fivem_local_drive_assist,
-        #[cfg(feature = "fivem-telemetry")]
-        get_fivem_local_drive_assist,
-        #[cfg(feature = "fivem-telemetry")]
         set_gta_vehicle_reference_edition,
         #[cfg(feature = "fivem-telemetry")]
         import_gta_vehicle_reference,
@@ -1648,10 +1626,6 @@ pub fn run() {
         set_fivem_hud_capture_consent,
         #[cfg(all(target_os = "windows", feature = "fivem-telemetry"))]
         process_fivem_hud_frame,
-        #[cfg(feature = "fivem-telemetry")]
-        set_fivem_local_drive_assist,
-        #[cfg(feature = "fivem-telemetry")]
-        get_fivem_local_drive_assist,
         #[cfg(feature = "fivem-telemetry")]
         set_gta_vehicle_reference_edition,
         #[cfg(feature = "fivem-telemetry")]
