@@ -1204,4 +1204,24 @@ mod tests {
         assert_ne!(stable_game_partition_key("example.game"), stable_game_partition_key("other.game"));
         assert!(stable_game_partition_key("../unknown").is_none());
     }
+
+    #[test]
+    fn game_scoped_ingress_queues_partitioned_observation() {
+        let (mut engine, ingress) = LearningEngine::new_with_ingress();
+        engine.set_enabled(true);
+        let outcome = HapticOutcome {
+            applied_intensity: 0.6,
+            technical: HapticTechnicalMetrics {
+                delivered: true,
+                deadline_missed: false,
+                dispatch_latency_ms: 2.0,
+            },
+            user_feedback: Some(UserFeedback::Positive),
+        };
+        assert_eq!(ingress.submit_for_game(0, "player.damage", 0.9, outcome), SubmitResult::InvalidEvent);
+        assert_eq!(ingress.submit_for_game(303, "player.damage", 0.9, outcome), SubmitResult::Queued);
+        assert_eq!(engine.process_pending_with_snapshot(safe_snapshot(), 1), ProcessResult::Processed(1));
+        assert_eq!(engine.store.entries.len(), 1);
+        assert_eq!(engine.store.entries[0].game_partition_key, Some(303));
+    }
 }
