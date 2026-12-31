@@ -70,34 +70,22 @@ enter game-specific learning.
   they are never assigned to a game by inference and cannot appear in game-scoped
   proposals.
 
-## Current integration status and explicit gap
+## Current integration status and remaining gaps
 
-This commit adds the isolated learning core and its typed integration boundary.
-It does **not** yet start a worker or connect the module to the running
-Haptic Intelligence pipeline.
+The existing accepted Event Core → haptic decision → actual HID completion → explicit feedback path now carries a stable game partition key for events registered with `GameAdapter` or `AuthenticatedAdapter` trust. The key is retained in the bounded pending-feedback record and submitted through the existing LearningIngress only after the user explicitly rates the completed effect.
 
-The Learning Engine accepts separate technical delivery metrics and optional
-explicit user feedback. The haptics output worker and UI are not yet wired to
-populate those fields. A motor command alone is not evidence that an effect was
-delivered or felt well. Host integration must provide verified delivery status,
-deadline status, measured dispatch latency, and an optional user rating before
-submitting observations.
+The Learning Engine remains the single canonical engine and worker. Its model key is now the composite (game partition key, normalized event key), and game-scoped proposals use the same composite lookup. Legacy unscoped submissions and imported schema-v2 aggregates remain isolated in a legacy-only partition.
 
-The host now exposes an explicit enable/disable setting and starts a dedicated
-low-priority worker only after the user enables learning. The worker blocks on a
-capacity-one coalesced wake channel between batches; it does not poll on a timer.
-At startup it establishes the worker CPU baseline and waits once for 100 ms before
-processing its first event, avoiding a misleading near-zero initial measurement.
-Disabling stops and joins the worker, clears pending observations, and atomically
-persists the bounded model locally. The model is loaded only on a later explicit
-enable; application startup never starts learning. A budget pause persists the
-model and requires a separate explicit resume action.
+The current Event Core has source trust and adapter-declared game IDs, but it does not yet expose a complete runtime identity-verification state machine. Therefore this integration does not authorize learning from provisional foreground-process candidates. PR #58's runtime candidate remains diagnostic-only until a separate evidence-backed resolver can bind a process/session to a canonical game identity. Adapter trust is not a substitute for that runtime resolver.
 
-This is lifecycle plumbing only. No accepted Event Core event producer, Haptic
-Engine outcome, HID delivery acknowledgement, or user-feedback UI is connected.
-The resource gates are now exercised by the dedicated worker when enabled, but
-Windows runtime profiling and controller-latency impact measurements are still
-required before any production claim.
+Remaining work includes:
+- end-to-end integration tests proving the partition survives accepted-event, haptic decision, HID completion and explicit feedback correlation;
+- Windows build/test and physical-device validation;
+- identity resolver and process/session attribution work, coordinated with PR #58 without copying stale branch code;
+- validation of store migration and model capacity behavior under real persisted data;
+- ensuring every future proposal consumer uses `proposal_for_game` rather than the legacy unscoped `proposal` API.
+
+No autonomous model application is introduced. Haptic Intelligence must independently validate and decide whether to apply a game-scoped proposal.
 
 ## Deliberately excluded
 
