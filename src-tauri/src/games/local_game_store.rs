@@ -102,10 +102,10 @@ impl LocalGameStore {
                     || primary.trim() != primary
                     || primary.len() > MAX_EXECUTABLE_NAME_BYTES
                     || primary.contains('/') || primary.contains('\\')
-                    || !primary.to_ascii_lowercase().ends_with(\".exe\")
+                    || !primary.to_ascii_lowercase().ends_with(".exe")
                     || !record.executable_names.iter().any(|name| name.eq_ignore_ascii_case(primary))
                 {
-                    return Err(\"Local installation primary executable is invalid or not a discovered candidate.\".into());
+                    return Err("Local installation primary executable is invalid or not a discovered candidate.".into());
                 }
             }
         }
@@ -171,16 +171,16 @@ impl LocalGameStore {
     ) -> Result<(), String> {
         let record = self.installations.iter_mut()
             .find(|record| record.identity.id.as_str() == installation_id)
-            .ok_or_else(|| \"Local game installation was not found.\".to_string())?;
+            .ok_or_else(|| "Local game installation was not found.".to_string())?;
         if let Some(name) = executable_name.as_ref() {
             if name.is_empty()
                 || name.trim() != name
                 || name.len() > MAX_EXECUTABLE_NAME_BYTES
                 || name.contains('/') || name.contains('\\')
-                || !name.to_ascii_lowercase().ends_with(\".exe\")
+                || !name.to_ascii_lowercase().ends_with(".exe")
                 || !record.executable_names.iter().any(|candidate| candidate.eq_ignore_ascii_case(name))
             {
-                return Err(\"Selected primary executable is not a valid discovered candidate.\".into());
+                return Err("Selected primary executable is not a valid discovered candidate.".into());
             }
         }
         record.primary_executable = executable_name;
