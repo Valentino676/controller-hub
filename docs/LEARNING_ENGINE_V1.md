@@ -65,8 +65,9 @@ enter game-specific learning.
   a measurement of the entire app's working set. Windows runtime profiling is
   still required before activation.
 - The v3 model import/export is capped at 64 KiB, well below the absolute 100 MiB
-  storage ceiling. The model itself is further bounded to 64 composite game/event
-  aggregates. Schema-v2 event-only entries are retained as unscoped legacy entries;
+  storage ceiling. The model is bounded to 64 unscoped legacy aggregates plus 64 game-scoped
+  aggregates (128 total). Schema-v2 event-only entries are retained in the
+  separate legacy partition; they cannot consume game-scoped capacity;
   they are never assigned to a game by inference and cannot appear in game-scoped
   proposals.
 
