@@ -72,7 +72,8 @@ test("FiveM telemetry feature is independent from universal XInput", async () =>
   const cargo = await read("src-tauri/Cargo.toml");
   const workflow = await read(".github/workflows/build-windows.yml");
   const fivemConfig = await read("src-tauri/tauri.fivem-test.conf.json");
-  assert.match(cargo, /^fivem-telemetry = \[\]$/m);
+  assert.match(cargo, /^fivem-adapter = \[\]$/m);
+  assert.match(cargo, /^fivem-telemetry = \[\s*"fivem-adapter"\s*\]$/m);
   assert.doesNotMatch(cargo, /^fivem-xinput\s*=/m);
   assert.match(workflow, /--features fivem-telemetry/);
   assert.match(workflow, /--features "xinput-compatibility fivem-telemetry"/);
