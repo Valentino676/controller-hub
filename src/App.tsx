@@ -50,6 +50,21 @@ type HidLatencyMetrics = {
   averagePipeWriteUs: number | null;
   maximumPipeWriteUs: number | null;
 };
+type LocalGameIdentity = { id: string; displayName: string };
+type LocalGameInstallation = {
+  identity: {
+    id: string; gameId: string;
+    providerKey: { providerId: string; externalGameId: string };
+    installRoot: string;
+  };
+  executableNames: string[];
+  primaryExecutable: string | null;
+};
+type LocalGameStore = { schemaVersion: number; games: LocalGameIdentity[]; installations: LocalGameInstallation[] };
+type SteamDiscoverySummary = {
+  steamRoot: string; discoveredInstallations: number;
+  storedGames: number; storedInstallations: number; trackedExecutables: number;
+};
 type GameProfile = {
   id: string; displayName: string; executableNames: string[];
   preferredStrategy: string; deadzoneLeft: number; deadzoneRight: number;
@@ -171,6 +186,10 @@ export default function App() {
   const [devices, setDevices] = useState<Device[]>([]);
   const [input, setInput] = useState<ControllerInput | null>(null);
   const [profiles, setProfiles] = useState<GameProfile[]>([]);
+  const [localGameStore, setLocalGameStore] = useState<LocalGameStore | null>(null);
+  const [gameLibraryBusy, setGameLibraryBusy] = useState(false);
+  const [gameLibraryMessage, setGameLibraryMessage] = useState("");
+
   const [activeGameProfile, setActiveGameProfile] = useState<GameProfile | null>(null);
   const [editingProfile, setEditingProfile] = useState<GameProfile | null>(null);
   const [runtimeError, setRuntimeError] = useState("");
@@ -222,6 +241,15 @@ export default function App() {
     try { return JSON.parse(localStorage.getItem("controllerHubLatencySessions") ?? "[]"); } catch { return []; }
   });
   const latencyRef = useRef({ lastAt: 0, intervals: [] as number[], lastInput: "", changes: 0 });
+
+  useEffect(() => {
+    if (active !== "games") return;
+    let mounted = true;
+    void invoke<LocalGameStore>("get_local_game_store")
+      .then((store) => { if (mounted) setLocalGameStore(store); })
+      .catch((error) => { if (mounted) setGameLibraryMessage("Lokale Spielebibliothek konnte nicht geladen werden: " + String(error)); });
+    return () => { mounted = false; };
+  }, [active]);
 
   useEffect(() => {
     if (active !== "settings" || learningStatus?.state !== "enabled") return;
@@ -884,6 +912,56 @@ export default function App() {
       audioCaptureEnabled: false,
     });
     setProfileError("");
+  };
+
+  const refreshGameLibrary = async () => {
+    setGameLibraryBusy(true);
+    setGameLibraryMessage("");
+    try {
+      const store = await invoke<LocalGameStore>("get_local_game_store");
+      setLocalGameStore(store);
+    } catch (error) {
+      setGameLibraryMessage("Bibliothek konnte nicht aktualisiert werden: " + String(error));
+    } finally {
+      setGameLibraryBusy(false);
+    }
+  };
+
+  const scanSteamLibrary = async () => {
+    if (gameLibraryBusy) return;
+    setGameLibraryBusy(true);
+    setGameLibraryMessage("");
+    try {
+      const summary = await invoke<SteamDiscoverySummary>("discover_steam_games");
+      const store = await invoke<LocalGameStore>("get_local_game_store");
+      setLocalGameStore(store);
+      setGameLibraryMessage(`Steam-Scan abgeschlossen: ${summary.discoveredInstallations} Installationen gefunden, ${summary.storedGames} Spiele gespeichert.`);
+    } catch (error) {
+      setGameLibraryMessage("Steam-Bibliothek konnte nicht erkannt werden: " + String(error));
+    } finally {
+      setGameLibraryBusy(false);
+    }
+  };
+
+  const choosePrimaryExecutable = async (installationId: string, executableName: string) => {
+    if (gameLibraryBusy) return;
+    setGameLibraryBusy(true);
+    setGameLibraryMessage("");
+    try {
+      await invoke("set_local_game_primary_executable", {
+        installationId,
+        executableName: executableName || null,
+      });
+      const store = await invoke<LocalGameStore>("get_local_game_store");
+      setLocalGameStore(store);
+      setGameLibraryMessage(executableName
+        ? "Hauptprogramm für diese Installation gespeichert."
+        : "Automatische Spielzuordnung für diese Installation deaktiviert.");
+    } catch (error) {
+      setGameLibraryMessage("Hauptprogramm konnte nicht gespeichert werden: " + String(error));
+    } finally {
+      setGameLibraryBusy(false);
+    }
   };
 
   const saveProfile = async () => {
@@ -1574,13 +1652,77 @@ export default function App() {
             {profiles.length === 0 && <div className="console-empty-card"><Layers3 size={28}/><strong>Noch keine Profile</strong><span>Gespeicherte Spielprofile werden hier angezeigt.</span></div>}
           </div>
         ) : active === "games" ? (
-          <div className="console-page">
-            <div className="console-page-heading"><div className="console-eyebrow">CONTROLLER HUB / SPIELE</div><h1>Spiele</h1><p>Controller Hub überwacht laufende Prozesse und wählt das passende gespeicherte Profil.</p></div>
+          <div className="console-page game-library-page">
+            <div className="console-page-heading">
+              <div className="console-eyebrow">CONTROLLER HUB / GAME LIBRARY</div>
+              <h1>Spielebibliothek</h1>
+              <p>Installierte Spiele werden lokal erfasst. Die Bibliothek erkennt Installationen unabhängig von Controller-Kompatibilität und Runtime-Adaptern.</p>
+            </div>
             <div className="games-feature-card">
               <div className="games-feature-icon"><Gamepad2 size={42}/></div>
-              <div><div className="console-eyebrow">AUTOMATISCHE SPIELERKENNUNG</div><h2>{activeGameProfile ? activeGameProfile.displayName : "Kein unterstütztes Spiel erkannt"}</h2><p>{activeGameProfile ? "Aktives Profil · " + activeGameProfile.executableNames.join(", ") : "Sobald ein Spiel aus deinen Profilen gestartet wird, erscheint es hier automatisch."}</p></div>
+              <div>
+                <div className="console-eyebrow">AKTIVE SPIELERKENNUNG</div>
+                <h2>{activeGameProfile ? activeGameProfile.displayName : "Kein Profilspiel aktiv"}</h2>
+                <p>{activeGameProfile ? "Aktives Controller-Profil · " + activeGameProfile.executableNames.join(", ") : "Die Bibliothek und die universelle Controller-Eingabe funktionieren unabhängig davon."}</p>
+              </div>
               <span className={activeGameProfile ? "channel-state" : "coming-label"}>{activeGameProfile ? "AKTIV" : "BEREIT"}</span>
             </div>
+            <section className="game-library-toolbar">
+              <div>
+                <div className="console-eyebrow">LOKALE INSTALLATIONEN</div>
+                <h2>Deine Spiele</h2>
+                <p>Steam wird aktuell unterstützt. Weitere Storefront-Provider können später dieselbe Bibliotheksschnittstelle verwenden.</p>
+              </div>
+              <div className="game-library-actions">
+                <button className="profile-edit-button" onClick={() => void refreshGameLibrary()} disabled={gameLibraryBusy}>Aktualisieren</button>
+                <button className="console-primary-button" onClick={() => void scanSteamLibrary()} disabled={gameLibraryBusy}>
+                  <RefreshCw size={16} className={gameLibraryBusy ? "spinning" : ""}/>
+                  {gameLibraryBusy ? "Steam wird geprüft …" : "Steam-Bibliothek scannen"}
+                </button>
+              </div>
+            </section>
+            {gameLibraryMessage && <p className="output-feedback">{gameLibraryMessage}</p>}
+            <div className="game-library-summary">
+              <div><strong>{localGameStore?.games.length ?? 0}</strong><span>SPIELE</span></div>
+              <div><strong>{localGameStore?.installations.length ?? 0}</strong><span>INSTALLATIONEN</span></div>
+              <div><strong>{localGameStore?.installations.filter((item) => item.primaryExecutable).length ?? 0}</strong><span>HAUPTPROGRAMME BESTÄTIGT</span></div>
+            </div>
+            <div className="game-library-list">
+              {(localGameStore?.installations ?? []).map((installation) => {
+                const game = localGameStore?.games.find((item) => item.id === installation.identity.gameId);
+                return (
+                  <article className="game-library-item" key={installation.identity.id}>
+                    <div className="game-library-item-icon"><Gamepad2 size={24}/></div>
+                    <div className="game-library-item-main">
+                      <div className="game-library-item-heading">
+                        <strong>{game?.displayName ?? "Unbekanntes Spiel"}</strong>
+                        <span>{installation.identity.providerKey.providerId.toUpperCase()}</span>
+                      </div>
+                      <p title={installation.identity.installRoot}>{installation.identity.installRoot}</p>
+                      <small>{installation.executableNames.length} ausführbare Kandidaten · App-ID {installation.identity.providerKey.externalGameId}</small>
+                      <label className="game-library-executable">
+                        Hauptprogramm bestätigen
+                        <select
+                          value={installation.primaryExecutable ?? ""}
+                          disabled={gameLibraryBusy || installation.executableNames.length === 0}
+                          onChange={(event) => void choosePrimaryExecutable(installation.identity.id, event.target.value)}
+                        >
+                          <option value="">Nicht festgelegt – keine automatische Zuordnung</option>
+                          {installation.executableNames.map((name) => <option value={name} key={name}>{name}</option>)}
+                        </select>
+                      </label>
+                    </div>
+                    <span className={installation.primaryExecutable ? "channel-state" : "coming-label"}>{installation.primaryExecutable ? "BESTÄTIGT" : "AUSSTEHEND"}</span>
+                  </article>
+                );
+              })}
+            </div>
+            {(localGameStore?.installations.length ?? 0) === 0 && (
+              <div className="console-empty-card">
+                <Layers3 size={28}/><strong>Noch keine Spiele gefunden</strong>
+                <span>Starte einen Steam-Scan, um lokal installierte Spiele zu übernehmen. Es werden keine Spiele gestartet oder Dateien verändert.</span>
+              </div>
+            )}
           </div>
         ) : active === "updates" ? (
           <div className="console-page">
