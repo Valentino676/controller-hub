@@ -35,6 +35,61 @@ internal static class Program
         uint defaultTimeout,
         ref NativeSecurityAttributes securityAttributes);
 
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential, CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private struct NativeFindData
+    {
+        public uint FileAttributes;
+        public long CreationTime;
+        public long LastAccessTime;
+        public long LastWriteTime;
+        public uint FileSizeHigh;
+        public uint FileSizeLow;
+        public uint Reserved0;
+        public uint Reserved1;
+        [System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.ByValTStr, SizeConst = 260)]
+        public string FileName;
+        [System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.ByValTStr, SizeConst = 14)]
+        public string AlternateFileName;
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", EntryPoint = "FindFirstFileW", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr FindFirstFile(string pattern, out NativeFindData data);
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", EntryPoint = "FindNextFileW", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+    private static extern bool FindNextFile(IntPtr findHandle, out NativeFindData data);
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool FindClose(IntPtr findHandle);
+
+    private static string ProbeNamedPipeNamespace(string pipeName)
+    {
+        const long InvalidHandleValue = -1;
+        var handle = FindFirstFile(@"\\.\pipe\*", out var data);
+        if (handle.ToInt64() == InvalidHandleValue)
+            return "enumeration=failed win32=" + System.Runtime.InteropServices.Marshal.GetLastWin32Error();
+
+        var exactVisible = false;
+        var matching = new List<string>();
+        try
+        {
+            do
+            {
+                if (string.Equals(data.FileName, pipeName, StringComparison.OrdinalIgnoreCase))
+                    exactVisible = true;
+                if (data.FileName.StartsWith("controllerhub-xinput-", StringComparison.OrdinalIgnoreCase) && matching.Count < 8)
+                    matching.Add(data.FileName);
+            }
+            while (FindNextFile(handle, out data));
+        }
+        finally
+        {
+            FindClose(handle);
+        }
+
+        return "enumeration=ok exactPipeVisible=" + exactVisible +
+            " matchingControllerHubPipes=" + (matching.Count == 0 ? "none" : string.Join(",", matching));
+    }
+
     [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool GetNamedPipeInfo(
         Microsoft.Win32.SafeHandles.SafePipeHandle pipe,
@@ -505,6 +560,7 @@ internal static class Program
 
             using var pipe = CreatePipeServer(args[1], pipeSecurity);
             Console.Error.WriteLine($"PIPE_SERVER_CREATED name={args[1]} fullPath={BuildPipePath(args[1])}");
+            Console.Error.WriteLine($"PIPE_NAMESPACE_PROBE name={args[1]} {ProbeNamedPipeNamespace(args[1])}");
             var pipeDacl = pipe.GetAccessControl()
                 .GetSecurityDescriptorSddlForm(AccessControlSections.Access);
             Console.Error.WriteLine(
