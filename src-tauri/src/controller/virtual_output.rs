@@ -604,7 +604,7 @@ fn open_windows_named_pipe(
     let process_id = unsafe { GetCurrentProcessId() };
     let session_known = unsafe { ProcessIdToSessionId(process_id, &mut session_id) } != 0;
 
-    let handle = unsafe {
+    let mut handle = unsafe {
         CreateFileW(
             path.as_ptr(),
             GENERIC_READ | GENERIC_WRITE,
@@ -615,21 +615,66 @@ fn open_windows_named_pipe(
             ptr::null_mut(),
         )
     };
+    let mut used_globalroot_fallback = false;
     if handle == INVALID_HANDLE_VALUE {
-        let error = std::io::Error::last_os_error();
-        return Err(std::io::Error::new(
-            error.kind(),
-            format!(
-                "CreateFileW konnte die XInput-Named-Pipe nicht öffnen (Win32-Code {}: {}). WaitNamedPipeW={} (Win32-Code {}), clientPid={}, clientSessionId={}, clientAuthenticationId={}",
-                error.raw_os_error().unwrap_or_default(),
-                error,
-                if wait_available != 0 { "available" } else { "not-available" },
-                wait_error,
-                process_id,
-                if session_known { session_id.to_string() } else { "unknown".to_string() },
-                current_token_authentication_id().unwrap_or_else(|| "unavailable".to_string()),
-            ),
-        ));
+        let canonical_error = std::io::Error::last_os_error();
+        let mut fallback_error = None;
+
+        // UAC can give the filtered and elevated linked tokens different
+        // Authentication IDs. Resolve the pipe through the NT device object
+        // directly as a fallback, bypassing any per-logon DOS-device alias
+        // that could shadow the canonical \\.\pipe path. This still opens
+        // the same NPFS pipe object and does not relax its DACL or integrity label.
+        if canonical_error.raw_os_error() == Some(2) {
+            const CANONICAL_PIPE_PREFIX: &str = "\\\\.\\pipe\\";
+            if let Some(pipe_name) = pipe_path.strip_prefix(CANONICAL_PIPE_PREFIX)
+                .filter(|name| !name.is_empty() && !name.contains('\\') && !name.contains('/'))
+            {
+                let globalroot_path = format!(
+                    "\\\\?\\GLOBALROOT\\Device\\NamedPipe\\{pipe_name}"
+                );
+                let globalroot_wide: Vec<u16> = OsStr::new(&globalroot_path)
+                    .encode_wide()
+                    .chain(Some(0))
+                    .collect();
+                handle = unsafe {
+                    CreateFileW(
+                        globalroot_wide.as_ptr(),
+                        GENERIC_READ | GENERIC_WRITE,
+                        0,
+                        ptr::null_mut(),
+                        OPEN_EXISTING,
+                        0,
+                        ptr::null_mut(),
+                    )
+                };
+                if handle == INVALID_HANDLE_VALUE {
+                    fallback_error = Some(std::io::Error::last_os_error());
+                } else {
+                    used_globalroot_fallback = true;
+                }
+            }
+        }
+
+        if handle == INVALID_HANDLE_VALUE {
+            let fallback_detail = fallback_error
+                .map(|error| format!(" GLOBALROOT-CreateFileW=failed win32={} ({})", error.raw_os_error().unwrap_or_default(), error))
+                .unwrap_or_else(|| " GLOBALROOT-CreateFileW=not-attempted".to_string());
+            return Err(std::io::Error::new(
+                canonical_error.kind(),
+                format!(
+                    "CreateFileW konnte die XInput-Named-Pipe nicht öffnen (Win32-Code {}: {}). WaitNamedPipeW={} (Win32-Code {}), clientPid={}, clientSessionId={}, clientAuthenticationId={}.{}",
+                    canonical_error.raw_os_error().unwrap_or_default(),
+                    canonical_error,
+                    if wait_available != 0 { "available" } else { "not-available" },
+                    wait_error,
+                    process_id,
+                    if session_known { session_id.to_string() } else { "unknown".to_string() },
+                    current_token_authentication_id().unwrap_or_else(|| "unavailable".to_string()),
+                    fallback_detail,
+                ),
+            ));
+        }
     }
 
     // The pipe name is not an authentication mechanism. A process running
@@ -653,6 +698,13 @@ fn open_windows_named_pipe(
                 "Falscher Named-Pipe-Server: erwartet wurde Helper-PID {expected_server_pid}, Windows meldet Server-PID {server_pid}."
             ),
         ));
+    }
+
+    if used_globalroot_fallback {
+        crate::diagnostics::record_async(
+            "xinput_pipe",
+            "Connected to the authenticated XInput helper through the GLOBALROOT NT device path fallback.",
+        );
     }
 
     Ok(unsafe { std::fs::File::from_raw_handle(handle) })
