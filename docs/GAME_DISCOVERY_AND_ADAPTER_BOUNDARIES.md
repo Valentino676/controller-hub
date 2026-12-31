@@ -17,6 +17,18 @@ The primary source for runtime detection is the running process and validated ru
 
 Game Identity describes a title; it is not an installation record or a user profile. Runtime session state is temporary and must not become persistent per-game configuration.
 
+### Provisional foreground detection
+
+The Windows runtime exposes a lightweight foreground-window candidate independently of profile matching:
+
+- Resolve the foreground top-level window to a PID, then read the process creation time and full image path from the same verified process handle.
+- Ignore Controller Hub itself and common Windows shell processes.
+- Derive a stable provisional ID from the normalized executable image path. It is installation-scoped, not a canonical cross-store game ID.
+- Bound and sanitize the foreground window title; never execute or trust it as metadata.
+- Mark every such result as \`provisional\` and \`verified=false\`. A foreground process may be a browser, launcher, utility or game.
+- Provisional candidates are diagnostic context only. They must not authorize telemetry, HUD/audio capture, controller route changes, or Learning Engine writes/updates.
+- Verified game classification and cross-installation title resolution require separate evidence and must be added without turning storefront discovery into a prerequisite.
+
 ## Storefront independence
 
 No storefront discovery is required or started during application launch.
