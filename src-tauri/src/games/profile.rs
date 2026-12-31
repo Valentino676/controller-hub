@@ -247,8 +247,6 @@ mod tests {
         profile.preferred_strategy = "unknown".into();
         assert!(profile.validate().is_err());
     }
-}
-
     #[test]
     fn built_in_gta_profile_does_not_contain_fivem_process_names() {
         let profile = default_profiles().into_iter()
