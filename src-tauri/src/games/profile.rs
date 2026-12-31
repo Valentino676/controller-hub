@@ -231,6 +231,15 @@ mod tests {
     }
 
     #[test]
+    fn built_in_gta_profile_is_adapter_agnostic() {
+        let profile = default_profiles().into_iter()
+            .find(|profile| profile.id == "gta-v")
+            .expect("built-in GTA profile");
+        let names = profile.executable_names.iter().map(String::as_str).collect::<Vec<_>>();
+        assert_eq!(names, vec!["GTA5.exe", "GTA5_Enhanced.exe"]);
+    }
+
+    #[test]
     fn rejects_global_or_ambiguous_executable_wildcards() {
         let mut profile = sample();
         profile.executable_names = vec!["*.exe".into()];
@@ -247,19 +256,12 @@ mod tests {
         profile.preferred_strategy = "unknown".into();
         assert!(profile.validate().is_err());
     }
-    #[test]
-    fn built_in_gta_profile_does_not_contain_fivem_process_names() {
-        let profile = default_profiles().into_iter()
-            .find(|profile| profile.id == "gta-v")
-            .expect("built-in GTA profile");
-        assert_eq!(
-            profile.executable_names.iter().map(String::as_str).collect::<Vec<_>>(),
-            vec!["GTA5.exe", "GTA5_Enhanced.exe"],
-        );
-    }
 }
 
+
 pub fn default_profiles() -> Vec<GameProfile> {
+    // Profiles contain only game-native executable identities. Launcher-specific
+    // process names are supplied by optional adapters, never by the universal core.
     let gta_executables = vec!["GTA5.exe".into(), "GTA5_Enhanced.exe".into()];
     let gta_display_name = "Grand Theft Auto V";
     vec![
