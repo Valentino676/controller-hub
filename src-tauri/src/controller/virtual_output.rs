@@ -508,7 +508,7 @@ fn current_token_authentication_id() -> Option<String> {
 
 #[cfg(target_os = "windows")]
 fn named_pipe_namespace_probe(pipe_path: &str) -> String {
-    use std::{ffi::OsStr, os::windows::ffi::OsStrExt, ptr};
+    use std::{ffi::OsStr, os::windows::ffi::OsStrExt};
 
     #[repr(C)]
     struct Win32FindDataW {
@@ -1038,7 +1038,13 @@ Protect-File $pidFile
     let deadline = Instant::now() + Duration::from_secs(120);
     let mut pipe: Option<File> = None;
     let mut last_error = String::new();
+    let mut client_namespace_probe = "not-run".to_string();
+    let mut next_namespace_probe = Instant::now();
     while Instant::now() < deadline {
+        if Instant::now() >= next_namespace_probe {
+            client_namespace_probe = named_pipe_namespace_probe(&pipe_path);
+            next_namespace_probe = Instant::now() + Duration::from_secs(5);
+        }
         match open_windows_named_pipe(&pipe_path, launched_pid) {
             Ok(file) => {
                 pipe = Some(file);
@@ -1068,7 +1074,7 @@ Protect-File $pidFile
             let detail = helper_detail
                 .map(|value| format!(" Helper-Ausgabe: {value}"))
                 .unwrap_or_default();
-            let client_namespace = named_pipe_namespace_probe(&pipe_path);
+            let client_namespace = client_namespace_probe;
             return Err(format!(
                 "Keine Verbindung zum erhöhten XInput-Helfer. {last_error} Prozess-ID: {launched_pid}. Der Helper hat vor dem Aufbau des authentifizierten Kanals beendet. Client-Pipe-Namespace: {client_namespace}.{detail}"
             ));
