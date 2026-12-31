@@ -9,6 +9,9 @@ edition = "2021"
 default = []
 xinput-compatibility = []
 fivem-adapter = []
+# Experimental manual trigger assistance is intentionally independent from FiveM
+# telemetry and is not included in standard FiveM or universal builds.
+manual-trigger-assist = []
 game-hud-capture = ["dep:windows", "dep:windows-capture"]
 fivem-telemetry = ["fivem-adapter", "game-hud-capture"]
 fivem-hud-capture = ["fivem-telemetry"]
