@@ -58,6 +58,8 @@ type GameProfile = {
 };
 type LearningHostStatus = { state: "disabled" | "enabled" | "paused" | "error"; error: string | null };
 type PendingHapticFeedback = { requestId: number; eventType: string; expiresInMs: number };
+type HudCaptureConsent = { schemaVersion: number; granted: boolean };
+type HudReading = { confidence: number; speedKmh: number | null; rpm: number | null; gear: number | null };
 
 type FiveMTelemetrySnapshot = {
   running: boolean;
@@ -191,6 +193,10 @@ export default function App() {
   const lastXInputProfileKeyRef = useRef<string | null>(null);
   const [telemetry, setTelemetry] = useState<FiveMTelemetrySnapshot | null>(null);
   const [telemetryMessage, setTelemetryMessage] = useState("");
+  const [hudCaptureConsent, setHudCaptureConsent] = useState(false);
+  const [hudCaptureConsentLoaded, setHudCaptureConsentLoaded] = useState(false);
+  const [hudCaptureBusy, setHudCaptureBusy] = useState(false);
+  const [hudCaptureMessage, setHudCaptureMessage] = useState("");
   const [referenceEdition, setReferenceEdition] = useState<"legacy" | "enhanced">("legacy");
   const [vehiclesMetaFile, setVehiclesMetaFile] = useState<File | null>(null);
   const [handlingMetaFile, setHandlingMetaFile] = useState<File | null>(null);
@@ -789,7 +795,7 @@ export default function App() {
           try {
             await invoke("stop_fivem_telemetry");
             fiveMTelemetryProcessIdentity = null;
-            if (mounted) setTelemetry(null);
+            if (mounted) { setTelemetry(null); setLocalDriveAssist(false); }
           } catch (telemetryStopError) {
             if (mounted) setTelemetryMessage("FiveM-Telemetrie konnte nicht beendet werden: " + String(telemetryStopError));
           }
@@ -829,6 +835,66 @@ export default function App() {
       window.clearInterval(compatibilityStatusTimer);
     };
   }, []);
+
+  useEffect(() => {
+    if (!FIVEM_ENABLED) return;
+    let mounted = true;
+    void invoke<HudCaptureConsent>("get_fivem_hud_capture_consent")
+      .then((consent) => {
+        if (mounted) {
+          setHudCaptureConsent(consent.granted);
+          setHudCaptureConsentLoaded(true);
+        }
+      })
+      .catch((error) => {
+        if (mounted) {
+          // A corrupt or unreadable preference remains deny-by-default, but
+          // the user must still be able to overwrite it with a fresh decision.
+          setHudCaptureConsent(false);
+          setHudCaptureConsentLoaded(true);
+          setHudCaptureMessage("HUD-Freigabe konnte nicht geladen werden und bleibt gesperrt: " + String(error));
+        }
+      });
+    return () => { mounted = false; };
+  }, []);
+
+  const updateHudCaptureConsent = async (granted: boolean) => {
+    if (hudCaptureBusy) return;
+    setHudCaptureBusy(true);
+    setHudCaptureMessage("");
+    try {
+      const consent = await invoke<HudCaptureConsent>("set_fivem_hud_capture_consent", { granted });
+      setHudCaptureConsent(consent.granted);
+      setHudCaptureMessage(consent.granted
+        ? "HUD-Aufnahme freigegeben. Windows zeigt den systemseitigen Aufnahmehinweis."
+        : "HUD-Aufnahme widerrufen; gespeicherter OCR-Kontext wurde gelöscht.");
+    } catch (error) {
+      // Revocation closes the native in-memory gate before persistence. Keep
+      // the UI deny-by-default even when the disk write reports an error.
+      if (!granted) setHudCaptureConsent(false);
+      setHudCaptureMessage("HUD-Freigabe konnte nicht geändert werden: " + String(error));
+    } finally {
+      setHudCaptureBusy(false);
+    }
+  };
+
+  const captureHudFrame = async () => {
+    if (!hudCaptureConsent || hudCaptureBusy) return;
+    setHudCaptureBusy(true);
+    setHudCaptureMessage("");
+    try {
+      const reading = await invoke<HudReading | null>("process_fivem_hud_frame");
+      const snapshot = await invoke<FiveMTelemetrySnapshot>("get_fivem_telemetry_snapshot");
+      setTelemetry(snapshot);
+      setHudCaptureMessage(reading
+        ? `HUD erkannt: ${reading.speedKmh ?? "—"} km/h · ${reading.rpm ?? "—"} RPM · Gang ${reading.gear ?? "—"} (nur Kontext, keine Fahrer-/Haptikfreigabe).`
+        : "Im aktuellen HUD-Bild wurden keine eindeutig beschrifteten Fahrzeugwerte erkannt.");
+    } catch (error) {
+      setHudCaptureMessage("HUD-Aufnahme/OCR fehlgeschlagen: " + String(error));
+    } finally {
+      setHudCaptureBusy(false);
+    }
+  };
 
   const runHardwareTest = async (command: string, args?: Record<string, unknown>) => {
     try {
@@ -1017,6 +1083,11 @@ export default function App() {
     let downloaded = 0;
     let total = 0;
     try {
+      // Stop optional FiveM telemetry before NSIS starts. The native telemetry
+      // shutdown path resets vehicle-trigger input before releasing the session.
+      if (FIVEM_ENABLED) {
+        await invoke("stop_fivem_telemetry");
+      }
       // Always ask the native XInput service to confirm a safe shutdown before
       // NSIS starts. The frontend flag can be stale after a helper crash or
       // reconnect, while the installer hook independently blocks active helpers.
@@ -1453,6 +1524,21 @@ export default function App() {
                 <span className={"tester-output-tag " + (telemetry?.running ? "channel-state" : "")}>{telemetry?.running ? "CAPTURE LIVE" : "WARTET"}</span>
               </div>
               <p className="tester-footnote">Lokale Prozess-Audioanalyse ohne Server-Script. Die Werte sind technische Schätzungen und noch keine echten RPM-, Gang- oder Geschwindigkeitsdaten.</p>
+              <div className="profile-editor fivem-reference-tools">
+                <div className="tester-card-heading">
+                  <div><div className="console-eyebrow">WINDOWS GRAPHICS CAPTURE / OCR</div><h3>HUD-Erkennung (Einzelaufnahme)</h3></div>
+                  <span className={"tester-output-tag " + (hudCaptureConsent ? "channel-state" : "")}>{hudCaptureConsent ? "FREIGEGEBEN" : "GESPERRT"}</span>
+                </div>
+                <p className="tester-footnote">Erfasst ausschließlich ein sichtbares Fenster des verifizierten FiveM-Prozesses. Bilder werden nicht gespeichert. OCR liefert nur Geschwindigkeit, Drehzahl und Gang; es kann weder Fahrersitz noch Self-Learning oder adaptive Trigger freigeben. Hinweis: Windows.Media.Ocr ist offiziell nur für Desktop-Apps mit Package Identity unterstützt; im aktuellen NSIS-Build bleibt die OCR-Ausführung experimentell.</p>
+                <div className="settings-row">
+                  <div><strong>Lokale HUD-Aufnahme erlauben</strong><span>Deine Freigabe wird lokal gespeichert und kann jederzeit widerrufen werden.</span></div>
+                  <button type="button" className="console-primary-button" disabled={!hudCaptureConsentLoaded || hudCaptureBusy} onClick={() => void updateHudCaptureConsent(!hudCaptureConsent)}>{!hudCaptureConsentLoaded ? "Freigabestatus wird geladen …" : hudCaptureBusy ? "Bitte warten …" : hudCaptureConsent ? "Freigabe widerrufen" : "Aufnahme freigeben"}</button>
+                </div>
+                <button className="test-action" disabled={!hudCaptureConsent || !telemetry?.running || hudCaptureBusy} onClick={() => void captureHudFrame()}>
+                  {hudCaptureBusy ? "FiveM-Fenster wird erfasst …" : "HUD einmal auslesen"}
+                </button>
+                {hudCaptureMessage && <p className="output-feedback">{hudCaptureMessage}</p>}
+              </div>
               <div className="latency-metric-grid">
                 <article className="latency-metric-card"><span>FAHRZEUG-ZUORDNUNG</span><strong>{telemetry?.attribution?.role ? telemetry.attribution.role.replace(/_/g, " ") : "—"}</strong><em>{telemetry?.attribution?.mayDriveSelfHaptics ? "Eigene Fahrzeugdaten freigegeben" : "Keine Freigabe für eigene Fahrzeug-Haptik"}</em></article>
                 <article className="latency-metric-card"><span>TELEMETRIE-FUSION</span><strong>{telemetry?.fusedTelemetry?.status ? telemetry.fusedTelemetry.status.replace(/_/g, " ") : "—"}</strong><em>{telemetry?.fusedTelemetry?.mayDriveSelfHaptics ? "Für eigene Fahrzeug-Haptik freigegeben" : "Nur Fallback / keine eigene Haptik"}</em></article>
