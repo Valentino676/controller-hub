@@ -507,6 +507,59 @@ fn current_token_authentication_id() -> Option<String> {
 }
 
 #[cfg(target_os = "windows")]
+fn named_pipe_namespace_probe(pipe_path: &str) -> String {
+    use std::{ffi::OsStr, os::windows::ffi::OsStrExt, ptr};
+
+    #[repr(C)]
+    struct Win32FindDataW {
+        attributes: u32,
+        creation_time: [u32; 2],
+        last_access_time: [u32; 2],
+        last_write_time: [u32; 2],
+        file_size_high: u32,
+        file_size_low: u32,
+        reserved0: u32,
+        reserved1: u32,
+        file_name: [u16; 260],
+        alternate_file_name: [u16; 14],
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn FindFirstFileW(pattern: *const u16, data: *mut Win32FindDataW) -> *mut std::ffi::c_void;
+        fn FindNextFileW(find_file: *mut std::ffi::c_void, data: *mut Win32FindDataW) -> i32;
+        fn FindClose(find_file: *mut std::ffi::c_void) -> i32;
+    }
+
+    const INVALID_HANDLE_VALUE: *mut std::ffi::c_void = -1isize as *mut std::ffi::c_void;
+    let pattern: Vec<u16> = OsStr::new(r"\\.\pipe\*").encode_wide().chain(Some(0)).collect();
+    let mut data: Win32FindDataW = unsafe { std::mem::zeroed() };
+    let handle = unsafe { FindFirstFileW(pattern.as_ptr(), &mut data) };
+    if handle == INVALID_HANDLE_VALUE {
+        return format!("enumeration=failed win32={}", std::io::Error::last_os_error().raw_os_error().unwrap_or_default());
+    }
+
+    let target = pipe_path.rsplit('\\').next().unwrap_or(pipe_path);
+    let mut exact = false;
+    let mut matching_prefix = Vec::new();
+    loop {
+        let end = data.file_name.iter().position(|unit| *unit == 0).unwrap_or(data.file_name.len());
+        let name = String::from_utf16_lossy(&data.file_name[..end]);
+        if name.eq_ignore_ascii_case(target) {
+            exact = true;
+        }
+        if name.to_ascii_lowercase().starts_with("controllerhub-xinput-") && matching_prefix.len() < 8 {
+            matching_prefix.push(name);
+        }
+        if unsafe { FindNextFileW(handle, &mut data) } == 0 {
+            break;
+        }
+    }
+    unsafe { FindClose(handle); }
+    format!("enumeration=ok exactPipeVisible={} matchingControllerHubPipes={}", exact, if matching_prefix.is_empty() { "none".to_string() } else { matching_prefix.join(",") })
+}
+
+#[cfg(target_os = "windows")]
 fn open_windows_named_pipe(
     pipe_path: &str,
     expected_server_pid: u32,
@@ -1015,8 +1068,9 @@ Protect-File $pidFile
             let detail = helper_detail
                 .map(|value| format!(" Helper-Ausgabe: {value}"))
                 .unwrap_or_default();
+            let client_namespace = named_pipe_namespace_probe(&pipe_path);
             return Err(format!(
-                "Keine Verbindung zum erhöhten XInput-Helfer. {last_error} Prozess-ID: {launched_pid}. Der Helper hat vor dem Aufbau des authentifizierten Kanals beendet.{detail}"
+                "Keine Verbindung zum erhöhten XInput-Helfer. {last_error} Prozess-ID: {launched_pid}. Der Helper hat vor dem Aufbau des authentifizierten Kanals beendet. Client-Pipe-Namespace: {client_namespace}.{detail}"
             ));
         }
     };
