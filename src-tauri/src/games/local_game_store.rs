@@ -28,7 +28,7 @@ pub struct LocalInstallationRecord {
     /// are discovery hints only; runtime matching also verifies the full image
     /// path is inside this exact installation root.
     pub executable_names: Vec<String>,
-    /// User-confirmed main executable. Discovery never guesses this from filenames.
+    /// Trusted primary executable from verified metadata. Discovery never guesses this from filenames.
     #[serde(default)]
     pub primary_executable: Option<String>,
 }
@@ -162,7 +162,7 @@ impl LocalGameStore {
         self.validate()
     }
 
-    /// Select or clear the user-confirmed main executable for an installation.
+    /// Set or clear the trusted primary executable after verified metadata resolution.
     /// The selection must match a basename discovered under that installation.
     pub fn set_primary_executable(
         &mut self,
