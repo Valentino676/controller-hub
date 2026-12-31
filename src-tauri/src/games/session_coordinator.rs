@@ -202,8 +202,10 @@ impl GameSessionCoordinator {
             let Ok(image_path) = Path::new(&process.image_path).canonicalize() else { continue; };
             let matching = snapshot.local_game_store.installations.iter()
                 .filter(|record| {
-                    record.identity.install_root.canonicalize()
-                        .is_ok_and(|root| root.is_dir() && image_path.starts_with(root))
+                    record.primary_executable.as_deref()
+                        .is_some_and(|primary| primary.eq_ignore_ascii_case(&process.executable))
+                        && record.identity.install_root.canonicalize()
+                            .is_ok_and(|root| root.is_dir() && image_path.starts_with(root))
                 })
                 .collect::<Vec<_>>();
             if matching.len() > 1 {
@@ -497,6 +499,7 @@ mod tests {
                     install_root: install.canonicalize().unwrap(),
                 },
                 executable_names: vec!["game.exe".into()],
+                primary_executable: Some("game.exe".into()),
             }],
         };
 
@@ -520,6 +523,60 @@ mod tests {
         assert_eq!(resolved.game_id, "steam-123");
         assert_eq!(resolved.installation_id, "steam-123-install");
         assert_eq!(resolved.process_id, 51);
+
+        drop(coordinator);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn does_not_attribute_an_unconfirmed_helper_executable_to_an_installed_game() {
+        use crate::games::identity::{GameId, GameIdentity, InstallationId, InstallationIdentity, ProviderGameKey};
+        use crate::games::local_game_store::{LocalGameStore, LocalInstallationRecord};
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let root = std::env::temp_dir().join(format!(
+            "controller-hub-session-unconfirmed-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let executable = root.join("crash-handler.exe");
+        std::fs::write(&executable, b"test executable placeholder").unwrap();
+
+        let store = LocalGameStore {
+            schema_version: crate::games::local_game_store::LOCAL_GAME_STORE_SCHEMA_VERSION,
+            games: vec![GameIdentity {
+                id: GameId::new("steam-123").unwrap(),
+                display_name: "Example Game".into(),
+            }],
+            installations: vec![LocalInstallationRecord {
+                identity: InstallationIdentity {
+                    id: InstallationId::new("steam-123-install").unwrap(),
+                    game_id: GameId::new("steam-123").unwrap(),
+                    provider_key: ProviderGameKey::new("steam", "123").unwrap(),
+                    install_root: root.canonicalize().unwrap(),
+                },
+                executable_names: vec!["crash-handler.exe".into()],
+                primary_executable: None,
+            }],
+        };
+
+        let coordinator = GameSessionCoordinator::new(
+            Arc::new(GameEventRuntime::new(
+                ControllerService::new().expect("controller service should initialize"),
+            )),
+            vec![profile(false)],
+        ).expect("coordinator should start");
+        coordinator.update_local_game_store(store).unwrap();
+        let observer = coordinator.observer();
+        observer(ProcessLifecycleChange::Started(ProcessIdentity {
+            pid: 53,
+            executable: "crash-handler.exe".into(),
+            image_path: executable.canonicalize().unwrap().to_string_lossy().into_owned(),
+            started_at_100ns: 1000,
+        }));
+        coordinator.flush().unwrap();
+        assert!(coordinator.resolve_unique_installed_game().is_err());
 
         drop(coordinator);
         std::fs::remove_dir_all(root).unwrap();
