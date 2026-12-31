@@ -16,6 +16,7 @@ use tauri::{Manager, State};
 use tauri::Emitter;
 
 const MAX_PROFILE_STORE_BYTES: u64 = games::profile::MAX_PROFILE_STORE_BYTES;
+const MAX_LOCAL_GAME_STORE_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_CONTROLLER_COMPATIBILITY_SETTINGS_BYTES: u64 = 4 * 1024;
 const MAX_HAPTIC_SETTINGS_BYTES: u64 = 4 * 1024;
 
@@ -822,6 +823,118 @@ async fn load_game_profiles(app: tauri::AppHandle) -> Result<Vec<games::profile:
     .map_err(|error| format!("Spielprofile konnten nicht geladen werden: {error}"))?
 }
 
+fn load_local_game_store(config_dir: &std::path::Path) -> Result<games::local_game_store::LocalGameStore, String> {
+    let path = config_dir.join("local_game_installations.json");
+    if !path.exists() {
+        return Ok(games::local_game_store::LocalGameStore::default());
+    }
+    let raw = read_bounded_text(&path, MAX_LOCAL_GAME_STORE_BYTES)?;
+    let store = serde_json::from_str::<games::local_game_store::LocalGameStore>(&raw)
+        .map_err(|error| format!("Lokaler Spielinstallationsspeicher ist ungültig: {error}"))?;
+    store.validate()?;
+    Ok(store)
+}
+
+fn resolve_steam_root(override_root: Option<String>) -> Result<std::path::PathBuf, String> {
+    if let Some(value) = override_root {
+        if value.trim().is_empty() || value.trim() != value {
+            return Err("Steam-Installationspfad ist ungültig.".into());
+        }
+        let root = std::path::PathBuf::from(value).canonicalize()
+            .map_err(|error| format!("Steam-Installationspfad konnte nicht aufgelöst werden: {error}"))?;
+        if !root.is_dir() || !root.join("steamapps").is_dir() {
+            return Err("Der angegebene Pfad ist kein gültiger Steam-Installationsordner.".into());
+        }
+        return Ok(root);
+    }
+    let mut candidates = Vec::new();
+    if let Some(program_files) = std::env::var_os("ProgramFiles(x86)") {
+        candidates.push(std::path::PathBuf::from(program_files).join("Steam"));
+    }
+    if let Some(program_files) = std::env::var_os("ProgramFiles") {
+        candidates.push(std::path::PathBuf::from(program_files).join("Steam"));
+    }
+    for candidate in candidates {
+        if candidate.is_dir() && candidate.join("steamapps").is_dir() {
+            return candidate.canonicalize().map_err(|error| error.to_string());
+        }
+    }
+    Err("Steam wurde nicht im Standard-Installationspfad gefunden. Übergib den Steam-Ordner ausdrücklich.".into())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SteamDiscoverySummary {
+    steam_root: String,
+    discovered_installations: usize,
+    stored_games: usize,
+    stored_installations: usize,
+    tracked_executables: usize,
+}
+
+#[cfg(windows)]
+#[tauri::command]
+async fn discover_steam_games(
+    app: tauri::AppHandle,
+    monitor: State<'_, games::process_lifecycle_adapter::ProcessLifecycleMonitor>,
+    sessions: State<'_, games::session_coordinator::GameSessionCoordinator>,
+    steam_root: Option<String>,
+) -> Result<SteamDiscoverySummary, String> {
+    let profiles = load_game_profiles(app.clone()).await?;
+    let config_dir = app.path().app_config_dir().map_err(|error| error.to_string())?;
+    let (store, root, discovered_count) = tauri::async_runtime::spawn_blocking(move || {
+        let root = resolve_steam_root(steam_root)?;
+        let discoveries = games::discovery::GamePlatformProvider::discover_installations(
+            &games::discovery::steam::SteamProvider,
+            &root,
+        ).map_err(|error| error.to_string())?;
+        let discovered_count = discoveries.len();
+        let mut store = load_local_game_store(&config_dir)?;
+        store.merge_steam_scan(discoveries)?;
+        let serialized = serde_json::to_vec_pretty(&store).map_err(|error| error.to_string())?;
+        if serialized.len() as u64 > MAX_LOCAL_GAME_STORE_BYTES {
+            return Err("Lokaler Spielinstallationsspeicher überschreitet das Größenlimit.".into());
+        }
+        write_file_atomically(&config_dir.join("local_game_installations.json"), &serialized)?;
+        Ok::<_, String>((store, root, discovered_count))
+    }).await.map_err(|error| format!("Steam-Erkennung konnte nicht abgeschlossen werden: {error}"))??;
+
+    // Serialize the final runtime filter update with profile mutations. Reload
+    // after the scan so a concurrent profile edit cannot be overwritten by a
+    // stale executable allowlist captured before the filesystem work.
+    let _profile_guard = PROFILE_MUTATION_LOCK.lock().await;
+    let profiles = load_game_profiles(app.clone()).await?;
+    let mut tracked = profiles.iter()
+        .flat_map(|profile| profile.executable_names.iter().cloned())
+        .collect::<Vec<_>>();
+    tracked.extend(store.tracked_executable_names());
+    sessions.update_local_game_store(store.clone())?;
+    monitor.update_executable_names(tracked);
+
+    Ok(SteamDiscoverySummary {
+        steam_root: root.to_string_lossy().into_owned(),
+        discovered_installations: discovered_count,
+        stored_games: store.games.len(),
+        stored_installations: store.installations.len(),
+        tracked_executables: store.tracked_executable_names().len(),
+    })
+}
+
+#[cfg(windows)]
+#[tauri::command]
+fn resolve_active_installed_game(
+    sessions: State<'_, games::session_coordinator::GameSessionCoordinator>,
+) -> Result<games::session_coordinator::ResolvedInstalledGameSession, String> {
+    let target = sessions.resolve_unique_installed_game()?;
+    if !games::process_lifecycle_adapter::process_identity_is_current(
+        target.process_id,
+        target.process_started_at_100ns,
+    ) {
+        return Err("Die erkannte Spielprozess-Identität ist nicht mehr aktuell. Die Spielzuordnung wurde abgebrochen.".into());
+    }
+    Ok(target)
+}
+
 #[tauri::command]
 async fn get_game_profiles(
     app: tauri::AppHandle,
@@ -1265,12 +1378,26 @@ pub fn run() {
                     Vec::new()
                 }
             };
+            let local_game_store = match app.path().app_config_dir() {
+                Ok(config_dir) => match load_local_game_store(&config_dir) {
+                    Ok(store) => store,
+                    Err(error) => {
+                        diagnostics::record("game_discovery", &format!("local_store_rejected; discovered-game matching disabled: {error}"));
+                        games::local_game_store::LocalGameStore::default()
+                    }
+                },
+                Err(error) => {
+                    diagnostics::record("game_discovery", &format!("config_dir_unavailable; discovered-game matching disabled: {error}"));
+                    games::local_game_store::LocalGameStore::default()
+                }
+            };
             // Derive process-monitor targets from the same validated profile set
             // given to the session coordinator. An empty set deliberately keeps
             // automatic matching disabled when persistent configuration is rejected.
-            let executable_names = profiles.iter()
+            let mut executable_names = profiles.iter()
                 .flat_map(|profile| profile.executable_names.iter().cloned())
                 .collect::<Vec<_>>();
+            executable_names.extend(local_game_store.tracked_executable_names());
             let runtime = app.state::<std::sync::Arc<controller::game_event_runtime::GameEventRuntime>>()
                 .inner().clone();
 
@@ -1279,6 +1406,9 @@ pub fn run() {
                 profiles,
             ) {
                 Ok(coordinator) => {
+                    if let Err(error) = coordinator.update_local_game_store(local_game_store.clone()) {
+                        diagnostics::record("game_discovery", &format!("local_store_runtime_rejected:{error}"));
+                    }
                     let observer = coordinator.observer();
                     app.manage(coordinator);
                     match games::process_lifecycle_adapter::ProcessLifecycleMonitor::start_with_observer(
@@ -1371,6 +1501,10 @@ pub fn run() {
         delete_game_profile,
         set_game_audio_capture_consent,
         get_running_game_profile,
+        #[cfg(windows)]
+        discover_steam_games,
+        #[cfg(windows)]
+        resolve_active_installed_game,
         get_running_compatibility_target,
         #[cfg(feature = "fivem-telemetry")]
         is_fivem_running,
@@ -1416,6 +1550,10 @@ pub fn run() {
         delete_game_profile,
         set_game_audio_capture_consent,
         get_running_game_profile,
+        #[cfg(windows)]
+        discover_steam_games,
+        #[cfg(windows)]
+        resolve_active_installed_game,
         get_running_compatibility_target,
         save_game_profile
     ]);

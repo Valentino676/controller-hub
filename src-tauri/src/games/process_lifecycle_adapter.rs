@@ -20,6 +20,8 @@ const PROCESS_SOURCE_ID: &str = "windows.process.snapshot";
 pub struct ProcessIdentity {
     pub pid: u32,
     pub executable: String,
+    /// Full image path read from the same verified process handle as the creation time.
+    pub image_path: String,
     /// Windows FILETIME creation timestamp (100 ns ticks since 1601-01-01).
     /// Together with PID this distinguishes a process from a later PID reuse.
     pub started_at_100ns: u64,
@@ -134,7 +136,7 @@ mod tests {
     use super::*;
 
     fn process(pid: u32, executable: &str) -> ProcessIdentity {
-        ProcessIdentity { pid, executable: executable.into(), started_at_100ns: 1 }
+        ProcessIdentity { pid, executable: executable.into(), image_path: String::new(), started_at_100ns: 1 }
     }
 
     #[test]
@@ -186,6 +188,7 @@ mod tests {
         tracker.update([ProcessIdentity {
             pid: 10,
             executable: "game.exe".into(),
+            image_path: String::new(),
             started_at_100ns: 100,
         }]);
 
@@ -193,17 +196,20 @@ mod tests {
             tracker.update([ProcessIdentity {
                 pid: 10,
                 executable: "game.exe".into(),
+                image_path: String::new(),
                 started_at_100ns: 200,
             }]),
             vec![
                 ProcessLifecycleChange::Exited(ProcessIdentity {
                     pid: 10,
                     executable: "game.exe".into(),
+                    image_path: String::new(),
                     started_at_100ns: 100,
                 }),
                 ProcessLifecycleChange::Started(ProcessIdentity {
                     pid: 10,
                     executable: "game.exe".into(),
+                    image_path: String::new(),
                     started_at_100ns: 200,
                 }),
             ],
@@ -279,6 +285,11 @@ mod tests {
     }
 }
 
+
+#[cfg(windows)]
+pub fn process_identity_is_current(process_id: u32, started_at_100ns: u64) -> bool {
+    windows_source::process_identity_is_current(process_id, started_at_100ns)
+}
 
 #[cfg(windows)]
 mod windows_source {
@@ -407,7 +418,11 @@ mod windows_source {
     }
 
     fn matches_tracked_executable(tracked: &HashSet<String>, executable: &str) -> bool {
-        tracked.iter().any(|pattern| crate::games::profile::executable_matches(pattern, executable))
+        let normalized = executable.to_ascii_lowercase();
+        tracked.contains(&normalized) || tracked.iter().any(|pattern| {
+            (pattern.contains('*') || pattern.contains("xxxx"))
+                && crate::games::profile::executable_matches(pattern, &normalized)
+        })
     }
 
     fn enumerate_processes(tracked: &HashSet<String>) -> Result<Vec<ProcessIdentity>, String> {
@@ -458,6 +473,7 @@ mod windows_source {
                     processes.push(ProcessIdentity {
                         pid: entry.process_id,
                         executable,
+                        image_path: actual_path,
                         started_at_100ns,
                     });
                 }
@@ -627,7 +643,4 @@ pub fn enumerate_running_processes(executable_names: impl IntoIterator<Item = St
     windows_source::snapshot_processes(executable_names)
 }
 
-#[cfg(windows)]
-pub fn process_identity_is_current(process_id: u32, started_at_100ns: u64) -> bool {
-    windows_source::process_identity_is_current(process_id, started_at_100ns)
-}
+
