@@ -248,7 +248,7 @@ mod tests {
         assert!(profile.validate().is_err());
     }
     #[test]
-    fn built_in_gta_profile_does_not_contain_fivem_process_names() {
+    fn built_in_gta_profile_is_adapter_agnostic() {
         let profile = default_profiles().into_iter()
             .find(|profile| profile.id == "gta-v")
             .expect("built-in GTA profile");
