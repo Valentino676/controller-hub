@@ -80,6 +80,7 @@ pub fn scan_process_advisories(tracked_executables: Vec<String>) -> Result<Input
         let notice = [
             "Prozess-Erkennung ist nur ein Hinweis; ein Prozessname beweist keine aktive Ausgabe.".to_string(),
             "Gerätefunde belegen die Präsenz eines virtuellen Geräts oder Busses, aber nicht dessen Zuordnung zu einem bestimmten Spiel.".to_string(),
+            "XInput-Slot-Beobachtungen belegen nur die Sichtbarkeit über die Windows-XInput-API; ein Slot kann physisch oder virtuell sein und beweist keine Spielverwendung.".to_string(),
             device_notice,
             steam_notice,
         ].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ");
