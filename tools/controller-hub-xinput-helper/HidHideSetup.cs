@@ -12,7 +12,13 @@ internal static class HidHideSetup
         if (!File.Exists(installerPath))
             throw new FileNotFoundException("Der mitgelieferte HidHide-Installer fehlt.", installerPath);
 
-        using var stream = File.OpenRead(installerPath);
+        using var stream = HidHideMask.OpenProtectedProgramFilesExecutable(installerPath);
+        VerifyInstaller(stream);
+    }
+
+    private static void VerifyInstaller(Stream stream)
+    {
+        stream.Position = 0;
         var actual = Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();
         if (!CryptographicOperations.FixedTimeEquals(
                 Convert.FromHexString(actual), Convert.FromHexString(ExpectedSha256)))
@@ -33,7 +39,10 @@ internal static class HidHideSetup
             return "HidHide ist bereits installiert und der Filtertreiber antwortet. Controller Hub verwendet die vorhandene Installation.";
         }
 
-        VerifyInstaller(installerPath);
+        // Keep the validated file object locked against replacement/deletion
+        // from hash verification through process creation.
+        using var installerGuard = HidHideMask.OpenProtectedProgramFilesExecutable(installerPath);
+        VerifyInstaller(installerGuard);
 
         var start = new ProcessStartInfo(installerPath)
         {
@@ -90,7 +99,7 @@ internal static class HidHideSetup
         // HidHideCLI is started elevated. Validate the executable and every parent
         // directory immediately before Process.Start; Program Files location alone
         // is not a trust decision.
-        HidHideMask.EnsureProtectedProgramFilesExecutable(executable);
+        using var executableGuard = HidHideMask.OpenProtectedProgramFilesExecutable(executable);
         var start = new ProcessStartInfo(executable)
         {
             UseShellExecute = false,
