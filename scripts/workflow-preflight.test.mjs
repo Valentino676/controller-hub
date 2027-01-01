@@ -577,7 +577,7 @@ public static class ControllerHubAclFixtureIdentity
         }
         catch (Exception exception)
         {
-            throw new InvalidOperationException("Could not launch separate standard-user process through ProcessStartInfo credentials.", exception);
+            throw new InvalidOperationException("Could not launch separate standard-user process through ProcessStartInfo credentials: " + exception.ToString(), exception);
         }
         if (process == null) throw new InvalidOperationException("Windows did not return a standard-user process.");
         lock (Processes) Processes.Add(process.Id, process);
