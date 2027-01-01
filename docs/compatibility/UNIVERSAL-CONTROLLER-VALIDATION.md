@@ -23,7 +23,7 @@ Never collapse these levels into a single "controller detected" or "working" sta
 - [ ] Existing fail-closed routing and process-identity regression tests pass.
 - [ ] Device classifier tests cover Steam Virtual Gamepad, ViGEmBus, reWASD, SCP Virtual Bus, vJoy, generic HID usage, and non-virtual physical DualSense identifiers.
 - [ ] Incomplete enumeration is surfaced as incomplete; it must not be reported as "no conflicts".
-- [ ] Manual output-proof protocol validates request generations, accepts only a unique XInput slot and neutralizes the virtual controller on completion.
+- [ ] Manual output-proof protocol validates request generations, verifies the active HIDMaestro XUSB companion PnP node, accepts only a unique XInput slot and neutralizes the virtual controller on completion.
 - [ ] No diagnostic scan changes drivers, processes, device state, HidHide configuration, or game profiles.
 
 ## Windows hardware matrix
@@ -77,13 +77,14 @@ Remaining work:
 A manual, user-confirmed output challenge is now implemented in the elevated HIDMaestro helper:
 - The user must explicitly trigger it from the Controller Hub conflict-check panel while a compatibility session is running.
 - The UI warns that a short synthetic A/B/X sequence is sent to the virtual controller and must not be run during active gameplay.
-- The helper submits the sequence through the exact HIDMaestro controller instance owned by that session, then queries all four Windows XInput user slots from the helper process.
+- The helper reads the active HIDMaestro controller's public `TransportIndex` and derives the XUSB companion instance ID used by the pinned HIDMaestro.Core 2.4.2 `xbox-360-wired` profile (`SWD\\HIDMAESTRO\\HM_<transport-index>`). It verifies through Configuration Manager that this exact PnP node exists, is started, and has no `DN_HAS_PROBLEM` flag before the challenge; it repeats the check before reporting success.
+- The helper submits the sequence through that same HIDMaestro controller instance, then queries all four Windows XInput user slots from the helper process.
 - One slot must match the complete A/B/X sequence in order. Zero matches is a failed proof; multiple matching slots are ambiguous and fail closed.
 - The virtual controller is returned to neutral in a finally path, including timeout/error paths.
 - The Rust bridge pauses forwarding live HID reports while the short challenge runs, preventing a backlog of queued controller input.
 - The request/response is generation-tagged; late responses cannot satisfy a later diagnostic request.
 
-This gives repeatable evidence that a state sequence submitted through the active Controller Hub HIDMaestro instance is visible through a specific Windows XInput user slot. It is materially stronger than generic slot sampling, but it is not an absolute device-instance identity proof: another middleware layer that mirrors the same virtual output could also expose the sequence. It also does not prove that a particular game consumes the slot.
+This combines two separate observations: the exact HIDMaestro XUSB companion PnP node is present and started, and a controlled state sequence submitted through the corresponding active HIDMaestro controller is visible through one unique Windows XInput slot. The XInput API itself does not return the PnP instance ID for a user slot, so the slot-to-device relation is a controlled temporal correlation, not a direct API-provided identity mapping. Middleware that mirrors the same output can still create ambiguity; multiple matching slots fail closed. The test also does not prove that a particular game consumes the slot.
 
 Remaining validation:
 - Run the challenge on real Windows hardware with the HIDMaestro driver installed.
@@ -95,6 +96,8 @@ Remaining validation:
 ### 3. Steam Input per-game evidence
 
 A Steam process in the ancestry chain is only a launch-path hint. A Steam virtual gamepad in Raw Input is only a device-presence hint.
+
+The official Steamworks `ISteamInput::GetSessionInputConfigurationSettings` API reports the effective controller-configuration settings for the calling game's Steam Input session, and `SteamInputConfigurationLoaded_t` reports configuration-load events. These are game-side Steamworks APIs: Controller Hub cannot call them inside an arbitrary third-party game process. They can provide authoritative evidence only when the game itself (or an explicitly installed, supported game-side integration) exposes the result. See the [ISteamInput API reference](https://partner.steamgames.com/doc/api/ISteamInput) and [Steam Input developer guide](https://partner.steamgames.com/doc/features/steam_controller/getting_started_for_devs).
 
 Required next stage:
 - Correlate a configured game profile with a Steam AppID and an observed launch session where reliable launch metadata exists.
