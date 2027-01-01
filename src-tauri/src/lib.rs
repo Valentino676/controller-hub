@@ -1,5 +1,6 @@
 // Keep updater shutdown and helper lifecycle changes in the signed development release path.
 // Installer hook updates are included in the development release workflow path filter.
+pub mod install_identity;
 mod controller;
 mod diagnostics;
 mod games;

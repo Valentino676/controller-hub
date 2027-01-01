@@ -133,24 +133,28 @@ fn windows_program_files_dirs() -> Result<Vec<std::path::PathBuf>, String> {
 
 #[cfg(target_os = "windows")]
 fn ensure_per_machine_install(app_executable: &std::path::Path) -> Result<(), String> {
+    const VERSION: &str = env!("CARGO_PKG_VERSION");
     let executable = app_executable.canonicalize()
         .map_err(|error| format!("Controller-Hub-Programmdatei konnte nicht aufgelöst werden: {error}"))?;
     if !executable.is_file() {
         return Err("Controller-Hub-Programmdatei ist keine reguläre Datei.".into());
     }
-    let executable = executable.to_string_lossy().to_ascii_lowercase();
-    for directory in windows_program_files_dirs()? {
-        let directory = directory.canonicalize()
-            .map_err(|error| format!("ProgramFiles-Pfad konnte nicht aufgelöst werden: {error}"))?;
-        let mut prefix = directory.to_string_lossy().trim_end_matches(|character| character == '\\' || character == '/').to_ascii_lowercase();
-        prefix.push('\\');
-        if executable.starts_with(&prefix) {
-            return Ok(());
-        }
+
+    let roots = windows_program_files_dirs()?
+        .into_iter()
+        .map(|directory| directory.canonicalize()
+            .map_err(|error| format!("ProgramFiles-Pfad konnte nicht aufgelöst werden: {error}")))
+        .collect::<Result<Vec<_>, _>>()?;
+    if crate::install_identity::is_expected_install_executable(&executable, &roots, VERSION) {
+        return Ok(());
     }
-    Err(
-        "Der erhöhte Controller-Hub-Helper ist nur aus einer geschützten Per-Machine-Installation unter Program Files zulässig. Bitte die aktuelle Benutzerinstallation deinstallieren und den Per-Machine-Installer verwenden.".into()
-    )
+
+    Err(format!(
+        "Der erhöhte Controller-Hub-Helper ist nur aus der exakten {}-Per-Machine-Installation zulässig. Erwartet wird '{}\\{}'. Bitte installiere den passenden Stable-/Dev-Kanal mit dem Per-Machine-Installer.",
+        crate::install_identity::product_directory_for_version(VERSION),
+        crate::install_identity::product_directory_for_version(VERSION),
+        crate::install_identity::APP_EXECUTABLE_NAME
+    ))
 }
 
 #[cfg(target_os = "windows")]
