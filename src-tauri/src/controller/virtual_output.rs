@@ -844,9 +844,24 @@ function Assert-NoUntrustedDirectoryWriters([string]$path, [switch]$AllowCreateD
         # the new ControllerHub directory is Administrators, not an untrusted user.
         $trustedCreatorOwner = $sid -eq 'S-1-3-0' -and
             (($rule.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly) -ne 0)
+        # Windows ProgramData can expose this exact Users ACE (GENERIC_WRITE
+        # mapped to 0x116) on the parent directory. It permits ordinary
+        # ProgramData entry creation, but is accepted only for the canonical
+        # CommonApplicationData parent check; protected child directories are
+        # always checked without this exception.
+        $isDefaultProgramDataUsersAce = $AllowCreateDirectories -and
+            $sid -eq 'S-1-5-32-545' -and
+            [int]$rule.FileSystemRights -eq 278 -and
+            $rule.InheritanceFlags -eq [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -and
+            $rule.PropagationFlags -eq [System.Security.AccessControl.PropagationFlags]::None -and
+            [string]::Equals(
+                [System.IO.Path]::GetFullPath($path).TrimEnd('\'),
+                [System.IO.Path]::GetFullPath([Environment]::GetFolderPath([Environment+SpecialFolder]::CommonApplicationData)).TrimEnd('\'),
+                [System.StringComparison]::OrdinalIgnoreCase)
         if ($rule.AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Allow -and
             $sid -notin $trustedWriters -and
             -not $trustedCreatorOwner -and
+            -not $isDefaultProgramDataUsersAce -and
             (($rule.FileSystemRights -band $forbidden) -ne 0)) {
             throw "Protected directory has an untrusted write-capable ACE: $path ($sid; rights=$($rule.FileSystemRights); mask=$([int]$rule.FileSystemRights); inherited=$($rule.IsInherited); inheritance=$($rule.InheritanceFlags); propagation=$($rule.PropagationFlags))"
         }
@@ -1497,9 +1512,24 @@ function Assert-NoUntrustedDirectoryWriters([string]$path, [switch]$AllowCreateD
         # the new ControllerHub directory is Administrators, not an untrusted user.
         $trustedCreatorOwner = $sid -eq 'S-1-3-0' -and
             (($rule.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly) -ne 0)
+        # Windows ProgramData can expose this exact Users ACE (GENERIC_WRITE
+        # mapped to 0x116) on the parent directory. It permits ordinary
+        # ProgramData entry creation, but is accepted only for the canonical
+        # CommonApplicationData parent check; protected child directories are
+        # always checked without this exception.
+        $isDefaultProgramDataUsersAce = $AllowCreateDirectories -and
+            $sid -eq 'S-1-5-32-545' -and
+            [int]$rule.FileSystemRights -eq 278 -and
+            $rule.InheritanceFlags -eq [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -and
+            $rule.PropagationFlags -eq [System.Security.AccessControl.PropagationFlags]::None -and
+            [string]::Equals(
+                [System.IO.Path]::GetFullPath($path).TrimEnd('\'),
+                [System.IO.Path]::GetFullPath([Environment]::GetFolderPath([Environment+SpecialFolder]::CommonApplicationData)).TrimEnd('\'),
+                [System.StringComparison]::OrdinalIgnoreCase)
         if ($rule.AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Allow -and
             $sid -notin $trustedWriters -and
             -not $trustedCreatorOwner -and
+            -not $isDefaultProgramDataUsersAce -and
             (($rule.FileSystemRights -band $forbidden) -ne 0)) {
             throw "Protected directory has an untrusted write-capable ACE: $path ($sid; rights=$($rule.FileSystemRights); mask=$([int]$rule.FileSystemRights); inherited=$($rule.IsInherited); inheritance=$($rule.InheritanceFlags); propagation=$($rule.PropagationFlags))"
         }
