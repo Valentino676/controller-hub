@@ -441,6 +441,42 @@ try {
         throw 'Protect-Directory changed the owner of a rejected pre-created directory.'
     }
 
+    # Deterministically race the existence check: Test-Path reports "missing"
+    # only after an untrusted process has created the target with a Users owner.
+    # Directory.CreateDirectory then observes the attacker's directory, which
+    # Protect-Directory must reject before applying its trusted ACL.
+    $racePath = Join-Path $testDirectory 'RacedControllerHub'
+    $script:programDataRacePath = $racePath
+    $script:programDataRaceInjected = $false
+    function Test-Path {
+        param([string]$LiteralPath)
+        if (-not $script:programDataRaceInjected -and
+            [string]::Equals($LiteralPath, $script:programDataRacePath, [System.StringComparison]::OrdinalIgnoreCase)) {
+            $script:programDataRaceInjected = $true
+            [System.IO.Directory]::CreateDirectory($LiteralPath) | Out-Null
+            $raceAcl = New-Object System.Security.AccessControl.DirectorySecurity
+            $raceAcl.SetAccessRuleProtection($true, $false)
+            $raceAcl.SetOwner($users)
+            $raceAcl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new(
+                $users, [System.Security.AccessControl.FileSystemRights]::FullControl,
+                [System.Security.AccessControl.AccessControlType]::Allow)) | Out-Null
+            Microsoft.PowerShell.Security\Set-Acl -LiteralPath $LiteralPath -AclObject $raceAcl
+            return $false
+        }
+        Microsoft.PowerShell.Management\Test-Path -LiteralPath $LiteralPath
+    }
+    $rejected = $false
+    try { Protect-Directory $racePath } catch { $rejected = $true }
+    Remove-Item Function:\Test-Path -ErrorAction SilentlyContinue
+    if (-not $script:programDataRaceInjected -or -not $rejected) {
+        throw 'A directory created between the existence check and CreateDirectory was not rejected.'
+    }
+    $raceOwnerAfter = (Get-Acl -LiteralPath $racePath).GetOwner(
+        [System.Security.Principal.SecurityIdentifier]).Value
+    if ($raceOwnerAfter -ne $users.Value) {
+        throw 'The ProgramData creation-race fixture did not retain its untrusted owner.'
+    }
+
     # A junction in the validated parent chain must be rejected. Removing the
     # rejected junction must not remove or alter its target.
     $junctionTarget = Join-Path $testDirectory 'junction-target'
