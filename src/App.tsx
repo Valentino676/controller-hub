@@ -186,7 +186,7 @@ export default function App() {
   const refreshInputEnvironment = async () => {
     if (inputEnvironmentBusy) return;
     setInputEnvironmentBusy(true);
-    try { setInputEnvironment(await invoke("get_input_environment_report")); }
+    try { setInputEnvironment(await invoke<{ scanComplete: boolean; observations: { name: string; executable: string; interpretation: string }[]; notice: string }>("get_input_environment_report")); }
     catch (error) { setInputEnvironment({ scanComplete: false, observations: [], notice: "Prüfung fehlgeschlagen: " + String(error) }); }
     finally { setInputEnvironmentBusy(false); }
   };
