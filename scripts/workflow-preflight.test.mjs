@@ -566,7 +566,6 @@ public static class ControllerHubAclFixtureIdentity
             Password = securePassword,
             LoadUserProfile = true,
             UseShellExecute = false,
-            CreateNoWindow = true,
             WorkingDirectory = Environment.SystemDirectory
         };
 
