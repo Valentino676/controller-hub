@@ -993,6 +993,28 @@ function Open-TrustedSourcePath([string]$path, [string]$appPath) {
         $fullPath, [System.IO.FileMode]::Open,
         [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)
     try {
+        if (-not ('ControllerHubNativePath' -as [type])) {
+            Add-Type -TypeDefinition @'
+using System.Text;
+using Microsoft.Win32.SafeHandles;
+using System.Runtime.InteropServices;
+public static class ControllerHubNativePath {
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    public static extern uint GetFinalPathNameByHandleW(
+        SafeFileHandle hFile, StringBuilder path, uint pathLength, uint flags);
+}
+'@
+        }
+        $handlePathBuffer = [System.Text.StringBuilder]::new(32768)
+        $handlePathLength = [ControllerHubNativePath]::GetFinalPathNameByHandleW(
+            $sourceGuard.SafeFileHandle, $handlePathBuffer, [uint32]$handlePathBuffer.Capacity, 0)
+        if ($handlePathLength -eq 0 -or $handlePathLength -ge $handlePathBuffer.Capacity) {
+            throw 'Could not resolve the opened helper source handle to its final path.'
+        }
+        $handlePath = Normalize-WindowsPath $handlePathBuffer.ToString()
+        if (-not [string]::Equals($handlePath, $fullPath, [System.StringComparison]::OrdinalIgnoreCase)) {
+            throw 'Opened helper source handle does not resolve to the expected install path.'
+        }
         foreach ($candidatePath in @($fullPath, $fullAppPath)) {
             $currentPath = $candidatePath
             while ($true) {
