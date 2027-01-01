@@ -345,9 +345,13 @@ test('elevated operations require a protected per-machine installation', () => {
   assert.ok(directoryGuardStart >= 0 && parentGuardStart > directoryGuardStart &&
     protectDirectoryStart > parentGuardStart,
     'production ProgramData ACL guard function declarations must be present in order');
-  // Slice by function declarations rather than newline sequences: Windows Git checkouts
-  // may normalize the embedded Rust raw-string source to CRLF.
-  const programDataAclGuards = virtualOutput.slice(directoryGuardStart, protectDirectoryStart);
+  const protectDirectoryEnd = virtualOutput.indexOf(
+    'function Normalize-WindowsPath([string]$path) {', protectDirectoryStart);
+  assert.ok(protectDirectoryEnd > protectDirectoryStart,
+    'initial staging Protect-Directory function must be present');
+  // Include Protect-Directory itself: the integration fixture calls the
+  // production function to test pre-creation and check-to-create races.
+  const programDataAclGuards = virtualOutput.slice(directoryGuardStart, protectDirectoryEnd);
   const recoveryDirectoryGuardStart = virtualOutput.indexOf(
     'function Assert-NoUntrustedDirectoryWriters([string]$path, [switch]$AllowCreateDirectories) {',
     protectDirectoryStart);
@@ -359,8 +363,12 @@ test('elevated operations require a protected per-machine installation', () => {
     recoveryParentGuardStart > recoveryDirectoryGuardStart &&
     recoveryProtectDirectoryStart > recoveryParentGuardStart,
     'recovery ProgramData ACL guard function declarations must be present in order');
+  const recoveryProtectDirectoryEnd = virtualOutput.indexOf(
+    'function Assert-NotReparseFile([string]$path) {', recoveryProtectDirectoryStart);
+  assert.ok(recoveryProtectDirectoryEnd > recoveryProtectDirectoryStart,
+    'recovery Protect-Directory function must be present');
   const recoveryProgramDataAclGuards = virtualOutput.slice(
-    recoveryDirectoryGuardStart, recoveryProtectDirectoryStart);
+    recoveryDirectoryGuardStart, recoveryProtectDirectoryEnd);
   const aclIntegrationScript = `$ErrorActionPreference = 'Stop'
 Import-Module Microsoft.PowerShell.Security -ErrorAction Stop
 ${programDataAclGuards}
