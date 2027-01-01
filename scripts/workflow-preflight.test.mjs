@@ -249,6 +249,9 @@ test('elevated operations require a protected per-machine installation', () => {
   const virtualOutput = readFileSync(resolve('src-tauri/src/controller/virtual_output.rs'), 'utf8');
   const helper = readFileSync(resolve('tools/controller-hub-xinput-helper/HidHideMask.cs'), 'utf8');
   const program = readFileSync(resolve('tools/controller-hub-xinput-helper/Program.cs'), 'utf8');
+  const helperBuildAction = readFileSync(resolve('.github/actions/build-xinput-helper/action.yml'), 'utf8');
+  assert.match(helperBuildAction, /Get-FileHash -Path \$helper[\s\S]*?Get-FileHash -Path \$stagedHelper/);
+  assert.match(helperBuildAction, /& \$stagedHelper --self-test[\s\S]*?Published self-contained Controller Hub XInput helper self-tests failed/);
   assert.match(config, /"installMode":\s*"perMachine"/);
   assert.match(virtualOutput, /ensure_per_machine_install/);
   assert.match(virtualOutput, /data1: 0x6D809377/);
