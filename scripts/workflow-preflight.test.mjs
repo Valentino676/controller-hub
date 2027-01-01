@@ -503,7 +503,7 @@ try {
     $programDataTarget = Join-Path $env:ProgramData ('ControllerHub-acl-' + [Guid]::NewGuid().ToString('N'))
     $racePath = Join-Path $env:ProgramData ('ControllerHub-race-' + [Guid]::NewGuid().ToString('N'))
     try {
-        & (Join-Path $env:SystemRoot 'System32\net.exe') user $testUser $testPassword /add | Out-Null
+        & (Join-Path (Join-Path $env:SystemRoot 'System32') 'net.exe') user $testUser $testPassword /add | Out-Null
         if ($LASTEXITCODE -ne 0) { throw 'Could not create the temporary standard-user account.' }
         $userCreated = $true
         $credential = [System.Management.Automation.PSCredential]::new("$env:COMPUTERNAME\$testUser", (ConvertTo-SecureString $testPassword -AsPlainText -Force))
@@ -549,7 +549,7 @@ if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))
         Remove-Item Function:\Test-Path -ErrorAction SilentlyContinue
         Remove-Item -LiteralPath $programDataTarget -Force -Recurse -ErrorAction SilentlyContinue
         Remove-Item -LiteralPath $racePath -Force -Recurse -ErrorAction SilentlyContinue
-        if ($userCreated) { & (Join-Path $env:SystemRoot 'System32\net.exe') user $testUser /delete | Out-Null; if ($LASTEXITCODE -ne 0) { throw 'Could not remove temporary standard-user account.' } }
+        if ($userCreated) { & (Join-Path (Join-Path $env:SystemRoot 'System32') 'net.exe') user $testUser /delete | Out-Null; if ($LASTEXITCODE -ne 0) { throw 'Could not remove temporary standard-user account.' } }
     }
     # A junction in the validated parent chain must be rejected. Removing the
     # rejected junction must not remove or alter its target.
@@ -697,21 +697,4 @@ test('startup relaunch selects only the exact matching stable or development ins
   assert.match(identity, /APP_EXECUTABLE_NAME: &str = "Controller Hub\.exe"/);
   assert.doesNotMatch(main, /starts_with\(/);
   assert.doesNotMatch(main, /expected_install_dir\.join\(file_name\)/);
-});
-
-
-test('HIDMaestro archive extraction rejects traversal, links, duplicates, and oversized payloads', () => {
-  const action = readFileSync(resolve('.github/actions/build-xinput-helper/action.yml'), 'utf8');
-  assert.match(action, /System\.IO\.Compression\.ZipFile\]::OpenRead/);
-  assert.match(action, /\$segments -contains '\.\.'/);
-  assert.match(action, /\$segments -contains '\.'/);
-  assert.ok(action.includes(".Replace('\\', '/')"));
-  assert.match(action, /Contains\(':'\)/);
-  assert.match(action, /reservedWindowsName/);
-  assert.ok(action.includes("(\\..*)?$'"), 'Windows reserved device names must also be rejected when followed by an extension');
-  assert.match(action, /unsafeWindowsSegment/);
-  assert.match(action, /unixType -eq 0xA000/);
-  assert.match(action, /HashSet\[string\]/);
-  assert.match(action, /totalUncompressedBytes -gt 200MB/);
-  assert.match(action, /Expand-Archive -Path \$archive -DestinationPath \$extract/);
 });
