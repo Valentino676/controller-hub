@@ -587,8 +587,11 @@ public static class ControllerHubAclFixtureIdentity
         if (!CreateProcessWithLogonW(user, domain, password, LOGON_WITH_PROFILE,
                 powershell, command, 0x08000000, IntPtr.Zero, Environment.SystemDirectory,
                 ref startup, out PROCESS_INFORMATION pi))
-            throw new Win32Exception(Marshal.GetLastWin32Error(),
-                "Could not launch separate standard-user process with CreateProcessWithLogonW.");
+        {
+            var error = Marshal.GetLastWin32Error();
+            throw new Win32Exception(error,
+                "Could not launch separate standard-user process with CreateProcessWithLogonW (Win32 " + error + ").");
+        }
         CloseHandle(pi.hThread);
         return pi.hProcess;
     }
