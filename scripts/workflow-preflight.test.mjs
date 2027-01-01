@@ -585,7 +585,8 @@ public static class ControllerHubAclFixtureIdentity
         using (token) {
             var startup = new STARTUPINFO();
             startup.cb = Marshal.SizeOf<STARTUPINFO>();
-            var command = new StringBuilder(((char)34) + Environment.ExpandEnvironmentVariables("%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe") +
+            var powershell = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+            var command = new StringBuilder(((char)34) + powershell +
                 ((char)34) + " -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " + encodedCommand);
             if (!CreateProcessWithTokenW(token, 0, null, command, 0x08000000,
                     IntPtr.Zero, Environment.SystemDirectory, ref startup, out PROCESS_INFORMATION pi))
