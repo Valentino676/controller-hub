@@ -1,6 +1,6 @@
 # Universal Controller Compatibility – Validation Plan
 
-This document is the acceptance checklist for PR #67. It deliberately separates automated evidence from observations that require a Windows machine, installed drivers, a physical DualSense, or a real game.
+This document is the acceptance checklist for PR #67. It separates automated evidence from observations that require a Windows machine, installed drivers, a physical DualSense, or a real game.
 
 ## Evidence levels
 
@@ -21,7 +21,7 @@ Never collapse these levels into a single "controller detected" or "working" sta
 - [ ] Windows-target build compiles the Raw Input and SetupAPI inventory.
 - [ ] Frontend build and TypeScript checks pass.
 - [ ] Existing fail-closed routing and process-identity regression tests pass.
-- [ ] Device classifier tests cover Steam Virtual Gamepad, ViGEmBus, reWASD, SCP Virtual Bus, vJoy, HidHide, HIDMaestro, and non-virtual physical DualSense identifiers.
+- [ ] Device classifier tests cover Steam Virtual Gamepad, ViGEmBus, reWASD, SCP Virtual Bus, vJoy, generic HID usage, and non-virtual physical DualSense identifiers.
 - [ ] Incomplete enumeration is surfaced as incomplete; it must not be reported as "no conflicts".
 - [ ] No diagnostic scan changes drivers, processes, device state, HidHide configuration, or game profiles.
 
@@ -40,18 +40,33 @@ Record the Windows build, Controller Hub commit, driver version, connection mode
 | DS4Windows | Test each available output driver mode separately | Process advisory, selected driver presence, virtual device state, in-game input | NOT RUN |
 | BetterJoy | Test with a supported controller and active virtual output | Process advisory, driver evidence, virtual device state, in-game input | NOT RUN |
 | SCP Virtual Bus | Driver installed and virtual output enabled | Service/device presence and OS-visible changing state | NOT RUN |
-| vJoy | vJoy device enabled | Device presence and changing joystick state; do not classify it as XInput without a separate XInput observation | NOT RUN |\n| HIDMaestro USB/IP | HIDMaestro virtual controller created with USB/IP backend | HIDMaestro-specific USB/IP filter/device evidence; distinguish from a generic usbip-win2 installation; changing OS-visible state and in-game input | NOT RUN |
+| vJoy | vJoy device enabled | Device presence and changing joystick state; do not classify it as XInput without a separate XInput observation | NOT RUN |
+| HIDMaestro USB/IP | HIDMaestro virtual controller created with USB/IP backend | Validate the existing HIDMaestro helper/driver lifecycle and observe the actual OS-visible device and changing state; do not infer HIDMaestro from generic USB/IP identifiers | NOT RUN |
 | Multiple devices | Physical DualSense plus at least one virtual controller | No accidental device conflation; deterministic routing and clear diagnostics | NOT RUN |
 | Failure / recovery | Unplug, disable virtual output, restart app, then reconnect | Stale state cleared; no false positive; no automatic destructive recovery | NOT RUN |
 
-## Required implementation follow-ups
+## Current implementation boundaries
+
+### Process and device inventory
+
+The manual diagnostic currently reports:
+- Known companion processes as process advisories only.
+- Steam Virtual Gamepad presence through its Raw Input VID/PID.
+- Generic HID joystick/gamepad usages as unclassified device presence.
+- SetupAPI service/hardware-ID matches for ViGEmBus, reWASD, SCP Virtual Bus and vJoy.
+- Windows XInput user-slot visibility and short state-change sampling.
+
+The new SetupAPI inventory does **not** classify HidHide or HIDMaestro. Their existing integrations are separate and remain in the XInput helper lifecycle:
+- HidHide uses the existing official CLI integration, protected recovery journal, application allowlisting and restoration logic.
+- HIDMaestro uses the existing SDK/helper integration and its explicit driver lifecycle.
+
+The diagnostic inventory must not duplicate those integrations using guessed service names or hardware identifiers. Process presence, driver/device presence, XInput API visibility and active input delivery remain separate evidence levels.
 
 ### 1. Broader device inventory
 
-The Windows inventory now reports generic HID joystick/gamepad usages without claiming they are virtual, and adds service/hardware-ID matches for HidHide, HIDMaestro, SCP Virtual Bus and vJoy alongside the existing Steam, ViGEmBus and reWASD checks. HidHide is classified as a HID filter, not a virtual gamepad. HIDMaestro is checked through its specific `root\\HIDMaestro` device marker and `HIDMaestroUsbipFilter` service; generic `usbip2_ude` alone is deliberately not treated as proof of HIDMaestro.
-
 Remaining work:
-- Validate these signatures on real installations and add provider identifiers only when confirmed from device metadata or vendor documentation.\n- For HidHide, separately query its documented read-only status interface before claiming cloak is active; current inventory only confirms driver/device presence. Never change its whitelist, blacklist or active setting during a diagnostic scan.\n- For HIDMaestro, cover both UMDF2 and USB/IP backends. Do not mistake a generic usbip-win2 installation for HIDMaestro.
+- Add further virtual controller drivers only from verified vendor/service/hardware identifiers.
+- Validate existing identifiers on real installations.
 - Distinguish device instance presence from active virtual gamepad presence.
 - Keep unknown devices visible as unclassified evidence, never as a confirmed conflict.
 - Treat missing registry properties as unknown; do not silently infer that a device is absent.
@@ -61,7 +76,7 @@ Remaining work:
 The existing DualSense receive and pipe-write counters measure upstream input and transport only. They are not proof that Windows exposes a changing virtual XInput state.
 
 Required next stage:
-- Add a bounded, opt-in or manual Windows XInput observation while a Controller Hub virtual-output session is active.
+- Add a bounded, manual Windows input observation while a Controller Hub virtual-output session is active.
 - Record baseline and changing state observations with a short timeout and no raw input persistence.
 - Separate "XInput slot/device visible", "state changed during controlled input", and "game consumed input".
 - Do not use a fixed slot assumption; inspect all supported user slots and identify ambiguous/multiple devices.
