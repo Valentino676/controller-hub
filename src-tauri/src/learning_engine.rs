@@ -14,7 +14,9 @@ use std::time::Instant;
 
 pub const MAX_PENDING_OBSERVATIONS: usize = 64;
 const MAX_EVENT_TYPE_BYTES: usize = 96;
-pub const MAX_MODEL_ENTRIES: usize = 64;
+pub const MAX_LEGACY_MODEL_ENTRIES: usize = 64;
+pub const MAX_GAME_MODEL_ENTRIES: usize = 64;
+pub const MAX_MODEL_ENTRIES: usize = MAX_LEGACY_MODEL_ENTRIES + MAX_GAME_MODEL_ENTRIES;
 pub const MAX_BATCH_SIZE: usize = 8;
 pub const MAX_ENGINE_RAM_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_STORE_BYTES: usize = 64 * 1024;
@@ -172,6 +174,9 @@ pub struct LearningProposal {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 struct ModelEntry {
+    /// None is reserved for isolated pre-v3 legacy aggregates.
+    #[serde(default)]
+    game_partition_key: Option<u64>,
     event_key: u64,
     total_samples: u32,
     successful_samples: u32,
@@ -189,12 +194,13 @@ pub struct LearningStore {
 
 impl Default for LearningStore {
     fn default() -> Self {
-        Self { schema_version: 2, entries: Vec::with_capacity(MAX_MODEL_ENTRIES) }
+        Self { schema_version: 3, entries: Vec::with_capacity(MAX_MODEL_ENTRIES) }
     }
 }
 
 #[derive(Debug, Clone, Copy)]
 struct Observation {
+    game_partition_key: Option<u64>,
     event_key: u64,
     confidence: f32,
     applied_intensity: f32,
@@ -401,7 +407,20 @@ impl LearningIngress {
     /// Haptic Intelligence produced a quality-scored outcome. Pass only the
     /// normalized event type and effective confidence; raw payloads, IDs and
     /// source telemetry are intentionally not accepted or persisted.
+    /// Legacy unscoped observations remain isolated from all game-specific models.
     pub fn submit(&self, event_type: &str, effective_confidence: f32, outcome: HapticOutcome) -> SubmitResult {
+        self.submit_partitioned(None, event_type, effective_confidence, outcome)
+    }
+
+    /// Submit only with a non-zero partition key derived from a trusted accepted game identity.
+    pub fn submit_for_game(&self, game_partition_key: u64, event_type: &str, effective_confidence: f32, outcome: HapticOutcome) -> SubmitResult {
+        if game_partition_key == 0 {
+            return SubmitResult::InvalidEvent;
+        }
+        self.submit_partitioned(Some(game_partition_key), event_type, effective_confidence, outcome)
+    }
+
+    fn submit_partitioned(&self, game_partition_key: Option<u64>, event_type: &str, effective_confidence: f32, outcome: HapticOutcome) -> SubmitResult {
         match self.state.load(Ordering::Acquire) {
             STATE_DISABLED => return SubmitResult::Disabled,
             STATE_PAUSED_BY_BUDGET => return SubmitResult::Paused,
@@ -427,6 +446,7 @@ impl LearningIngress {
         }
 
         let observation = Observation {
+            game_partition_key,
             event_key: stable_event_key(event_type),
             confidence: effective_confidence,
             applied_intensity: outcome.applied_intensity,
@@ -644,7 +664,16 @@ impl LearningEngine {
     }
 
     pub fn proposal(&self, event_key: u64) -> Option<LearningProposal> {
-        let entry = self.store.entries.iter().find(|entry| entry.event_key == event_key)?;
+        self.proposal_in_partition(None, event_key)
+    }
+
+    pub fn proposal_for_game(&self, game_partition_key: u64, event_key: u64) -> Option<LearningProposal> {
+        if game_partition_key == 0 { return None; }
+        self.proposal_in_partition(Some(game_partition_key), event_key)
+    }
+
+    fn proposal_in_partition(&self, game_partition_key: Option<u64>, event_key: u64) -> Option<LearningProposal> {
+        let entry = self.store.entries.iter().find(|entry| entry.game_partition_key == game_partition_key && entry.event_key == event_key)?;
         if entry.successful_samples < MIN_SUCCESSFUL_SAMPLES
             || entry.quality_ema < MIN_POSITIVE_FEEDBACK
         {
@@ -674,8 +703,13 @@ impl LearningEngine {
         }
         let parsed: LearningStore =
             serde_json::from_slice(bytes).map_err(|_| "learning store is invalid")?;
-        if parsed.schema_version != 2 || parsed.entries.len() > MAX_MODEL_ENTRIES {
+        if !matches!(parsed.schema_version, 2 | 3) || parsed.entries.len() > MAX_MODEL_ENTRIES {
             return Err("learning store schema or entry count is unsupported");
+        }
+        let legacy_count = parsed.entries.iter().filter(|entry| entry.game_partition_key.is_none()).count();
+        let game_count = parsed.entries.len().saturating_sub(legacy_count);
+        if legacy_count > MAX_LEGACY_MODEL_ENTRIES || game_count > MAX_GAME_MODEL_ENTRIES {
+            return Err("learning store exceeds a partition entry limit");
         }
         for (index, entry) in parsed.entries.iter().enumerate() {
             if entry.total_samples == 0
@@ -686,12 +720,16 @@ impl LearningEngine {
                 || !(0.0..=10_000.0).contains(&entry.latency_ema_ms)
                 || !entry.successful_intensity_ema.is_finite()
                 || !(0.0..=1.0).contains(&entry.successful_intensity_ema)
-                || parsed.entries[..index].iter().any(|other| other.event_key == entry.event_key)
+                || parsed.entries[..index].iter().any(|other| other.game_partition_key == entry.game_partition_key && other.event_key == entry.event_key)
             {
                 return Err("learning store contains invalid model data");
             }
         }
-        self.store = parsed;
+        let mut migrated = parsed;
+        // Schema-v2 entries have no game identity. Keep them in the legacy-only
+        // partition; never guess which game owns historical aggregates.
+        migrated.schema_version = 3;
+        self.store = migrated;
         Ok(())
     }
 
@@ -708,10 +746,14 @@ impl LearningEngine {
     }
 
     fn update_model(&mut self, observation: Observation) {
-        let index = match self.store.entries.iter().position(|entry| entry.event_key == observation.event_key) {
+        let index = match self.store.entries.iter().position(|entry| entry.game_partition_key == observation.game_partition_key && entry.event_key == observation.event_key) {
             Some(index) => index,
-            None if self.store.entries.len() < MAX_MODEL_ENTRIES => {
+            None if match observation.game_partition_key {
+                None => self.store.entries.iter().filter(|entry| entry.game_partition_key.is_none()).count() < MAX_LEGACY_MODEL_ENTRIES,
+                Some(_) => self.store.entries.iter().filter(|entry| entry.game_partition_key.is_some()).count() < MAX_GAME_MODEL_ENTRIES,
+            } => {
                 self.store.entries.push(ModelEntry {
+                    game_partition_key: observation.game_partition_key,
                     event_key: observation.event_key,
                     total_samples: 0,
                     successful_samples: 0,
@@ -752,6 +794,20 @@ impl LearningEngine {
             Err(poisoned) => poisoned.into_inner().clear(),
         }
     }
+}
+
+/// Stable, domain-separated key for a canonical game ID. The caller must
+/// establish trust/verification before requesting this partition key.
+pub fn stable_game_partition_key(game_id: &str) -> Option<u64> {
+    if game_id.is_empty() || game_id.len() > 64
+        || !game_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-')
+    { return None; }
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in b"controller-hub.game-partition.v1:".iter().chain(game_id.as_bytes()) {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    (hash != 0).then_some(hash)
 }
 
 pub fn stable_event_key(event_type: &str) -> u64 {
@@ -1043,6 +1099,43 @@ mod tests {
     }
 
     #[test]
+    fn maximum_partitioned_store_round_trips_within_storage_limit() {
+        let mut engine = LearningEngine::new();
+        for event_key in 1..=MAX_LEGACY_MODEL_ENTRIES as u64 {
+            engine.update_model(Observation {
+                game_partition_key: None,
+                event_key,
+                confidence: 0.9,
+                applied_intensity: 0.5,
+                quality_score: 1.0,
+                dispatch_latency_ms: 3.0,
+                positive_confirmation: true,
+            });
+        }
+        for event_key in 1_001..=1_000 + MAX_GAME_MODEL_ENTRIES as u64 {
+            engine.update_model(Observation {
+                game_partition_key: Some(42),
+                event_key,
+                confidence: 0.9,
+                applied_intensity: 0.5,
+                quality_score: 1.0,
+                dispatch_latency_ms: 3.0,
+                positive_confirmation: true,
+            });
+        }
+
+        assert_eq!(engine.store.entries.len(), MAX_MODEL_ENTRIES);
+        let bytes = engine.export_store().expect("maximum model store must fit the storage limit");
+        assert!(bytes.len() <= MAX_STORE_BYTES);
+
+        let mut restored = LearningEngine::new();
+        restored.import_store(&bytes).unwrap();
+        assert_eq!(restored.store.entries.len(), MAX_MODEL_ENTRIES);
+        assert_eq!(restored.store.entries.iter().filter(|entry| entry.game_partition_key.is_none()).count(), MAX_LEGACY_MODEL_ENTRIES);
+        assert_eq!(restored.store.entries.iter().filter(|entry| entry.game_partition_key.is_some()).count(), MAX_GAME_MODEL_ENTRIES);
+    }
+
+    #[test]
     fn cpu_peak_window_includes_all_twenty_one_100ms_buckets() {
         let mut monitor = WorkerCpuMonitor::default();
         // At 2.05 s the trailing 2 s overlaps bucket 0 through bucket 20.
@@ -1095,5 +1188,120 @@ mod tests {
     fn engine_owned_memory_stays_well_below_the_limit() {
         let (engine, _) = LearningEngine::new_with_ingress();
         assert!(engine.estimated_memory_bytes() < MAX_ENGINE_RAM_BYTES);
+    }
+
+    #[test]
+    fn game_partition_keeps_identical_event_types_independent() {
+        let mut engine = LearningEngine::new();
+        let event_key = stable_event_key("player.damage");
+        for _ in 0..MIN_SUCCESSFUL_SAMPLES {
+            engine.update_model(Observation {
+                game_partition_key: Some(101),
+                event_key,
+                confidence: 1.0,
+                applied_intensity: 0.45,
+                quality_score: 1.0,
+                dispatch_latency_ms: 3.0,
+                positive_confirmation: true,
+            });
+            engine.update_model(Observation {
+                game_partition_key: Some(202),
+                event_key,
+                confidence: 1.0,
+                applied_intensity: 0.85,
+                quality_score: 1.0,
+                dispatch_latency_ms: 7.0,
+                positive_confirmation: true,
+            });
+        }
+        assert_eq!(engine.store.entries.len(), 2);
+        assert!(engine.proposal_for_game(101, event_key).is_some());
+        assert!(engine.proposal_for_game(202, event_key).is_some());
+        assert!(engine.proposal(event_key).is_none());
+        assert_ne!(
+            engine.proposal_for_game(101, event_key).unwrap().suggested_intensity,
+            engine.proposal_for_game(202, event_key).unwrap().suggested_intensity,
+        );
+    }
+
+    #[test]
+    fn full_legacy_store_does_not_block_bounded_game_models() {
+        let mut engine = LearningEngine::new();
+        let entries: Vec<_> = (1u64..=MAX_LEGACY_MODEL_ENTRIES as u64)
+            .map(|event_key| serde_json::json!({
+                "eventKey": event_key,
+                "totalSamples": 20,
+                "successfulSamples": 20,
+                "qualityEma": 0.95,
+                "latencyEmaMs": 4.0,
+                "successfulIntensityEma": 0.5
+            }))
+            .collect();
+        let legacy = serde_json::json!({ "schemaVersion": 2, "entries": entries });
+        engine.import_store(&serde_json::to_vec(&legacy).unwrap()).unwrap();
+
+        engine.update_model(Observation {
+            game_partition_key: Some(77),
+            event_key: 9001,
+            confidence: 0.9,
+            applied_intensity: 0.5,
+            quality_score: 1.0,
+            dispatch_latency_ms: 2.0,
+            positive_confirmation: true,
+        });
+
+        assert_eq!(engine.store.entries.len(), MAX_LEGACY_MODEL_ENTRIES + 1);
+        assert_eq!(engine.store.entries.iter().filter(|entry| entry.game_partition_key.is_none()).count(), MAX_LEGACY_MODEL_ENTRIES);
+        assert_eq!(engine.store.entries.iter().filter(|entry| entry.game_partition_key.is_some()).count(), 1);
+        assert!(engine.proposal(1).is_some());
+        assert!(engine.proposal_for_game(77, 9001).is_none());
+    }
+
+    #[test]
+    fn legacy_schema_two_entries_stay_unscoped_after_migration() {
+        let mut engine = LearningEngine::new();
+        let legacy = serde_json::json!({
+            "schemaVersion": 2,
+            "entries": [{
+                "eventKey": stable_event_key("player.damage"),
+                "totalSamples": 20,
+                "successfulSamples": 20,
+                "qualityEma": 0.95,
+                "latencyEmaMs": 4.0,
+                "successfulIntensityEma": 0.5
+            }]
+        });
+        engine.import_store(&serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let event_key = stable_event_key("player.damage");
+        assert!(engine.proposal(event_key).is_some());
+        assert!(engine.proposal_for_game(101, event_key).is_none());
+        assert_eq!(engine.store.schema_version, 3);
+    }
+
+    #[test]
+    fn game_partition_key_is_stable_and_rejects_invalid_identity() {
+        assert_eq!(stable_game_partition_key("example.game"), stable_game_partition_key("example.game"));
+        assert_ne!(stable_game_partition_key("example.game"), stable_game_partition_key("other.game"));
+        assert!(stable_game_partition_key("../unknown").is_none());
+    }
+
+    #[test]
+    fn game_scoped_ingress_queues_partitioned_observation() {
+        let (mut engine, ingress) = LearningEngine::new_with_ingress();
+        engine.set_enabled(true);
+        let outcome = HapticOutcome {
+            applied_intensity: 0.6,
+            technical: HapticTechnicalMetrics {
+                delivered: true,
+                deadline_missed: false,
+                dispatch_latency_ms: 2.0,
+            },
+            user_feedback: Some(UserFeedback::Positive),
+        };
+        assert_eq!(ingress.submit_for_game(0, "player.damage", 0.9, outcome), SubmitResult::InvalidEvent);
+        assert_eq!(ingress.submit_for_game(303, "player.damage", 0.9, outcome), SubmitResult::Queued);
+        assert_eq!(engine.process_pending_with_snapshot(safe_snapshot(), 1), ProcessResult::Processed(1));
+        assert_eq!(engine.store.entries.len(), 1);
+        assert_eq!(engine.store.entries[0].game_partition_key, Some(303));
     }
 }
