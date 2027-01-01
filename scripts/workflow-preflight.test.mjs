@@ -518,3 +518,11 @@ test('HIDMaestro archive extraction rejects traversal, links, duplicates, and ov
   assert.match(action, /\$segments -contains '\.'/);
   assert.ok(action.includes(".Replace('\\', '/')"));
   assert.match(action, /Contains\(':'\)/);
+  assert.match(action, /reservedWindowsName/);
+  assert.ok(action.includes("(\\..*)?$'"), 'Windows reserved device names must also be rejected when followed by an extension');
+  assert.match(action, /unsafeWindowsSegment/);
+  assert.match(action, /unixType -eq 0xA000/);
+  assert.match(action, /HashSet\[string\]/);
+  assert.match(action, /totalUncompressedBytes -gt 200MB/);
+  assert.match(action, /Expand-Archive -Path \$archive -DestinationPath \$extract/);
+});
