@@ -503,7 +503,7 @@ try {
     $programDataTarget = Join-Path $env:ProgramData ('ControllerHub-acl-' + [Guid]::NewGuid().ToString('N'))
     $racePath = Join-Path $env:ProgramData ('ControllerHub-race-' + [Guid]::NewGuid().ToString('N'))
     try {
-        & $env:SystemRoot\System32\net.exe user $testUser $testPassword /add | Out-Null
+        & (Join-Path $env:SystemRoot 'System32\net.exe') user $testUser $testPassword /add | Out-Null
         if ($LASTEXITCODE -ne 0) { throw 'Could not create the temporary standard-user account.' }
         $userCreated = $true
         $credential = [System.Management.Automation.PSCredential]::new("$env:COMPUTERNAME\$testUser", (ConvertTo-SecureString $testPassword -AsPlainText -Force))
@@ -549,7 +549,7 @@ if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))
         Remove-Item Function:\Test-Path -ErrorAction SilentlyContinue
         Remove-Item -LiteralPath $programDataTarget -Force -Recurse -ErrorAction SilentlyContinue
         Remove-Item -LiteralPath $racePath -Force -Recurse -ErrorAction SilentlyContinue
-        if ($userCreated) { & $env:SystemRoot\System32\net.exe user $testUser /delete | Out-Null; if ($LASTEXITCODE -ne 0) { throw 'Could not remove temporary standard-user account.' } }
+        if ($userCreated) { & (Join-Path $env:SystemRoot 'System32\net.exe') user $testUser /delete | Out-Null; if ($LASTEXITCODE -ne 0) { throw 'Could not remove temporary standard-user account.' } }
     }
     # A junction in the validated parent chain must be rejected. Removing the
     # rejected junction must not remove or alter its target.
