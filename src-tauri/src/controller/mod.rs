@@ -4,6 +4,8 @@ pub mod input_environment;
 mod windows_device_inventory;
 #[cfg(windows)]
 mod windows_steam_session;
+#[cfg(windows)]
+mod windows_xinput_observer;
 pub mod output;
 mod output_worker;
 pub mod service;
