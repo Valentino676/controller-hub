@@ -386,7 +386,7 @@ test('HIDMaestro archive extraction rejects traversal, links, duplicates, and ov
   const action = readFileSync(resolve('.github/actions/build-xinput-helper/action.yml'), 'utf8');
   assert.match(action, /System\.IO\.Compression\.ZipFile\]::OpenRead/);
   assert.match(action, /Split\('\/'\) -contains '\.\.'/);
-  assert.match(action, /Replace\('\\\\', '\/'\)/);
+  assert.ok(action.includes(".Replace('\\', '/')"));
   assert.match(action, /Contains\(':'\)/);
   assert.match(action, /reservedWindowsName/);
   assert.match(action, /unsafeWindowsSegment/);
