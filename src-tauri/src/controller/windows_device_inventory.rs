@@ -203,13 +203,13 @@ fn classify_virtual_bus(service: &str, hardware_ids: &str, friendly_name: &str) 
             evidence: "reWASD-Geräteinstanz ist in Windows als vorhanden gelistet.".into(),
             confidence: "Geräte-/Bus-Präsenz bestätigt; aktive virtuelle Controllerinstanz nicht bestätigt.".into(),
         })
-    } else if service.contains("scpvbus") || hardware_ids.contains("root\\\\scpvbus") {
+    } else if service.contains("scpvbus") || hardware_ids.contains("root\\scpvbus") {
         Some(VirtualDeviceObservation {
             name: if friendly_name.is_empty() { "SCP Virtual Bus".into() } else { friendly_name.into() },
             evidence: "SCP Virtual Bus-Geräteinstanz ist in Windows als vorhanden gelistet.".into(),
             confidence: "Bus-Präsenz bestätigt; aktive virtuelle Controllerinstanz nicht bestätigt.".into(),
         })
-    } else if service == "vjoy" || hardware_ids.contains("root\\\\vjoy") {
+    } else if service == "vjoy" || hardware_ids.contains("root\\vjoy") {
         Some(VirtualDeviceObservation {
             name: if friendly_name.is_empty() { "vJoy virtual joystick".into() } else { friendly_name.into() },
             evidence: "vJoy-Geräteinstanz ist in Windows als vorhanden gelistet.".into(),
@@ -338,6 +338,10 @@ mod tests {
     fn known_virtual_bus_services_are_classified_without_guessing_from_names() {
         assert!(classify_virtual_bus("vigembus", "", "").is_some());
         assert!(classify_virtual_bus("", "root\\rewasd\\device", "").is_some());
+        assert!(classify_virtual_bus("scpvbus", "", "").is_some());
+        assert!(classify_virtual_bus("", "root\\scpvbus", "").is_some());
+        assert!(classify_virtual_bus("vjoy", "", "").is_some());
+        assert!(classify_virtual_bus("", "root\\vjoy", "").is_some());
         assert!(classify_virtual_bus("hidusb", "usb\\vid_054c&pid_0ce6", "DualSense").is_none());
         assert!(classify_virtual_bus("steam", "", "Steam Client").is_none());
     }
