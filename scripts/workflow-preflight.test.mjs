@@ -496,57 +496,55 @@ try {
         throw 'Protect-Directory changed the untrusted ACL before rejecting the directory.'
     }
 
-    # A user-created target must be rejected, not silently normalized into a
-    # trusted directory. This is the important ProgramData pre-creation boundary.
-    $precreated = Join-Path $testDirectory 'PreCreatedControllerHub'
-    [System.IO.Directory]::CreateDirectory($precreated) | Out-Null
-    $precreatedOwner = (Get-Acl -LiteralPath $precreated).GetOwner(
-        [System.Security.Principal.SecurityIdentifier]).Value
-    $rejected = $false
-    try { Protect-Directory $precreated } catch { $rejected = $true }
-    if (-not $rejected) { throw 'A pre-created untrusted ControllerHub directory was accepted.' }
-    $ownerAfter = (Get-Acl -LiteralPath $precreated).GetOwner(
-        [System.Security.Principal.SecurityIdentifier]).Value
-    if ($ownerAfter -ne $precreatedOwner) {
-        throw 'Protect-Directory changed the owner of a rejected pre-created directory.'
-    }
-
-    # Deterministically race the existence check: Test-Path reports "missing"
-    # only after an untrusted process has created the target with a Users owner.
-    # Directory.CreateDirectory then observes the attacker's directory, which
-    # Protect-Directory must reject before applying its trusted ACL.
-    $racePath = Join-Path $testDirectory 'RacedControllerHub'
-    $script:programDataRacePath = $racePath
-    $script:programDataRaceInjected = $false
-    function Test-Path {
-        param([string]$LiteralPath)
-        if (-not $script:programDataRaceInjected -and
-            [string]::Equals($LiteralPath, $script:programDataRacePath, [System.StringComparison]::OrdinalIgnoreCase)) {
-            $script:programDataRaceInjected = $true
-            [System.IO.Directory]::CreateDirectory($LiteralPath) | Out-Null
-            $raceAcl = New-Object System.Security.AccessControl.DirectorySecurity
-            $raceAcl.SetAccessRuleProtection($true, $false)
-            $raceAcl.SetOwner($users)
-            $raceAcl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new(
-                $users, [System.Security.AccessControl.FileSystemRights]::FullControl,
-                [System.Security.AccessControl.AccessControlType]::Allow)) | Out-Null
-            Microsoft.PowerShell.Security\\Set-Acl -LiteralPath $LiteralPath -AclObject $raceAcl
-            return $false
+    # Exercise the real ProgramData boundary using a separate local standard-user process.
+    $testUser = 'ch_acl_' + [Guid]::NewGuid().ToString('N').Substring(0, 12)
+    $testPassword = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(24)) + 'aA1!'
+    $userCreated = $false
+    $programDataTarget = Join-Path $env:ProgramData ('ControllerHub-acl-' + [Guid]::NewGuid().ToString('N'))
+    $racePath = Join-Path $env:ProgramData ('ControllerHub-race-' + [Guid]::NewGuid().ToString('N'))
+    try {
+        & $env:SystemRoot\System32\net.exe user $testUser $testPassword /add /y | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'Could not create the temporary standard-user account.' }
+        $userCreated = $true
+        $credential = [System.Management.Automation.PSCredential]::new("$env:COMPUTERNAME\$testUser", (ConvertTo-SecureString $testPassword -AsPlainText -Force))
+        function Invoke-StandardUserDirectoryCreate([string]$targetPath) {
+            $escapedTarget = $targetPath.Replace("'", "''")
+            $childScript = "`$ErrorActionPreference = 'Stop'; `$identity = [Security.Principal.WindowsIdentity]::GetCurrent(); `$principal = [Security.Principal.WindowsPrincipal]::new(`$identity); if (`$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Child unexpectedly has administrator membership.' }; [System.IO.Directory]::CreateDirectory('$escapedTarget') | Out-Null"
+            $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($childScript))
+            $child = Start-Process -FilePath (Join-Path $PSHOME 'pwsh.exe') -Credential $credential -ArgumentList @('-NoProfile', '-NonInteractive', '-EncodedCommand', $encoded) -Wait -PassThru -LoadUserProfile
+            if ($child.ExitCode -ne 0) { throw "Standard-user child failed with exit code $($child.ExitCode)." }
         }
-        Microsoft.PowerShell.Management\\Test-Path -LiteralPath $LiteralPath
+        Assert-TrustedDirectoryParent $programDataTarget
+        Invoke-StandardUserDirectoryCreate $programDataTarget
+        $programDataOwner = (Get-Acl -LiteralPath $programDataTarget).GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+        if ($programDataOwner -eq $admins.Value) { throw 'ProgramData target was not created by the standard user.' }
+        $rejected = $false
+        try { Protect-Directory $programDataTarget } catch { $rejected = $true }
+        if (-not $rejected) { throw 'Production guard accepted a directory created by a separate standard-user process.' }
+        if ((Get-Acl -LiteralPath $programDataTarget).GetOwner([System.Security.Principal.SecurityIdentifier]).Value -ne $programDataOwner) { throw 'Production guard changed the standard-user directory owner.' }
+        $script:programDataRacePath = $racePath
+        $script:programDataRaceInjected = $false
+        function Test-Path {
+            param([string]$LiteralPath)
+            if (-not $script:programDataRaceInjected -and [string]::Equals($LiteralPath, $script:programDataRacePath, [System.StringComparison]::OrdinalIgnoreCase)) {
+                $script:programDataRaceInjected = $true
+                Invoke-StandardUserDirectoryCreate $LiteralPath
+                return $false
+            }
+            Microsoft.PowerShell.Management\Test-Path -LiteralPath $LiteralPath
+        }
+        $rejected = $false
+        try { Protect-Directory $racePath } catch { $rejected = $true }
+        Remove-Item Function:\Test-Path -ErrorAction SilentlyContinue
+        if (-not $script:programDataRaceInjected -or -not $rejected) { throw 'Real standard-user process creation race was not rejected.' }
+        if ((Get-Acl -LiteralPath $racePath).GetOwner([System.Security.Principal.SecurityIdentifier]).Value -eq $admins.Value) { throw 'Production guard changed ownership of the raced directory.' }
     }
-    $rejected = $false
-    try { Protect-Directory $racePath } catch { $rejected = $true }
-    Remove-Item Function:\\Test-Path -ErrorAction SilentlyContinue
-    if (-not $script:programDataRaceInjected -or -not $rejected) {
-        throw 'A directory created between the existence check and CreateDirectory was not rejected.'
+    finally {
+        Remove-Item Function:\Test-Path -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $programDataTarget -Force -Recurse -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $racePath -Force -Recurse -ErrorAction SilentlyContinue
+        if ($userCreated) { & $env:SystemRoot\System32\net.exe user $testUser /delete | Out-Null; if ($LASTEXITCODE -ne 0) { throw 'Could not remove temporary standard-user account.' } }
     }
-    $raceOwnerAfter = (Get-Acl -LiteralPath $racePath).GetOwner(
-        [System.Security.Principal.SecurityIdentifier]).Value
-    if ($raceOwnerAfter -ne $users.Value) {
-        throw 'The ProgramData creation-race fixture did not retain its untrusted owner.'
-    }
-
     # A junction in the validated parent chain must be rejected. Removing the
     # rejected junction must not remove or alter its target.
     $junctionTarget = Join-Path $testDirectory 'junction-target'
