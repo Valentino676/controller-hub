@@ -388,23 +388,17 @@ try {
         $users, [System.Security.AccessControl.FileSystemRights]::ReadAndExecute,
         [System.Security.AccessControl.AccessControlType]::Allow)) | Out-Null
     $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new(
+        $users, [System.Security.AccessControl.FileSystemRights]::CreateDirectories,
+        [System.Security.AccessControl.AccessControlType]::Allow)) | Out-Null
+    $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new(
         $creatorOwner, [System.Security.AccessControl.FileSystemRights]::FullControl,
         [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit,
         [System.Security.AccessControl.PropagationFlags]::InheritOnly,
         [System.Security.AccessControl.AccessControlType]::Allow)) | Out-Null
     Set-Acl -LiteralPath $testDirectory -AclObject $acl
     Assert-NoUntrustedDirectoryWriters $testDirectory
-
-    $programDataPath = $env:ProgramData
-    $programDataAcl = Get-Acl -LiteralPath $programDataPath
-    Write-Output ("PROGRAMDATA_OWNER|{0}" -f $programDataAcl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value)
-    foreach ($rule in $programDataAcl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) {
-        Write-Output ("PROGRAMDATA_ACE|SID={0}|TYPE={1}|RIGHTS={2}|RIGHTS_VALUE={3}|INHERITANCE={4}|PROPAGATION={5}|INHERITED={6}" -f
-            $rule.IdentityReference.Value, $rule.AccessControlType, $rule.FileSystemRights,
-            [int]$rule.FileSystemRights, $rule.InheritanceFlags, $rule.PropagationFlags, $rule.IsInherited)
-    }
-    Assert-TrustedDirectoryParent (Join-Path $programDataPath 'ControllerHub')
-    Write-Output 'PROGRAMDATA_ACL_GUARD_PASS'
+    Assert-TrustedDirectoryParent (Join-Path $testDirectory 'ControllerHub')
+    Write-Output 'PROGRAMDATA_PARENT_GUARD_FIXTURE_PASS'
 }
 finally {
     Remove-Item -LiteralPath $testDirectory -Force -Recurse -ErrorAction SilentlyContinue
