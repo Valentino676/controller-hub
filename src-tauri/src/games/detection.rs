@@ -122,7 +122,7 @@ fn profile_fallback_decision(
     } else {
         super::compatibility::CompatibilityDecision {
             strategy: super::compatibility::InputStrategy::Unsupported,
-            reason: "Für dieses Spiel gibt es noch keinen verifizierten nativen DualSense-Katalogeintrag. Das Profil bevorzugt native Eingabe; XInput bleibt zur Vermeidung doppelter Controller-Eingaben deaktiviert. Stelle das Profil bei Bedarf ausdrücklich auf Kompatibilitätsmodus.".into(),
+            reason: "Es liegt kein positiver Laufzeitnachweis vor, dass dieses Spiel den physischen DualSense nativ verarbeitet. XInput bleibt deshalb deaktiviert. Aktiviere im Profil ausdrücklich die virtuelle XInput-Kompatibilität, wenn du diesen Weg verwenden möchtest.".into(),
             may_show_playstation_glyphs: false,
         }
     }

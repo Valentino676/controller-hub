@@ -76,10 +76,10 @@ pub struct RunningCompatibilityTarget {
     pub reason: String,
 }
 
-/// Choose only from verified capability evidence. A native DualSense route
-/// always suppresses the virtual controller. XInput is selected when a game
-/// is verified to accept a generic gamepad or explicitly listed as legacy
-/// XInput-only. Unknown games are not guessed: process names cannot reveal
+/// Choose only from trusted capability evidence. A native DualSense route
+/// always suppresses the virtual controller. XInput is selected only when a
+/// generic gamepad capability is verified or the user explicitly consents in
+/// the matching profile. Unknown games are not guessed: process names cannot reveal
 /// whether a game opens the physical HID device, and blindly adding XInput
 /// could create duplicate input in a native game.
 pub fn decide(
