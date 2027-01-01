@@ -540,69 +540,65 @@ try {
         # impersonation: ACL decisions are made by a separate Windows process.
         Add-Type -TypeDefinition @'
 using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Security;
 using System.ComponentModel;
-using System.Runtime.InteropServices;
-using System.Text;
-using Microsoft.Win32.SafeHandles;
 
 public static class ControllerHubAclFixtureIdentity
 {
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    private struct STARTUPINFO {
-        public int cb; public string lpReserved; public string lpDesktop;
-        public string lpTitle; public int dwX; public int dwY; public int dwXSize;
-        public int dwYSize; public int dwXCountChars; public int dwYCountChars;
-        public int dwFillAttribute; public int dwFlags; public short wShowWindow;
-        public short cbReserved2; public IntPtr lpReserved2; public IntPtr hStdInput;
-        public IntPtr hStdOutput; public IntPtr hStdError;
-    }
-    [StructLayout(LayoutKind.Sequential)]
-    private struct PROCESS_INFORMATION {
-        public IntPtr hProcess; public IntPtr hThread; public int dwProcessId; public int dwThreadId;
-    }
-    [DllImport("advapi32.dll", SetLastError=true, CharSet=CharSet.Unicode)]
-    private static extern bool CreateProcessWithLogonW(string user, string domain,
-        string password, int logonFlags, string applicationName, StringBuilder commandLine,
-        int creationFlags, IntPtr environment, string currentDirectory,
-        ref STARTUPINFO startupInfo, out PROCESS_INFORMATION processInformation);
-    [DllImport("kernel32.dll", SetLastError=true)]
-    private static extern uint WaitForSingleObject(IntPtr handle, uint milliseconds);
-    [DllImport("kernel32.dll", SetLastError=true)]
-    private static extern bool GetExitCodeProcess(IntPtr process, out uint exitCode);
-    [DllImport("kernel32.dll")]
-    private static extern bool CloseHandle(IntPtr handle);
+    private static readonly Dictionary<int, Process> Processes = new Dictionary<int, Process>();
 
-    public static IntPtr Start(string user, string domain, string password, string encodedCommand)
+    public static int Start(string user, string domain, string password, string encodedCommand)
     {
-        // CreateProcessWithLogonW performs the logon and creates a real process
-        // with that user's primary token. Unlike CreateProcessWithTokenW it does
-        // not require the runner to hold SeImpersonatePrivilege, which hosted
-        // Windows runners do not consistently grant to the job process.
-        const int LOGON_WITH_PROFILE = 1;
-        var startup = new STARTUPINFO();
-        startup.cb = Marshal.SizeOf<STARTUPINFO>();
-        var powershell = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-        var command = new StringBuilder(((char)34) + powershell +
-            ((char)34) + " -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " + encodedCommand);
-        if (!CreateProcessWithLogonW(user, domain, password, LOGON_WITH_PROFILE,
-                powershell, command, 0x08000000, IntPtr.Zero, Environment.SystemDirectory,
-                ref startup, out PROCESS_INFORMATION pi))
+        var powershell = System.IO.Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.Windows),
+            "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+        var securePassword = new SecureString();
+        foreach (char character in password) securePassword.AppendChar(character);
+        securePassword.MakeReadOnly();
+
+        var startInfo = new ProcessStartInfo(powershell)
         {
-            var error = Marshal.GetLastWin32Error();
-            throw new Win32Exception(error,
-                "Could not launch separate standard-user process with CreateProcessWithLogonW (Win32 " + error + ").");
+            Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " + encodedCommand,
+            UserName = user,
+            Domain = domain,
+            Password = securePassword,
+            LoadUserProfile = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            WorkingDirectory = Environment.SystemDirectory
+        };
+
+        Process process;
+        try
+        {
+            process = Process.Start(startInfo);
         }
-        CloseHandle(pi.hThread);
-        return pi.hProcess;
+        catch (Exception exception)
+        {
+            throw new Win32Exception("Could not launch separate standard-user process through ProcessStartInfo credentials.", exception);
+        }
+        if (process == null) throw new InvalidOperationException("Windows did not return a standard-user process.");
+        lock (Processes) Processes.Add(process.Id, process);
+        return process.Id;
     }
-    public static int Wait(IntPtr process) {
-        try {
-            if (WaitForSingleObject(process, 90000) != 0)
-                throw new TimeoutException("Standard-user process did not finish.");
-            if (!GetExitCodeProcess(process, out uint code))
-                throw new Win32Exception(Marshal.GetLastWin32Error(), "Could not read standard-user process exit code.");
-            return unchecked((int)code);
-        } finally { CloseHandle(process); }
+
+    public static int Wait(int processId)
+    {
+        Process process;
+        lock (Processes)
+        {
+            if (!Processes.TryGetValue(processId, out process))
+                throw new InvalidOperationException("Unknown standard-user process " + processId + ".");
+            Processes.Remove(processId);
+        }
+        using (process)
+        {
+            if (!process.WaitForExit(90000))
+                    throw new TimeoutException("Standard-user process did not finish.");
+            return process.ExitCode;
+        }
     }
 }
 '@
@@ -623,7 +619,7 @@ public static class ControllerHubAclFixtureIdentity
             $encoded = New-StandardUserCommand "try { [IO.Directory]::CreateDirectory('$safePath') | Out-Null; exit 0 } catch { exit 5 }"
             return [ControllerHubAclFixtureIdentity]::Start($testUser, $env:COMPUTERNAME, $testPassword, $encoded)
         }
-        function Wait-StandardUserDirectoryCreate([IntPtr]$process) {
+        function Wait-StandardUserDirectoryCreate([int]$process) {
             return [ControllerHubAclFixtureIdentity]::Wait($process)
         }
         function Test-StandardUserCanCreateChild([string]$targetPath) {
@@ -870,8 +866,9 @@ test('startup relaunch selects only the exact matching stable or development ins
 
 test('ProgramData adversarial ACL fixtures launch separate standard-user Windows processes', () => {
   const source = readFileSync(resolve('scripts/workflow-preflight.test.mjs'), 'utf8');
-  assert.match(source, /CreateProcessWithLogonW/);
-  assert.match(source, /LOGON_WITH_PROFILE/);
+  assert.match(source, /ProcessStartInfo\(powershell\)/);
+  assert.match(source, /LoadUserProfile = true/);
+  assert.match(source, /UseShellExecute = false/);
   assert.match(source, /separate standard-user Windows process and primary logon token/);
   assert.match(source, /Standard-user process failed with exit code/);
 });
