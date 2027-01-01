@@ -92,6 +92,14 @@ jobs:
           VITE_XINPUT_ENABLED: "true"
           VITE_FIVEM_ENABLED: "false"
 
+      - name: Install and verify the actual development package
+        if: github.ref_name == 'dev' || github.base_ref == 'dev'
+        shell: pwsh
+        run: |
+          $installers = @(Get-ChildItem -LiteralPath 'src-tauri/target/release/bundle/nsis' -Filter '*.exe' -File)
+          if ($installers.Count -ne 1) { throw "Expected exactly one development NSIS installer, found $($installers.Count)." }
+          ./scripts/verify-installed-dev-package.ps1 -InstallerPath $installers[0].FullName
+
       - name: Upload universal development Windows installer
         if: github.ref_name == 'dev' || github.base_ref == 'dev'
         uses: actions/upload-artifact@v4
