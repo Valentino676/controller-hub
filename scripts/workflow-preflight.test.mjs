@@ -866,3 +866,23 @@ test('startup relaunch selects only the exact matching stable or development ins
   assert.doesNotMatch(main, /starts_with\(/);
   assert.doesNotMatch(main, /expected_install_dir\.join\(file_name\)/);
 });
+
+test('ProgramData adversarial ACL fixtures launch separate standard-user Windows processes', () => {
+  const source = readFileSync(resolve('scripts/workflow-preflight.test.mjs'), 'utf8');
+  assert.match(source, /CreateProcessWithTokenW/);
+  assert.match(source, /LOGON32_LOGON_INTERACTIVE/);
+  assert.match(source, /separate standard-user Windows process and primary logon token/);
+  assert.match(source, /Standard-user process failed with exit code/);
+});
+
+test('development Windows validation installs and launches the built NSIS package', () => {
+  const workflow = readFileSync(resolve('.github/workflows/build-windows.yml'), 'utf8');
+  const smoke = readFileSync(resolve('scripts/verify-installed-dev-package.ps1'), 'utf8');
+  assert.match(workflow, /Install and verify the actual development package/);
+  assert.match(workflow, /verify-installed-dev-package\.ps1/);
+  assert.match(smoke, /Start-Process -FilePath \$installer -ArgumentList '\/S' -Wait -PassThru/);
+  assert.match(smoke, /HELPER_SHA256/);
+  assert.match(smoke, /INSTALLED_ACL_CHECK_PASS/);
+  assert.match(smoke, /INSTALLED_APP_START_PASS/);
+  assert.match(smoke, /INSTALLED_PACKAGE_SMOKE_PASS/);
+});
