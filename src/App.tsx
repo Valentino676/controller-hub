@@ -1576,12 +1576,10 @@ export default function App() {
                 <label className="profile-field">Spielprozesse (.exe, durch Komma getrennt)
                   <input value={editingProfile.executableNames.join(", ")} onChange={(event) => setEditingProfile({ ...editingProfile, executableNames: event.target.value.split(",").map((name) => name.trim()).filter(Boolean) })} />
                 </label>
-                <label className="profile-field">Bevorzugte Eingabestrategie
-                  <select value={editingProfile.preferredStrategy} onChange={(event) => setEditingProfile({ ...editingProfile, preferredStrategy: event.target.value })}>
-                    <option value="native_first">Native Eingabe bevorzugen (XInput blockieren)</option>
-                    <option value="compatibility">Virtuelle XInput-Kompatibilität erlauben</option>
-                  </select>
-                </label>
+                <div className="profile-field">
+                  <strong>Optionale Profileinstellungen</strong>
+                  <span>Deadzone und Stick-Invertierung dienen der individuellen Abstimmung. Eine Profileinstellung ist kein technischer Kompatibilitätsnachweis und aktiviert niemals automatisch XInput.</span>
+                </div>
                 <div className="profile-editor-grid">
                   <label className="profile-field">Linke Deadzone
                     <input type="number" min="0" max="0.95" step="0.01" value={editingProfile.deadzoneLeft} onChange={(event) => setEditingProfile({ ...editingProfile, deadzoneLeft: Number(event.target.value) })} />
@@ -1617,7 +1615,7 @@ export default function App() {
                   <div className="profile-avatar"><Gamepad2 size={22} /></div>
                   <div className="profile-main"><strong>{profile.displayName}</strong><span>{profile.executableNames.join(" · ")}</span></div>
                   <div className="profile-meta"><span>DEADZONE</span><strong>{Math.round(profile.deadzoneLeft * 100)}%</strong></div>
-                  <span className="profile-native">{activeGameProfile?.id === profile.id ? "AKTIV" : profile.preferredStrategy === "native_first" ? "NATIVE FIRST" : "KOMPATIBILITÄT"}</span>
+                  <span className="profile-native">{activeGameProfile?.id === profile.id ? "AKTIV" : "OPTIONAL"}</span>
                   <button className="profile-edit-button" onClick={() => setEditingProfile({ ...profile, executableNames: [...profile.executableNames] })}>Bearbeiten</button>
                   <button className="profile-edit-button" disabled={profile.id === "steam"} title={profile.id === "steam" ? "Integriertes Standardprofil" : "Profil löschen"} onClick={() => void deleteProfile(profile)}>Löschen</button>
                 </article>
