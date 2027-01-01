@@ -160,5 +160,19 @@ runs:
         if (-not (Test-Path $helper)) {
           throw 'Published ControllerHubInputBridge.exe is missing.'
         }
-        Copy-Item $helper 'src-tauri/resources/controller-hub-xinput-helper.exe' -Force
+        $stagedHelper = 'src-tauri/resources/controller-hub-xinput-helper.exe'
+        Copy-Item $helper $stagedHelper -Force
+
+        # Test the exact self-contained single-file executable that Tauri will
+        # bundle, not only the framework-dependent build used by dotnet run.
+        $publishedHash = (Get-FileHash -Path $helper -Algorithm SHA256).Hash
+        $stagedHash = (Get-FileHash -Path $stagedHelper -Algorithm SHA256).Hash
+        if ($publishedHash -ne $stagedHash) {
+          throw 'Staged XInput helper differs from the self-contained published helper.'
+        }
+        & $stagedHelper --self-test
+        if ($LASTEXITCODE -ne 0) {
+          throw 'Published self-contained Controller Hub XInput helper self-tests failed.'
+        }
+
         Remove-Item $output -Recurse -Force
