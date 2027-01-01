@@ -342,6 +342,11 @@ impl OutputProofMailbox {
         }
     }
 
+    fn is_active(&self) -> bool {
+        let state = (self.0).0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.pending_generation.is_some() || state.active_generation.is_some()
+    }
+
     fn take_request(&self) -> Option<u64> {
         let mut state = (self.0).0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let generation = state.pending_generation.take()?;
@@ -1711,6 +1716,13 @@ fn stream_dualsense(
             break;
         }
 
+        // The helper performs a short, explicit XInput challenge while this
+        // mailbox is active. Do not queue live HID reports behind that challenge.
+        if output_proof.is_active() {
+            std::thread::sleep(Duration::from_millis(10));
+            continue;
+        }
+
         // Wake immediately when the HID worker publishes a new report. The
         // bounded wait is only for bridge heartbeat and shutdown supervision;
         // it is not part of the controller input cadence.
@@ -1784,6 +1796,7 @@ fn parse_output_proof_line(line: &str) -> Option<(u64, Result<String, String>)> 
     let mut parts = line.trim().split(':');
     if parts.next()? != "OUTPUT_PROOF" { return None; }
     let generation = parts.next()?.parse::<u64>().ok()?;
+    if generation == 0 { return None; }
     match parts.next()? {
         "PASS" => {
             let slot = parts.next()?.parse::<u32>().ok()?;
@@ -2113,7 +2126,7 @@ mod tests {
         assert!(super::parse_output_proof_line("OUTPUT_PROOF:3:PASS:2").unwrap().1.is_ok());
         assert!(super::parse_output_proof_line("OUTPUT_PROOF:3:PASS:4").is_none());
         assert!(super::parse_output_proof_line("OUTPUT_PROOF:3:FAIL:challenge-not-observed").unwrap().1.is_err());
-        assert!(super::parse_output_proof_line("OUTPUT_PROOF:0:PASS:1").unwrap().0 == 0);
+        assert!(super::parse_output_proof_line("OUTPUT_PROOF:0:PASS:1").is_none());
         assert!(super::parse_output_proof_line("OUTPUT_PROOF:x:PASS:1").is_none());
     }
 
