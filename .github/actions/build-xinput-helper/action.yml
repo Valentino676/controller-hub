@@ -46,7 +46,6 @@ runs:
                 $reservedWindowsName) {
               throw "HIDMaestro archive contains an unsafe entry path: $($entry.FullName)"
             }
-            }
             $unixType = ($entry.ExternalAttributes -shr 16) -band 0xF000
             if ($unixType -eq 0xA000) {
               throw "HIDMaestro archive contains a symbolic link: $($entry.FullName)"
