@@ -328,6 +328,12 @@ test('elevated operations require a protected per-machine installation', () => {
   }
   assert.equal((virtualOutput.match(/Assert-TrustedDirectoryParent \$root/g) || []).length, 2,
     'both elevated ProgramData paths must validate the parent before creating or protecting the ControllerHub root');
+  assert.equal((virtualOutput.match(/function Assert-NoUntrustedDirectoryWriters\(\[string\]\$path, \[switch\]\$AllowCreateDirectories\)/g) || []).length, 2,
+    'both production ACL guards must expose the narrowly scoped parent-directory creation exception');
+  assert.equal((virtualOutput.match(/Assert-NoUntrustedDirectoryWriters \$parent -AllowCreateDirectories/g) || []).length, 2,
+    'only the ProgramData parent check may allow ordinary child-directory creation');
+  assert.equal((virtualOutput.match(/-bnot \[int\]\[System\.Security\.AccessControl\.FileSystemRights\]::CreateDirectories/g) || []).length, 2,
+    'the parent exception must remove only CreateDirectories from the forbidden-rights mask');
   const directoryGuardStart = virtualOutput.indexOf('function Assert-NoUntrustedDirectoryWriters([string]$path) {');
   const parentGuardStart = virtualOutput.indexOf('function Assert-TrustedDirectoryParent([string]$path) {', directoryGuardStart);
   const protectDirectoryStart = virtualOutput.indexOf('function Protect-Directory([string]$path) {', parentGuardStart);
@@ -359,6 +365,21 @@ try {
     $rejected = $false
     try { Assert-NoUntrustedDirectoryWriters $testDirectory } catch { $rejected = $true }
     if (-not $rejected) { throw 'Untrusted Users write ACE was not rejected.' }
+
+    # Creating a child directory in ProgramData is a normal Windows permission.
+    # It is safe to permit on the parent only: a pre-created target is separately
+    # rejected by the production owner/protected-ACL checks.
+    $acl.RemoveAccessRuleAll([System.Security.AccessControl.FileSystemAccessRule]::new(
+        $users, [System.Security.AccessControl.FileSystemRights]::FullControl,
+        [System.Security.AccessControl.AccessControlType]::Allow))
+    $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new(
+        $users, [System.Security.AccessControl.FileSystemRights]::CreateDirectories,
+        [System.Security.AccessControl.AccessControlType]::Allow)) | Out-Null
+    Set-Acl -LiteralPath $testDirectory -AclObject $acl
+    Assert-NoUntrustedDirectoryWriters $testDirectory -AllowCreateDirectories
+    $rejected = $false
+    try { Assert-NoUntrustedDirectoryWriters $testDirectory } catch { $rejected = $true }
+    if (-not $rejected) { throw 'CreateDirectories was allowed without the explicit parent-only exception.' }
 
     $acl.RemoveAccessRuleAll([System.Security.AccessControl.FileSystemAccessRule]::new(
         $users, [System.Security.AccessControl.FileSystemRights]::FullControl,
