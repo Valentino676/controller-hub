@@ -340,8 +340,10 @@ internal static class HidHideMask
         var root = Path.Combine(Path.GetTempPath(), "controller-hub-recovery-junction-" + Guid.NewGuid().ToString("N"));
         var target = Path.Combine(root, "target");
         var junction = Path.Combine(root, "junction");
+        var marker = Path.Combine(target, "must-survive-junction-cleanup.txt");
         Directory.CreateDirectory(root);
         Directory.CreateDirectory(target);
+        File.WriteAllText(marker, "target-preserved");
         try
         {
             using var createJunction = Process.Start(new ProcessStartInfo
@@ -356,19 +358,28 @@ internal static class HidHideMask
                 (File.GetAttributes(junction) & FileAttributes.ReparsePoint) == 0)
                 return false;
 
+            var rejected = false;
             try
             {
                 EnsureRecoveryDirectoryIsProtected(junction);
-                return false;
             }
             catch (InvalidOperationException)
             {
-                return true;
+                rejected = true;
             }
+            if (!rejected) return false;
+
+            // Removing a rejected junction must remove only the link itself.
+            // Its target and contents must remain untouched.
+            Directory.Delete(junction);
+            return !Directory.Exists(junction) &&
+                Directory.Exists(target) &&
+                File.Exists(marker) &&
+                File.ReadAllText(marker) == "target-preserved";
         }
         finally
         {
-            try { Directory.Delete(junction); } catch { }
+            try { if (Directory.Exists(junction)) Directory.Delete(junction); } catch { }
             try { Directory.Delete(root, recursive: true); } catch { }
         }
     }
