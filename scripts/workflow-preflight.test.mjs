@@ -388,7 +388,8 @@ test('startup relaunch selects only the exact matching stable or development ins
 test('HIDMaestro archive extraction rejects traversal, links, duplicates, and oversized payloads', () => {
   const action = readFileSync(resolve('.github/actions/build-xinput-helper/action.yml'), 'utf8');
   assert.match(action, /System\.IO\.Compression\.ZipFile\]::OpenRead/);
-  assert.match(action, /Split\('\/'\) -contains '\.\.'/);
+  assert.match(action, /\$segments -contains '\.\.'/);
+  assert.match(action, /\$segments -contains '\.'/);
   assert.ok(action.includes(".Replace('\\', '/')"));
   assert.match(action, /Contains\(':'\)/);
   assert.match(action, /reservedWindowsName/);
