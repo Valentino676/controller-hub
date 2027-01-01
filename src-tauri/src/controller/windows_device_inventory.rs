@@ -269,6 +269,14 @@ fn setupapi_virtual_bus_observations() -> Result<Vec<VirtualDeviceObservation>, 
     if !complete {
         return Err("Windows-Geräteinventar hat das Sicherheitslimit erreicht.".into());
     }
+    match super::windows_xinput_observer::observe_xinput_slots() {
+        Ok(slots) => observations.extend(slots),
+        Err(error) => observations.push(VirtualDeviceObservation {
+            name: "XInput-API-Prüfung".into(),
+            evidence: format!("Windows-XInput-Zustand konnte nicht abgefragt werden: {error}"),
+            confidence: "Keine Aussage über virtuelle Geräte oder Spieleingabe möglich.".into(),
+        }),
+    }
     observations.sort_by(|a, b| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()));
     observations.dedup_by(|a, b| a.name.eq_ignore_ascii_case(&b.name) && a.evidence == b.evidence);
     Ok(observations)
