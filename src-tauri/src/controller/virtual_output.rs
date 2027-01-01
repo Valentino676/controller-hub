@@ -848,7 +848,7 @@ function Assert-NoUntrustedDirectoryWriters([string]$path, [switch]$AllowCreateD
             $sid -notin $trustedWriters -and
             -not $trustedCreatorOwner -and
             (($rule.FileSystemRights -band $forbidden) -ne 0)) {
-            throw "Protected directory has an untrusted write-capable ACE: $path ($sid)"
+            throw "Protected directory has an untrusted write-capable ACE: $path ($sid; rights=$($rule.FileSystemRights))"
         }
     }
 }
@@ -1501,7 +1501,7 @@ function Assert-NoUntrustedDirectoryWriters([string]$path, [switch]$AllowCreateD
             $sid -notin $trustedWriters -and
             -not $trustedCreatorOwner -and
             (($rule.FileSystemRights -band $forbidden) -ne 0)) {
-            throw "Protected directory has an untrusted write-capable ACE: $path ($sid)"
+            throw "Protected directory has an untrusted write-capable ACE: $path ($sid; rights=$($rule.FileSystemRights))"
         }
     }
 }
