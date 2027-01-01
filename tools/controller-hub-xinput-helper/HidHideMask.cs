@@ -335,79 +335,6 @@ internal static class HidHideMask
         }
     }
 
-    public static bool SelfTestPinnedDirectoryChainBlocksCrossProcessSwap()
-    {
-        var root = Path.Combine(
-            Path.GetTempPath(), "controller-hub-directory-chain-" + Guid.NewGuid().ToString("N"));
-        var installDirectory = Path.Combine(root, "install");
-        var movedDirectory = Path.Combine(root, "moved-install");
-        var attackerDirectory = Path.Combine(root, "attacker");
-        var executable = Path.Combine(installDirectory, "pinned.exe");
-        Directory.CreateDirectory(installDirectory);
-        Directory.CreateDirectory(attackerDirectory);
-        File.Copy(Path.Combine(Environment.SystemDirectory, "cmd.exe"), executable);
-        File.WriteAllText(Path.Combine(attackerDirectory, "attacker.txt"), "replacement-target");
-
-        var directoryHandles = new List<Microsoft.Win32.SafeHandles.SafeFileHandle>();
-        try
-        {
-            directoryHandles = OpenProtectedDirectoryChain(installDirectory, root);
-            var currentExecutable = Environment.ProcessPath
-                ?? throw new InvalidOperationException("Current process path is unavailable.");
-            using var child = new Process();
-            child.StartInfo = new ProcessStartInfo(currentExecutable)
-            {
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                WorkingDirectory = root
-            };
-            if (string.Equals(
-                    Path.GetFileNameWithoutExtension(currentExecutable),
-                    "dotnet",
-                    StringComparison.OrdinalIgnoreCase))
-            {
-                var helperAssembly = Path.Combine(AppContext.BaseDirectory, "ControllerHubInputBridge.dll");
-                if (!File.Exists(helperAssembly)) return false;
-                child.StartInfo.ArgumentList.Add(helperAssembly);
-            }
-            child.StartInfo.ArgumentList.Add("--directory-swap-attack-client");
-            child.StartInfo.ArgumentList.Add(installDirectory);
-            child.StartInfo.ArgumentList.Add(movedDirectory);
-            child.StartInfo.ArgumentList.Add(attackerDirectory);
-            if (!child.Start()) return false;
-            if (!child.WaitForExit(15000))
-            {
-                try { child.Kill(entireProcessTree: true); } catch { }
-                return false;
-            }
-
-            var passed = child.ExitCode == 0 &&
-                Directory.Exists(installDirectory) &&
-                !Directory.Exists(movedDirectory) &&
-                File.Exists(executable) &&
-                File.Exists(Path.Combine(attackerDirectory, "attacker.txt"));
-            if (!passed)
-                Console.Error.WriteLine(
-                    "DIRECTORY_CHAIN_PIN_TEST state: childExit=" + child.ExitCode +
-                    "; installExists=" + Directory.Exists(installDirectory) +
-                    "; movedExists=" + Directory.Exists(movedDirectory) +
-                    "; executableExists=" + File.Exists(executable));
-            return passed;
-        }
-        catch (Exception error)
-        {
-            Console.Error.WriteLine(
-                "DIRECTORY_CHAIN_PIN_TEST exception: " + error.GetType().Name + ": " + error.Message);
-            return false;
-        }
-        finally
-        {
-            foreach (var directoryHandle in directoryHandles)
-                directoryHandle.Dispose();
-            try { Directory.Delete(root, recursive: true); } catch { }
-        }
-    }
-
     public static bool SelfTestRejectsRecoveryJunction()
     {
         var root = Path.Combine(Path.GetTempPath(), "controller-hub-recovery-junction-" + Guid.NewGuid().ToString("N"));
@@ -594,139 +521,24 @@ internal static class HidHideMask
         EnsureProtectedProgramFilesExecutable(appPath);
     }
 
-    private sealed class ProtectedExecutableFileStream : FileStream
-    {
-        private readonly Microsoft.Win32.SafeHandles.SafeFileHandle[] _directoryHandles;
-
-        public ProtectedExecutableFileStream(
-            Microsoft.Win32.SafeHandles.SafeFileHandle fileHandle,
-            IEnumerable<Microsoft.Win32.SafeHandles.SafeFileHandle> directoryHandles)
-            : base(fileHandle, FileAccess.Read, 4096, isAsync: false)
-        {
-            _directoryHandles = directoryHandles.ToArray();
-        }
-
-        protected override void Dispose(bool disposing)
-        {
-            try
-            {
-                base.Dispose(disposing);
-            }
-            finally
-            {
-                if (disposing)
-                    foreach (var directoryHandle in _directoryHandles)
-                        directoryHandle.Dispose();
-            }
-        }
-    }
-
-    // Pin each directory from the Program Files install root to the executable
-    // directory. The handles deny delete sharing, so a concurrent rename or
-    // junction replacement cannot redirect the path between validation and
-    // Process.Start. FILE_FLAG_OPEN_REPARSE_POINT makes each component itself
-    // inspectable instead of silently following a reparse point.
-    private static List<Microsoft.Win32.SafeHandles.SafeFileHandle> OpenProtectedDirectoryChain(
-        string directoryPath, string installRoot)
-    {
-        static string Canonical(string path) =>
-            NormalizeWindowsPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-
-        var root = Canonical(installRoot);
-        var current = Canonical(directoryPath);
-        if (!string.Equals(current, root, StringComparison.OrdinalIgnoreCase) &&
-            !IsPathWithinDirectory(current, root))
-            throw new InvalidOperationException("Installationsverzeichnis liegt außerhalb der geschützten Program-Files-Wurzel.");
-
-        var paths = new List<string>();
-        while (true)
-        {
-            paths.Add(current);
-            if (string.Equals(current, root, StringComparison.OrdinalIgnoreCase))
-                break;
-            var parent = Directory.GetParent(current)?.FullName;
-            if (string.IsNullOrWhiteSpace(parent))
-                throw new InvalidOperationException("Geschützte Verzeichnis-Kette konnte nicht bis zur Program-Files-Wurzel geprüft werden.");
-            current = Canonical(parent);
-        }
-        paths.Reverse();
-
-        var handles = new List<Microsoft.Win32.SafeHandles.SafeFileHandle>();
-        try
-        {
-            foreach (var path in paths)
-            {
-                // FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
-                // share read only so rename, delete, and child-entry mutation
-                // requests cannot pass this directory handle.
-                var directoryHandle = CreateFileW(
-                    path, 0x00100081, 0x00000001, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero);
-                if (directoryHandle.IsInvalid)
-                {
-                    var error = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
-                    directoryHandle.Dispose();
-                    throw new System.ComponentModel.Win32Exception(
-                        error, "Geschützter Installationsordner konnte nicht gegen Umbenennen gepinnt werden: " + path);
-                }
-
-                try
-                {
-                    if (!GetFileInformationByHandleEx(
-                            directoryHandle, 9, out var attributes,
-                            (uint)System.Runtime.InteropServices.Marshal.SizeOf<FileAttributeTagInfo>()))
-                        throw new System.ComponentModel.Win32Exception(
-                            System.Runtime.InteropServices.Marshal.GetLastWin32Error(),
-                            "Installationsordner-Metadaten konnten nicht über den Windows-Handle gelesen werden.");
-                    if ((attributes.FileAttributes & 0x00000400) != 0)
-                        throw new InvalidOperationException("Installationsordner darf kein Reparse-Point sein: " + path);
-
-                    var finalPath = GetFinalPathFromHandle(directoryHandle);
-                    if (!string.Equals(Canonical(finalPath), path, StringComparison.OrdinalIgnoreCase))
-                        throw new InvalidOperationException("Installationsordner-Handle verweist auf einen anderen Pfad: " + path);
-                    handles.Add(directoryHandle);
-                }
-                catch
-                {
-                    directoryHandle.Dispose();
-                    throw;
-                }
-            }
-            return handles;
-        }
-        catch
-        {
-            foreach (var directoryHandle in handles)
-                directoryHandle.Dispose();
-            throw;
-        }
-    }
-
-    // Keep the executable and every directory in its validated path pinned
-    // until Process.Start returns. A file handle alone does not pin its parents.
+    // Keep a no-write/no-delete handle open until Process.Start returns. This
+    // prevents replacement of the validated executable during privileged launch.
     public static FileStream OpenProtectedProgramFilesExecutable(string executablePath)
     {
         EnsureProtectedProgramFilesExecutable(executablePath);
         var fullPath = Path.GetFullPath(executablePath);
-        var installRoot = GetProgramFilesInstallRoots()
-            .FirstOrDefault(root => IsPathWithinDirectory(fullPath, root))
-            ?? throw new InvalidOperationException("Program-Files-Installationswurzel konnte nicht sicher bestimmt werden.");
-        var directoryHandles = OpenProtectedDirectoryChain(
-            Path.GetDirectoryName(fullPath)
-                ?? throw new InvalidOperationException("Programmdatei besitzt kein übergeordnetes Verzeichnis."),
-            installRoot);
-        Microsoft.Win32.SafeHandles.SafeFileHandle? handle = null;
+        var handle = CreateFileW(
+            fullPath, 0x80000000, 0x00000001, IntPtr.Zero, 3, 0x00200000, IntPtr.Zero);
+        if (handle.IsInvalid)
+        {
+            var error = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
+            handle.Dispose();
+            throw new System.ComponentModel.Win32Exception(
+                error, "Geschützter Programmdatei-Handle konnte nicht exklusiv geöffnet werden.");
+        }
+
         try
         {
-            // Revalidate after the directory handles are held. Their no-delete
-            // sharing prevents an attacker from swapping any checked component.
-            EnsureProtectedProgramFilesExecutable(fullPath);
-            handle = CreateFileW(
-                fullPath, 0x80000000, 0x00000001, IntPtr.Zero, 3, 0x00200000, IntPtr.Zero);
-            if (handle.IsInvalid)
-                throw new System.ComponentModel.Win32Exception(
-                    System.Runtime.InteropServices.Marshal.GetLastWin32Error(),
-                    "Geschützter Programmdatei-Handle konnte nicht exklusiv geöffnet werden.");
-
             if (!GetFileInformationByHandleEx(
                     handle, 9, out var attributes,
                     (uint)System.Runtime.InteropServices.Marshal.SizeOf<FileAttributeTagInfo>()))
@@ -739,22 +551,19 @@ internal static class HidHideMask
 
             var finalPath = GetFinalPathFromHandle(handle);
             if (!string.Equals(
-                    NormalizeWindowsPath(finalPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
-                    NormalizeWindowsPath(fullPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+                    NormalizeWindowsPath(finalPath).TrimEnd(Path.DirectorySeparatorChar),
+                    NormalizeWindowsPath(fullPath).TrimEnd(Path.DirectorySeparatorChar),
                     StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("Der geöffnete Programmdatei-Handle verweist nicht auf den zuvor geprüften Pfad.");
 
+            // Re-check the handle-resolved path while the no-write/no-delete
+            // handle is held. Any mismatch or ACL uncertainty fails closed.
             EnsureProtectedProgramFilesExecutable(finalPath);
-            var guardedStream = new ProtectedExecutableFileStream(handle, directoryHandles);
-            handle = null;
-            directoryHandles.Clear();
-            return guardedStream;
+            return new FileStream(handle, FileAccess.Read, 4096, isAsync: false);
         }
         catch
         {
-            handle?.Dispose();
-            foreach (var directoryHandle in directoryHandles)
-                directoryHandle.Dispose();
+            handle.Dispose();
             throw;
         }
     }
