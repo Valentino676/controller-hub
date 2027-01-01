@@ -42,6 +42,53 @@ internal static class Program
     [System.Runtime.InteropServices.DllImport("kernel32.dll", EntryPoint = "FreeLibrary", SetLastError = true)]
     private static extern bool FreeLibrary(IntPtr module);
 
+    private const uint DeviceNodeStarted = 0x00000008;
+    private const uint DeviceNodeHasProblem = 0x00000400;
+
+    [System.Runtime.InteropServices.DllImport("cfgmgr32.dll", EntryPoint = "CM_Locate_DevNodeW", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern uint CM_Locate_DevNodeW(out uint deviceNode, string deviceInstanceId, uint flags);
+
+    [System.Runtime.InteropServices.DllImport("cfgmgr32.dll", EntryPoint = "CM_Get_DevNode_Status")]
+    private static extern uint CM_Get_DevNode_Status(out uint status, out uint problemNumber, uint deviceNode, uint flags);
+
+    // HIDMaestro.Core 2.4.2 creates the xusbCompanion devnode as
+    // SWD\\HIDMAESTRO\\HM_<transport-index>. CreateController(profile)
+    // uses the transport index as its default identity; TransportIndex is
+    // exposed by the pinned SDK. This identifies this helper's own XUSB node,
+    // not an arbitrary device that happens to have the same product name.
+    private static string BuildHidMaestroXusbDeviceInstanceId(int transportIndex)
+    {
+        if (transportIndex < 0) throw new ArgumentOutOfRangeException(nameof(transportIndex));
+        return $@"SWD\\HIDMAESTRO\\HM_{transportIndex:D4}";
+    }
+
+    private static bool TryVerifyHidMaestroXusbDevice(int transportIndex, out string failure)
+    {
+        var instanceId = BuildHidMaestroXusbDeviceInstanceId(transportIndex);
+        var locateResult = CM_Locate_DevNodeW(out var deviceNode, instanceId, 0);
+        if (locateResult != 0)
+        {
+            failure = "own-xusb-device-not-present";
+            return false;
+        }
+
+        var statusResult = CM_Get_DevNode_Status(out var status, out _, deviceNode, 0);
+        if (statusResult != 0)
+        {
+            failure = "own-xusb-device-status-unavailable";
+            return false;
+        }
+
+        if ((status & DeviceNodeStarted) == 0 || (status & DeviceNodeHasProblem) != 0)
+        {
+            failure = "own-xusb-device-not-started";
+            return false;
+        }
+
+        failure = string.Empty;
+        return true;
+    }
+
     private static string BuildPipePath(string pipeName) => @"\\.\pipe\" + pipeName;
 
     private const uint PipeAccessDuplex = 0x00000003;
@@ -811,7 +858,7 @@ internal static class Program
                         var request = Encoding.UTF8.GetString(report, 1, report.Length - 1).TrimEnd('\0');
                         if (TryParseOutputProofRequest(request, out var proofGeneration))
                         {
-                            var proof = RunVirtualOutputProof(state => controller.SubmitState(state), profile);
+                            var proof = RunVirtualOutputProof(state => controller.SubmitState(state), profile, controller.TransportIndex);
                             WritePipeLine(pipe, $"OUTPUT_PROOF:{proofGeneration}:{proof}");
                         }
                         else
@@ -1112,8 +1159,14 @@ internal static class Program
     // through Windows XInput. It never runs during ordinary startup or routing.
     // The caller must only invoke it from a safe menu because the virtual pad
     // briefly emits synthetic button presses.
-    private static string RunVirtualOutputProof(Action<HMGamepadState> submitState, HMProfile profile)
+    private static string RunVirtualOutputProof(Action<HMGamepadState> submitState, HMProfile profile, int transportIndex)
     {
+        // First prove that the exact XUSB companion created by this active
+        // HIDMaestro controller is present and started in the Windows PnP tree.
+        // XInputGetState itself exposes slots, not their PnP instance IDs.
+        if (!TryVerifyHidMaestroXusbDevice(transportIndex, out var deviceFailure))
+            return "FAIL:" + deviceFailure;
+
         var module = LoadLibraryExW("xinput1_4.dll", IntPtr.Zero, LoadLibrarySearchSystem32);
         if (module == IntPtr.Zero)
             return "FAIL:xinput-api-unavailable";
@@ -1168,6 +1221,8 @@ internal static class Program
 
                 if (candidateSlots.Count != 1)
                     return "FAIL:multiple-xinput-slots-matched";
+                if (!TryVerifyHidMaestroXusbDevice(transportIndex, out deviceFailure))
+                    return "FAIL:" + deviceFailure;
                 return "PASS:" + candidateSlots.Single().ToString(CultureInfo.InvariantCulture);
             }
             catch
@@ -1744,6 +1799,9 @@ internal static class Program
         if (System.Runtime.InteropServices.Marshal.SizeOf<NativeXInputGamepad>() != 12 ||
             System.Runtime.InteropServices.Marshal.SizeOf<NativeXInputState>() != 16)
             return Fail("Windows-XInput-Strukturlayout ist nicht ABI-kompatibel.");
+        if (BuildHidMaestroXusbDeviceInstanceId(0) != @"SWD\\HIDMAESTRO\\HM_0000" ||
+            BuildHidMaestroXusbDeviceInstanceId(42) != @"SWD\\HIDMAESTRO\\HM_0042")
+            return Fail("HIDMaestro-XUSB-Geräteinstanz wird nicht anhand des Transportindex gebildet.");
 
         using var context = new HMContext();
         context.LoadDefaultProfiles();
