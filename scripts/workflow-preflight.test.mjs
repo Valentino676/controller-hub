@@ -535,127 +535,101 @@ try {
         if ($netExitCode -ne 0) { throw "Could not create the temporary standard-user account (exit $netExitCode): $($netOutput -join ' ')" }
         $userCreated = $true
         $credential = [System.Management.Automation.PSCredential]::new("$env:COMPUTERNAME\$testUser", (ConvertTo-SecureString $testPassword -AsPlainText -Force))
-        # Use a real standard-user logon token and impersonate it in-process.
-        # Credential-based Process.Start delegates to CreateProcessWithLogonW,
-        # which is not reliable in the hosted runner's service session.
+        # Launch real PowerShell child processes with a primary token for the
+        # temporary local standard account. This is intentionally not thread
+        # impersonation: ACL decisions are made by a separate Windows process.
         Add-Type -TypeDefinition @'
 using System;
 using System.ComponentModel;
-using System.IO;
 using System.Runtime.InteropServices;
-using System.Threading.Tasks;
+using System.Text;
 using Microsoft.Win32.SafeHandles;
-using System.Security.Principal;
 
 public static class ControllerHubAclFixtureIdentity
 {
-    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
-    private static extern bool LogonUser(
-        string userName,
-        string domain,
-        string password,
-        int logonType,
-        int logonProvider,
-        out SafeAccessTokenHandle token);
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct STARTUPINFO {
+        public int cb; public string lpReserved; public string lpDesktop;
+        public string lpTitle; public int dwX; public int dwY; public int dwXSize;
+        public int dwYSize; public int dwXCountChars; public int dwYCountChars;
+        public int dwFillAttribute; public int dwFlags; public short wShowWindow;
+        public short cbReserved2; public IntPtr lpReserved2; public IntPtr hStdInput;
+        public IntPtr hStdOutput; public IntPtr hStdError;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PROCESS_INFORMATION {
+        public IntPtr hProcess; public IntPtr hThread; public int dwProcessId; public int dwThreadId;
+    }
+    [DllImport("advapi32.dll", SetLastError=true, CharSet=CharSet.Unicode)]
+    private static extern bool LogonUser(string user, string domain, string password,
+        int logonType, int provider, out SafeAccessTokenHandle token);
+    [DllImport("advapi32.dll", SetLastError=true, CharSet=CharSet.Unicode)]
+    private static extern bool CreateProcessWithTokenW(SafeAccessTokenHandle token,
+        int logonFlags, string applicationName, StringBuilder commandLine,
+        int creationFlags, IntPtr environment, string currentDirectory,
+        ref STARTUPINFO startupInfo, out PROCESS_INFORMATION processInformation);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    private static extern uint WaitForSingleObject(IntPtr handle, uint milliseconds);
+    [DllImport("kernel32.dll", SetLastError=true)]
+    private static extern bool GetExitCodeProcess(IntPtr process, out uint exitCode);
+    [DllImport("kernel32.dll")]
+    private static extern bool CloseHandle(IntPtr handle);
 
-    public static void CreateDirectoryAsStandardUser(
-        string userName,
-        string domain,
-        string password,
-        string targetPath)
+    public static IntPtr Start(string user, string domain, string password, string encodedCommand)
     {
-        const int LOGON32_LOGON_NETWORK = 3;
+        const int LOGON32_LOGON_INTERACTIVE = 2;
         const int LOGON32_PROVIDER_DEFAULT = 0;
-        if (!LogonUser(userName, domain, password, LOGON32_LOGON_NETWORK,
+        if (!LogonUser(user, domain, password, LOGON32_LOGON_INTERACTIVE,
                 LOGON32_PROVIDER_DEFAULT, out SafeAccessTokenHandle token))
-        {
-            throw new Win32Exception(Marshal.GetLastWin32Error(),
-                "Could not obtain the temporary standard-user logon token.");
-        }
-
-        using (token)
-        {
-            WindowsIdentity.RunImpersonated(token, () =>
-            {
-                using (WindowsIdentity identity = WindowsIdentity.GetCurrent())
-                {
-                    WindowsPrincipal principal = new WindowsPrincipal(identity);
-                    if (principal.IsInRole(WindowsBuiltInRole.Administrator))
-                        throw new InvalidOperationException(
-                            "Impersonated fixture unexpectedly has administrator membership.");
-                }
-                Directory.CreateDirectory(targetPath);
-            });
+            throw new Win32Exception(Marshal.GetLastWin32Error(), "Standard-user logon failed.");
+        using (token) {
+            var startup = new STARTUPINFO();
+            startup.cb = Marshal.SizeOf<STARTUPINFO>();
+            var command = new StringBuilder("\"" + Environment.ExpandEnvironmentVariables("%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe") +
+                "\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " + encodedCommand);
+            if (!CreateProcessWithTokenW(token, 0, null, command, 0x08000000,
+                    IntPtr.Zero, Environment.SystemDirectory, ref startup, out PROCESS_INFORMATION pi))
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "Could not launch separate standard-user process.");
+            CloseHandle(pi.hThread);
+            return pi.hProcess;
         }
     }
-
-    public static Task StartDirectoryCreateAsStandardUser(
-        string userName,
-        string domain,
-        string password,
-        string targetPath)
-    {
-        const int LOGON32_LOGON_NETWORK = 3;
-        const int LOGON32_PROVIDER_DEFAULT = 0;
-        if (!LogonUser(userName, domain, password, LOGON32_LOGON_NETWORK,
-                LOGON32_PROVIDER_DEFAULT, out SafeAccessTokenHandle token))
-        {
-            throw new Win32Exception(Marshal.GetLastWin32Error(),
-                "Could not obtain the temporary standard-user race token.");
-        }
-
-        return Task.Run(() =>
-        {
-            using (token)
-            {
-                WindowsIdentity.RunImpersonated(token, () =>
-                    Directory.CreateDirectory(targetPath));
-            }
-        });
-    }
-
-    public static bool TryCreateChildDirectoryAsStandardUser(
-        string userName,
-        string domain,
-        string password,
-        string targetPath)
-    {
-        const int LOGON32_LOGON_NETWORK = 3;
-        const int LOGON32_PROVIDER_DEFAULT = 0;
-        if (!LogonUser(userName, domain, password, LOGON32_LOGON_NETWORK,
-                LOGON32_PROVIDER_DEFAULT, out SafeAccessTokenHandle token))
-        {
-            throw new Win32Exception(Marshal.GetLastWin32Error(),
-                "Could not obtain the temporary standard-user verification token.");
-        }
-
-        using (token)
-        {
-            try
-            {
-                WindowsIdentity.RunImpersonated(token, () =>
-                    Directory.CreateDirectory(targetPath));
-                return true;
-            }
-            catch (UnauthorizedAccessException)
-            {
-                return false;
-            }
-        }
+    public static int Wait(IntPtr process) {
+        try {
+            if (WaitForSingleObject(process, 90000) != 0)
+                throw new TimeoutException("Standard-user process did not finish.");
+            if (!GetExitCodeProcess(process, out uint code))
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "Could not read standard-user process exit code.");
+            return unchecked((int)code);
+        } finally { CloseHandle(process); }
     }
 }
 '@
+        function New-StandardUserCommand([string]$body) {
+            $script = '$identity = [Security.Principal.WindowsIdentity]::GetCurrent(); $principal = [Security.Principal.WindowsPrincipal]::new($identity); if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { exit 90 }; ' + $body
+            return [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script))
+        }
         function Invoke-StandardUserDirectoryCreate([string]$targetPath) {
-            [ControllerHubAclFixtureIdentity]::CreateDirectoryAsStandardUser(
-                $testUser, $env:COMPUTERNAME, $testPassword, $targetPath)
+            $safePath = $targetPath.Replace("'", "''")
+            $encoded = New-StandardUserCommand "try { [IO.Directory]::CreateDirectory('$safePath') | Out-Null; exit 0 } catch { exit 5 }"
+            $process = [ControllerHubAclFixtureIdentity]::Start($testUser, $env:COMPUTERNAME, $testPassword, $encoded)
+            $exitCode = [ControllerHubAclFixtureIdentity]::Wait($process)
+            if ($exitCode -eq 5) { throw [UnauthorizedAccessException]::new('Standard user was denied directory creation.') }
+            if ($exitCode -ne 0) { throw "Standard-user process failed with exit code $exitCode." }
         }
         function Start-StandardUserDirectoryCreate([string]$targetPath) {
-            return [ControllerHubAclFixtureIdentity]::StartDirectoryCreateAsStandardUser(
-                $testUser, $env:COMPUTERNAME, $testPassword, $targetPath)
+            $safePath = $targetPath.Replace("'", "''")
+            $encoded = New-StandardUserCommand "try { [IO.Directory]::CreateDirectory('$safePath') | Out-Null; exit 0 } catch { exit 5 }"
+            return [ControllerHubAclFixtureIdentity]::Start($testUser, $env:COMPUTERNAME, $testPassword, $encoded)
+        }
+        function Wait-StandardUserDirectoryCreate([IntPtr]$process) {
+            return [ControllerHubAclFixtureIdentity]::Wait($process)
         }
         function Test-StandardUserCanCreateChild([string]$targetPath) {
-            return [ControllerHubAclFixtureIdentity]::TryCreateChildDirectoryAsStandardUser(
-                $testUser, $env:COMPUTERNAME, $testPassword, $targetPath)
+            $safePath = $targetPath.Replace("'", "''")
+            $encoded = New-StandardUserCommand "try { [IO.Directory]::CreateDirectory('$safePath') | Out-Null; exit 0 } catch { exit 5 }"
+            $process = [ControllerHubAclFixtureIdentity]::Start($testUser, $env:COMPUTERNAME, $testPassword, $encoded)
+            return ([ControllerHubAclFixtureIdentity]::Wait($process) -eq 0)
         }
         Assert-TrustedDirectoryParent $programDataTarget
         Invoke-StandardUserDirectoryCreate $programDataTarget
@@ -683,7 +657,7 @@ public static class ControllerHubAclFixtureIdentity
         if ((Get-Acl -LiteralPath $racePath).GetOwner([System.Security.Principal.SecurityIdentifier]).Value -eq $admins.Value) { throw 'Production guard changed ownership of the raced directory.' }
 
         # Exercise the actual check/create/protect sequence concurrently with
-        # a separate standard-user token. Either the user wins creation and
+        # a separate standard-user Windows process and primary logon token. Either the user wins creation and
         # production must reject the user-owned directory, or the elevated
         # path wins and the user must be unable to create anything beneath it.
         for ($iteration = 0; $iteration -lt 12; $iteration++) {
@@ -692,7 +666,10 @@ public static class ControllerHubAclFixtureIdentity
             $userTask = Start-StandardUserDirectoryCreate $concurrentPath
             $guardRejected = $false
             try { Protect-Directory $concurrentPath } catch { $guardRejected = $true }
-            try { $userTask.GetAwaiter().GetResult() } catch [System.UnauthorizedAccessException] { }
+            $userExitCode = Wait-StandardUserDirectoryCreate $userTask
+            if ($userExitCode -notin @(0, 5)) {
+                throw "Standard-user race process failed with exit code $userExitCode (iteration $iteration)."
+            }
             if (-not (Test-Path -LiteralPath $concurrentPath -PathType Container)) {
                 throw "Concurrent ProgramData race did not leave a verifiable directory (iteration $iteration)."
             }
