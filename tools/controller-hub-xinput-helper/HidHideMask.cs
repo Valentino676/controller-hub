@@ -315,6 +315,87 @@ internal static class HidHideMask
         EnsureProtectedProgramFilesExecutable(appPath);
     }
 
+    // Keep a no-write/no-delete handle open until Process.Start returns. This
+    // prevents replacement of the validated file during the privileged launch.
+    public static FileStream OpenProtectedProgramFilesExecutable(string executablePath)
+    {
+        EnsureProtectedProgramFilesExecutable(executablePath);
+        var fullPath = Path.GetFullPath(executablePath);
+        var handle = CreateFileW(
+            fullPath, 0x80000000, 0x00000001, IntPtr.Zero, 3, 0x00200000, IntPtr.Zero);
+        if (handle.IsInvalid)
+        {
+            var error = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
+            handle.Dispose();
+            throw new System.ComponentModel.Win32Exception(
+                error, "Geschützter Programmdatei-Handle konnte nicht exklusiv geöffnet werden.");
+        }
+
+        try
+        {
+            if (!GetFileInformationByHandleEx(
+                    handle, 9, out var attributes,
+                    (uint)System.Runtime.InteropServices.Marshal.SizeOf<FileAttributeTagInfo>()))
+                throw new System.ComponentModel.Win32Exception(
+                    System.Runtime.InteropServices.Marshal.GetLastWin32Error(),
+                    "Programmdatei-Metadaten konnten nicht über den geöffneten Windows-Handle gelesen werden.");
+
+            if ((attributes.FileAttributes & 0x00000400) != 0)
+                throw new InvalidOperationException("Erhöht gestartete Programmdateien dürfen keine Reparse-Points sein.");
+
+            var finalPath = GetFinalPathFromHandle(handle);
+            if (!string.Equals(
+                    NormalizeWindowsPath(finalPath).TrimEnd(Path.DirectorySeparatorChar),
+                    NormalizeWindowsPath(fullPath).TrimEnd(Path.DirectorySeparatorChar),
+                    StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Der geöffnete Programmdatei-Handle verweist nicht auf den zuvor geprüften Pfad.");
+
+            // Re-check the handle-resolved path while the no-write/no-delete
+            // handle is held. Any mismatch or ACL uncertainty fails closed.
+            EnsureProtectedProgramFilesExecutable(finalPath);
+            return new FileStream(handle, FileAccess.Read, 4096, isAsync: false);
+        }
+        catch
+        {
+            handle.Dispose();
+            throw;
+        }
+    }
+
+    private static string GetFinalPathFromHandle(Microsoft.Win32.SafeHandles.SafeFileHandle handle)
+    {
+        var buffer = new System.Text.StringBuilder(32768);
+        var length = GetFinalPathNameByHandleW(handle, buffer, (uint)buffer.Capacity, 0);
+        if (length == 0 || length >= buffer.Capacity)
+            throw new System.ComponentModel.Win32Exception(
+                System.Runtime.InteropServices.Marshal.GetLastWin32Error(),
+                "Der endgültige Programmdateipfad konnte nicht über den Windows-Handle ermittelt werden.");
+        return buffer.ToString();
+    }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct FileAttributeTagInfo
+    {
+        public uint FileAttributes;
+        public uint ReparseTag;
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
+    private static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(
+        string fileName, uint desiredAccess, uint shareMode, IntPtr securityAttributes,
+        uint creationDisposition, uint flagsAndAttributes, IntPtr templateFile);
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool GetFileInformationByHandleEx(
+        Microsoft.Win32.SafeHandles.SafeFileHandle file, int fileInformationClass,
+        out FileAttributeTagInfo fileInformation, uint bufferSize);
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
+    private static extern uint GetFinalPathNameByHandleW(
+        Microsoft.Win32.SafeHandles.SafeFileHandle file, System.Text.StringBuilder filePath,
+        uint filePathLength, uint flags);
+
     public static void EnsureProtectedProgramFilesExecutable(string executablePath)
     {
         if (!Path.IsPathFullyQualified(executablePath) || !File.Exists(executablePath))
