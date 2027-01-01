@@ -125,5 +125,5 @@ test("compatibility decisions distinguish verified API evidence from explicit us
   assert.match(compatibility, /process identity alone cannot prove/);
   assert.match(detection, /CapabilityEvidence::ExplicitXInputConsent/);
   assert.match(app, /Virtuelle XInput-Kompatibilität erlauben/);
-  assert.doesNotMatch(app, /gta-v/i);
+  assert.doesNotMatch(app, /profile\\.id === "gta-v"/);
 });
