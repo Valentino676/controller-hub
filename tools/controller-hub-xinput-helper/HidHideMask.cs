@@ -413,8 +413,10 @@ internal static class HidHideMask
                     System.Runtime.InteropServices.Marshal.StructureToPtr(
                         new SidAndAttributes { Sid = sidPointer, Attributes = 0 },
                         sidArrayPointer, fDeleteOld: false);
+                    // DISABLE_MAX_PRIVILEGE plus a disabled Administrators SID
+                    // makes this an actual standard-user-style access check.
                     if (!CreateRestrictedToken(
-                            currentToken.DangerousGetHandle(), 0,
+                            currentToken.DangerousGetHandle(), 0x00000001,
                             1, sidArrayPointer, 0, IntPtr.Zero, 0, IntPtr.Zero,
                             out var restrictedToken))
                         throw new System.ComponentModel.Win32Exception(
