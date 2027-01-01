@@ -466,6 +466,36 @@ try {
     Assert-NoUntrustedDirectoryWriters $testDirectory -AllowCreateDirectories
     Assert-TrustedDirectoryParent (Join-Path $testDirectory 'ControllerHub')
 
+    # A pre-existing directory can have a trusted owner and protected DACL
+    # while still granting Users write access. Reject it before replacing the
+    # descriptor; normalizing it in place would leave a check-to-ACL race.
+    $writableExisting = Join-Path $testDirectory 'WritableExistingControllerHub'
+    [System.IO.Directory]::CreateDirectory($writableExisting) | Out-Null
+    $writableAcl = New-Object System.Security.AccessControl.DirectorySecurity
+    $writableAcl.SetAccessRuleProtection($true, $false)
+    $writableAcl.SetOwner($admins)
+    $writableAcl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new(
+        $admins, [System.Security.AccessControl.FileSystemRights]::FullControl,
+        [System.Security.AccessControl.AccessControlType]::Allow)) | Out-Null
+    $writableAcl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new(
+        $users, [System.Security.AccessControl.FileSystemRights]::WriteData,
+        [System.Security.AccessControl.AccessControlType]::Allow)) | Out-Null
+    Set-Acl -LiteralPath $writableExisting -AclObject $writableAcl
+    $writableRejected = $false
+    try { Protect-Directory $writableExisting } catch { $writableRejected = $true }
+    if (-not $writableRejected) {
+        throw 'A trusted-owner directory with an untrusted write ACE was normalized instead of rejected.'
+    }
+    $writableAfter = Get-Acl -LiteralPath $writableExisting
+    $writableUsersWrite = $writableAfter.GetAccessRules(
+        $true, $true, [System.Security.Principal.SecurityIdentifier]) |
+        Where-Object { $_.IdentityReference.Value -eq $users.Value -and
+            $_.AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Allow -and
+            (($_.FileSystemRights -band [System.Security.AccessControl.FileSystemRights]::WriteData) -ne 0) }
+    if (-not $writableUsersWrite) {
+        throw 'Protect-Directory changed the untrusted ACL before rejecting the directory.'
+    }
+
     # A user-created target must be rejected, not silently normalized into a
     # trusted directory. This is the important ProgramData pre-creation boundary.
     $precreated = Join-Path $testDirectory 'PreCreatedControllerHub'
@@ -564,6 +594,8 @@ finally {
   }
   assert.match(hidhideSetup, /using var installerGuard = HidHideMask\.OpenProtectedProgramFilesExecutable\(installerPath\)/);
   assert.match(hidhideSetup, /using var executableGuard = HidHideMask\.OpenProtectedProgramFilesExecutable\(executable\)/);
+  assert.match(hidhideSetup, /new ProcessStartInfo\(executable\)[\s\S]*?WorkingDirectory = executableDirectory/,
+    'HidHide setup probes must run from the trusted executable directory');
   assert.match(program, /using var uninstallerGuard = HidHideMask\.OpenProtectedProgramFilesExecutable\(expected\)/);
   assert.match(helper, /EnsureProtectedProgramFilesExecutable/);
   assert.match(helper, /IsExpectedControllerHubAppPath/);
