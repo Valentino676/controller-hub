@@ -270,7 +270,7 @@ test('elevated operations require a protected per-machine installation', () => {
   assert.match(program, /args\.Length == 3 && args\[0\] == "--restore-hidhide"/);
   assert.match(program, /var resourceRoot = Path\.Combine\(appDirectory, "resources"\)/);
   assert.match(program, /fullUninstallerPath\.StartsWith\(resourceRoot, StringComparison\.OrdinalIgnoreCase\)/);
-  assert.match(program, /EnsureProtectedProgramFilesExecutable\(fullUninstallerPath\)/);
+  assert.match(program, /HidHideMask\.EnsureControllerHubAppPathIsProtected\(fullUninstallerPath\)/);
   const hidhideSetup = readFileSync(resolve('tools/controller-hub-xinput-helper/HidHideSetup.cs'), 'utf8');
   assert.match(hidhideSetup, /private static void Run\(string executable[\s\S]*?EnsureProtectedProgramFilesExecutable\(executable\)/);
   assert.match(helper, /EnsureProtectedProgramFilesExecutable/);
