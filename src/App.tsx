@@ -1236,7 +1236,7 @@ export default function App() {
               {inputEnvironment ? <>
                 <div className="console-eyebrow">LAUFENDE SOFTWARE</div>
                 {inputEnvironment.observations.length ? inputEnvironment.observations.map((item) => <div className="reference-status-line" key={item.executable}><span>{item.name}</span><strong>{item.interpretation}</strong></div>) : <p className="tester-footnote">Keine bekannte Begleitsoftware im Prozess-Snapshot erkannt.</p>}
-                <div className="console-eyebrow" style={{ marginTop: 16 }}>ERKANNTE VIRTUELLE GERÄTE / BUSSE</div>
+                <div className="console-eyebrow" style={{ marginTop: 16 }}>GERÄTE- UND XINPUT-API-HINWEISE</div>
                 {inputEnvironment.deviceObservations.length ? inputEnvironment.deviceObservations.map((item) => <div className="reference-status-line" key={item.name + item.evidence}><span>{item.name}</span><strong>{item.evidence} {item.confidence}</strong></div>) : <p className="tester-footnote">{inputEnvironment.deviceScanComplete ? "Keine bekannten virtuellen Gamepad-Geräte oder -Busse erkannt." : "Geräteprüfung nicht vollständig."}</p>}
                 <div className="console-eyebrow" style={{ marginTop: 16 }}>STEAM-SPIELZUORDNUNG</div>
                 {inputEnvironment.steamGames.length ? inputEnvironment.steamGames.map((game) => <div className="reference-status-line" key={game.executable}><span>{game.executable}</span><strong>{game.evidence} {game.confidence}</strong></div>) : <p className="tester-footnote">{inputEnvironment.steamScanComplete ? "Kein laufender Prozess aus deinen Spielprofilen konnte aktuell einem Steam-Prozess-Vorfahren zugeordnet werden." : "Steam-Prozesszuordnung nicht vollständig geprüft."}</p>}
