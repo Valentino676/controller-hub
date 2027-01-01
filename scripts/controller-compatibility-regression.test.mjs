@@ -104,6 +104,8 @@ test("running application discovery is independent from optional saved profiles"
   const processAdapter = await read("src-tauri/src/games/process_lifecycle_adapter.rs");
   const lib = await read("src-tauri/src/lib.rs");
   assert.match(detection, /pub fn detect_running_applications/);
+  assert.match(detection, /ApplicationClassification::UnknownApplication/);
+  assert.match(detection, /controller_capability: super::compatibility::CapabilityEvidence::Unknown/);
   assert.match(processAdapter, /snapshot_process_candidates/);
   assert.match(lib, /async fn get_running_applications/);
   assert.match(lib, /async fn get_running_compatibility_target\(\s*\)/);
