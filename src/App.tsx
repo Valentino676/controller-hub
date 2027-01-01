@@ -1237,7 +1237,7 @@ export default function App() {
                 <div className="console-eyebrow">LAUFENDE SOFTWARE</div>
                 {inputEnvironment.observations.length ? inputEnvironment.observations.map((item) => <div className="reference-status-line" key={item.executable}><span>{item.name}</span><strong>{item.interpretation}</strong></div>) : <p className="tester-footnote">Keine bekannte Begleitsoftware im Prozess-Snapshot erkannt.</p>}
                 <div className="console-eyebrow" style={{ marginTop: 16 }}>ERKANNTE VIRTUELLE GERÄTE / BUSSE</div>
-                {inputEnvironment.deviceObservations.length ? inputEnvironment.deviceObservations.map((item) => <div className="reference-status-line" key={item.name + item.evidence}><span>{item.name}</span><strong>{item.evidence}</strong></div>) : <p className="tester-footnote">{inputEnvironment.deviceScanComplete ? "Keine bekannten virtuellen Gamepad-Geräte oder -Busse erkannt." : "Geräteprüfung nicht vollständig."}</p>}
+                {inputEnvironment.deviceObservations.length ? inputEnvironment.deviceObservations.map((item) => <div className="reference-status-line" key={item.name + item.evidence}><span>{item.name}</span><strong>{item.evidence} {item.confidence}</strong></div>) : <p className="tester-footnote">{inputEnvironment.deviceScanComplete ? "Keine bekannten virtuellen Gamepad-Geräte oder -Busse erkannt." : "Geräteprüfung nicht vollständig."}</p>}
                 <p className="tester-footnote">{inputEnvironment.notice}</p>
               </> : <p className="tester-footnote">Noch nicht geprüft. Starte die Prüfung, um bekannte Begleitsoftware zu erkennen.</p>}
             </section>

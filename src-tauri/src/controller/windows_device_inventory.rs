@@ -171,6 +171,24 @@ fn raw_input_steam_virtual_gamepad() -> Result<Vec<VirtualDeviceObservation>, St
     })
 }
 
+fn classify_virtual_bus(service: &str, hardware_ids: &str, friendly_name: &str) -> Option<VirtualDeviceObservation> {
+    if service.contains("vigembus") || hardware_ids.contains("root\\vigembus") {
+        Some(VirtualDeviceObservation {
+            name: if friendly_name.is_empty() { "ViGEm virtual gamepad bus".into() } else { friendly_name.into() },
+            evidence: "ViGEmBus-Geräteinstanz ist in Windows als vorhanden gelistet.".into(),
+            confidence: "Bus-Präsenz bestätigt; aktive virtuelle Controllerinstanz nicht bestätigt.".into(),
+        })
+    } else if service.contains("rewasd") || hardware_ids.contains("root\\rewasd") {
+        Some(VirtualDeviceObservation {
+            name: if friendly_name.is_empty() { "reWASD virtual device bus".into() } else { friendly_name.into() },
+            evidence: "reWASD-Geräteinstanz ist in Windows als vorhanden gelistet.".into(),
+            confidence: "Geräte-/Bus-Präsenz bestätigt; aktive virtuelle Controllerinstanz nicht bestätigt.".into(),
+        })
+    } else {
+        None
+    }
+}
+
 fn setupapi_virtual_bus_observations() -> Result<Vec<VirtualDeviceObservation>, String> {
     const DIGCF_PRESENT: u32 = 0x0000_0002;
     const DIGCF_ALLCLASSES: u32 = 0x0000_0004;
@@ -211,21 +229,7 @@ fn setupapi_virtual_bus_observations() -> Result<Vec<VirtualDeviceObservation>, 
         let hardware_ids = device_property_strings(set, &mut data, SPDRP_HARDWAREID).join(" ").to_ascii_lowercase();
         let friendly_name = device_property_strings(set, &mut data, SPDRP_FRIENDLYNAME).join(" ");
 
-        let observation = if service.contains("vigembus") || hardware_ids.contains("root\\vigembus") {
-            Some(VirtualDeviceObservation {
-                name: if friendly_name.is_empty() { "ViGEm virtual gamepad bus".into() } else { friendly_name },
-                evidence: "ViGEmBus-Geräteinstanz ist in Windows als vorhanden gelistet.".into(),
-                confidence: "Bus-Präsenz bestätigt; aktive virtuelle Controllerinstanz nicht bestätigt.".into(),
-            })
-        } else if service.contains("rewasd") || hardware_ids.contains("root\\rewasd") {
-            Some(VirtualDeviceObservation {
-                name: if friendly_name.is_empty() { "reWASD virtual device bus".into() } else { friendly_name },
-                evidence: "reWASD-Geräteinstanz ist in Windows als vorhanden gelistet.".into(),
-                confidence: "Geräte-/Bus-Präsenz bestätigt; aktive virtuelle Controllerinstanz nicht bestätigt.".into(),
-            })
-        } else {
-            None
-        };
+        let observation = classify_virtual_bus(&service, &hardware_ids, &friendly_name);
         if let Some(item) = observation {
             observations.push(item);
         }
@@ -289,6 +293,14 @@ mod tests {
         assert_eq!(VALVE_VIRTUAL_GAMEPAD_VID, 0x28DE);
         assert_eq!(VALVE_VIRTUAL_GAMEPAD_PID, 0x11FF);
         assert_ne!(VALVE_VIRTUAL_GAMEPAD_PID, 0x0000);
+    }
+
+    #[test]
+    fn known_virtual_bus_services_are_classified_without_guessing_from_names() {
+        assert!(classify_virtual_bus("vigembus", "", "").is_some());
+        assert!(classify_virtual_bus("", "root\\rewasd\\device", "").is_some());
+        assert!(classify_virtual_bus("hidusb", "usb\\vid_054c&pid_0ce6", "DualSense").is_none());
+        assert!(classify_virtual_bus("steam", "", "Steam Client").is_none());
     }
 
     #[test]
