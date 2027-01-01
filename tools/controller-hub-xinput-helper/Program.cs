@@ -1577,10 +1577,11 @@ internal static class Program
         try
         {
             File.Copy(Path.Combine(Environment.SystemDirectory, "cmd.exe"), path);
-            using var handle = CreateFileW(
-                path, 0x80000000, 0x00000001, IntPtr.Zero, 3, 0x00200000, IntPtr.Zero);
-            if (handle.IsInvalid) return false;
-            using var guard = new FileStream(handle, FileAccess.Read, 4096, isAsync: false);
+            // FileShare.Read denies write and delete sharing from every process
+            // while this guard is held. The production launch path additionally
+            // uses CreateFileW with FILE_FLAG_OPEN_REPARSE_POINT in HidHideMask.
+            using var guard = new FileStream(
+                path, FileMode.Open, FileAccess.Read, FileShare.Read);
 
             var executable = Environment.ProcessPath
                 ?? throw new InvalidOperationException("Current process path is unavailable.");
