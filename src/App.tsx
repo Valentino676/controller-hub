@@ -56,6 +56,11 @@ type GameProfile = {
   invertX: boolean; invertY: boolean;
   audioCaptureEnabled: boolean;
 };
+type RuntimeGameCandidate = {
+  gameId: string; displayName: string; executable: string; imagePath: string;
+  processId: number; processStartedAt100ns: number; windowTitle: string;
+  identityState: "provisional"; verified: false;
+};
 type LearningHostStatus = { state: "disabled" | "enabled" | "paused" | "error"; error: string | null };
 type PendingHapticFeedback = { requestId: number; eventType: string; expiresInMs: number };
 
@@ -102,7 +107,6 @@ const XINPUT_ENABLED = import.meta.env.VITE_XINPUT_ENABLED === "true";
 const nav = [
   { id: "overview", label: "Übersicht", Icon: Home },
   { id: "profiles", label: "Profile", Icon: SlidersHorizontal },
-  { id: "games", label: "Spiele", Icon: Gamepad2 },
   { id: "controller", label: "Controller", Icon: Gamepad2 },
   { id: "haptics", label: "HAPTIC INTELLIGENCE", Icon: BrainCircuit },
   ...(FIVEM_ENABLED ? [{ id: "latency", label: "Latency Lab", Icon: Activity }] : []),
@@ -172,6 +176,7 @@ export default function App() {
   const [input, setInput] = useState<ControllerInput | null>(null);
   const [profiles, setProfiles] = useState<GameProfile[]>([]);
   const [activeGameProfile, setActiveGameProfile] = useState<GameProfile | null>(null);
+  const [runtimeGameCandidate, setRuntimeGameCandidate] = useState<RuntimeGameCandidate | null>(null);
   const [editingProfile, setEditingProfile] = useState<GameProfile | null>(null);
   const [runtimeError, setRuntimeError] = useState("");
   const [hardwareMessage, setHardwareMessage] = useState("");
@@ -584,14 +589,15 @@ export default function App() {
       let profileQueryFailed = false;
       let compatibilityTargetQueryFailed = false;
       try {
-        const [profile, fiveMProcessId, controllerState, helperAlive, compatibilityTarget] = await Promise.all([
-          // A profile-store or process-query failure must not abort the routing
-          // decision. The independent compatibility query fails closed below.
+        const [profile, foregroundCandidate, fiveMProcessId, controllerState, helperAlive, compatibilityTarget] = await Promise.all([
+          // Profile matching remains a legacy compatibility layer. Generic
+          // foreground detection is independent and never authorizes routing.
           invoke<GameProfile | null>("get_running_game_profile").catch((error) => {
             profileQueryFailed = true;
             if (mounted) setProfileError("Spielprofil konnte nicht erkannt werden: " + String(error));
             return null;
           }),
+          invoke<RuntimeGameCandidate | null>("get_foreground_game_candidate").catch(() => null),
           // FiveM telemetry is optional. A transient process-list failure must
           // not abort universal XInput routing or be mistaken for process exit.
           FIVEM_ENABLED ? invoke<string | null>("get_fivem_process_id").catch(() => undefined) : Promise.resolve(null),
@@ -611,6 +617,7 @@ export default function App() {
             }),
         ]);
         if (mounted) {
+          if (foregroundCandidate) setRuntimeGameCandidate(foregroundCandidate);
           const previouslyManaged = autoManagedSessionRef.current;
           // null means the IPC query failed: preserve the last confirmed state
           // and do not infer process exit or start HidHide recovery.
@@ -1166,20 +1173,29 @@ export default function App() {
               <section className="reference-panel reference-quick">
                 <div className="reference-panel-heading"><Zap size={25}/><h2>Schnellaktionen</h2></div>
                 <div className="reference-action-grid">
-                  <button onClick={()=>setActive("games")}><Gamepad2 size={28}/><span>Spiele<br/>verwalten</span></button>
                   <button onClick={()=>setActive("profiles")}><SlidersHorizontal size={28}/><span>Profil-<br/>Einstellungen</span></button>
                   <button onClick={()=>setActive("updates")}><Layers3 size={28}/><span>Treiber<br/>verwalten</span></button>
                   <button onClick={()=>void checkForUpdates()}><Download size={28}/><span>Updates<br/>prüfen</span></button>
                 </div>
               </section>
               <section className="reference-panel reference-games">
-                <button className="reference-games-heading" onClick={()=>setActive("games")}><Gamepad2 size={28}/><span><strong>Spiele</strong><small>Verwalte deine Spiele und Profile</small></span><ChevronRight size={22}/></button>
-                <div className="reference-game-grid">
-                  {FIVEM_ENABLED ? <button onClick={()=>setActive("games")}><strong className="reference-game-mark fivem">F</strong><span>FiveM<small>(GTA RP)</small></span></button> : <button onClick={()=>setActive("games")}><Gamepad2 size={30}/><span>Spiele<small>Integrationen</small></span></button>}
-                  <button onClick={()=>setActive("games")}><strong className="reference-game-mark gtav">V</strong><span>GTA V<small>Profil öffnen</small></span></button>
-                  <button onClick={()=>setActive("games")}><Gamepad2 size={30}/><span>Weitere Spiele<small>(global)</small></span></button>
-                  <button onClick={()=>setActive("games")}><span className="reference-plus">+</span><span>Spiel<small>hinzufügen</small></span></button>
-                </div>
+                <div className="reference-panel-heading"><Gamepad2 size={25}/><h2>Automatische Erkennung</h2></div>
+                {runtimeGameCandidate ? (
+                  <div className="runtime-detection-state">
+                    <div className="runtime-detection-copy">
+                      <strong>{runtimeGameCandidate.displayName}</strong>
+                      <span>{runtimeGameCandidate.windowTitle || runtimeGameCandidate.executable}</span>
+                      <small>{runtimeGameCandidate.executable} · PID {runtimeGameCandidate.processId}</small>
+                    </div>
+                    <span className="runtime-detection-badge">LETZTER FUND</span>
+                    <p>Zuletzt erfasster Vordergrund-Prozess. Die Spielidentität ist noch nicht verifiziert; daraus werden weder Controller-Modus noch Lernfreigaben abgeleitet.</p>
+                  </div>
+                ) : (
+                  <div className="runtime-detection-empty">
+                    <strong>Warte auf ein externes Programm</strong>
+                    <span>Die Erkennung läuft automatisch im Hintergrund – ohne Store-Bibliothek oder manuelles Spielprofil.</span>
+                  </div>
+                )}
               </section>
             </div>
             <div className="reference-bottom-grid">
@@ -1572,15 +1588,6 @@ export default function App() {
               ))}
             </div>
             {profiles.length === 0 && <div className="console-empty-card"><Layers3 size={28}/><strong>Noch keine Profile</strong><span>Gespeicherte Spielprofile werden hier angezeigt.</span></div>}
-          </div>
-        ) : active === "games" ? (
-          <div className="console-page">
-            <div className="console-page-heading"><div className="console-eyebrow">CONTROLLER HUB / SPIELE</div><h1>Spiele</h1><p>Controller Hub überwacht laufende Prozesse und wählt das passende gespeicherte Profil.</p></div>
-            <div className="games-feature-card">
-              <div className="games-feature-icon"><Gamepad2 size={42}/></div>
-              <div><div className="console-eyebrow">AUTOMATISCHE SPIELERKENNUNG</div><h2>{activeGameProfile ? activeGameProfile.displayName : "Kein unterstütztes Spiel erkannt"}</h2><p>{activeGameProfile ? "Aktives Profil · " + activeGameProfile.executableNames.join(", ") : "Sobald ein Spiel aus deinen Profilen gestartet wird, erscheint es hier automatisch."}</p></div>
-              <span className={activeGameProfile ? "channel-state" : "coming-label"}>{activeGameProfile ? "AKTIV" : "BEREIT"}</span>
-            </div>
           </div>
         ) : active === "updates" ? (
           <div className="console-page">
