@@ -328,6 +328,65 @@ test('elevated operations require a protected per-machine installation', () => {
   }
   assert.equal((virtualOutput.match(/Assert-TrustedDirectoryParent \$root/g) || []).length, 2,
     'both elevated ProgramData paths must validate the parent before creating or protecting the ControllerHub root');
+  const directoryGuardStart = virtualOutput.indexOf('function Assert-NoUntrustedDirectoryWriters([string]$path) {');
+  const directoryGuardEnd = virtualOutput.indexOf('\\n}\\n\\nfunction Assert-TrustedDirectoryParent', directoryGuardStart) + 2;
+  const parentGuardStart = virtualOutput.indexOf('function Assert-TrustedDirectoryParent([string]$path) {', directoryGuardEnd);
+  const parentGuardEnd = virtualOutput.indexOf('\\n}\\n\\nfunction Protect-Directory', parentGuardStart) + 2;
+  assert.ok(directoryGuardStart >= 0 && directoryGuardEnd > directoryGuardStart &&
+    parentGuardStart > directoryGuardStart && parentGuardEnd > parentGuardStart,
+    'production ProgramData ACL guard functions must be extractable for a real Windows ACL test');
+  const programDataAclGuards = virtualOutput.slice(directoryGuardStart, directoryGuardEnd) + '\\n' +
+    virtualOutput.slice(parentGuardStart, parentGuardEnd);
+  const aclIntegrationScript = `$ErrorActionPreference = 'Stop'
+${programDataAclGuards}
+$testDirectory = Join-Path $env:TEMP ('controller-hub-programdata-acl-' + [Guid]::NewGuid().ToString('N'))
+[System.IO.Directory]::CreateDirectory($testDirectory) | Out-Null
+try {
+    $admins = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544')
+    $users = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-545')
+    $creatorOwner = New-Object System.Security.Principal.SecurityIdentifier('S-1-3-0')
+    $acl = New-Object System.Security.AccessControl.DirectorySecurity
+    $acl.SetAccessRuleProtection($true, $false)
+    $acl.SetOwner($admins)
+    $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new(
+        $admins, [System.Security.AccessControl.FileSystemRights]::FullControl,
+        [System.Security.AccessControl.AccessControlType]::Allow)) | Out-Null
+    $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new(
+        $users, [System.Security.AccessControl.FileSystemRights]::WriteData,
+        [System.Security.AccessControl.AccessControlType]::Allow)) | Out-Null
+    Set-Acl -LiteralPath $testDirectory -AclObject $acl
+    $rejected = $false
+    try { Assert-NoUntrustedDirectoryWriters $testDirectory } catch { $rejected = $true }
+    if (-not $rejected) { throw 'Untrusted Users write ACE was not rejected.' }
+
+    $acl.RemoveAccessRuleAll([System.Security.AccessControl.FileSystemAccessRule]::new(
+        $users, [System.Security.AccessControl.FileSystemRights]::FullControl,
+        [System.Security.AccessControl.AccessControlType]::Allow))
+    $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new(
+        $users, [System.Security.AccessControl.FileSystemRights]::ReadAndExecute,
+        [System.Security.AccessControl.AccessControlType]::Allow)) | Out-Null
+    $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new(
+        $creatorOwner, [System.Security.AccessControl.FileSystemRights]::FullControl,
+        [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit,
+        [System.Security.AccessControl.PropagationFlags]::InheritOnly,
+        [System.Security.AccessControl.AccessControlType]::Allow)) | Out-Null
+    Set-Acl -LiteralPath $testDirectory -AclObject $acl
+    Assert-NoUntrustedDirectoryWriters $testDirectory
+
+    Assert-TrustedDirectoryParent (Join-Path $env:ProgramData 'ControllerHub')
+    Write-Output 'PROGRAMDATA_ACL_GUARD_PASS'
+}
+finally {
+    Remove-Item -LiteralPath $testDirectory -Force -Recurse -ErrorAction SilentlyContinue
+}`;
+  if (process.platform === 'win32') {
+    const aclResult = spawnSync('powershell.exe', [
+      '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', aclIntegrationScript,
+    ], { encoding: 'utf8', timeout: 30000 });
+    assert.equal(aclResult.status, 0,
+      `production ProgramData ACL guard integration failed: ${aclResult.stdout}\\n${aclResult.stderr}`);
+    assert.match(aclResult.stdout, /PROGRAMDATA_ACL_GUARD_PASS/);
+  }
   assert.match(hidhideSetup, /using var installerGuard = HidHideMask\.OpenProtectedProgramFilesExecutable\(installerPath\)/);
   assert.match(hidhideSetup, /using var executableGuard = HidHideMask\.OpenProtectedProgramFilesExecutable\(executable\)/);
   assert.match(program, /using var uninstallerGuard = HidHideMask\.OpenProtectedProgramFilesExecutable\(expected\)/);
