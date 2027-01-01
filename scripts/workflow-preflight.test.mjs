@@ -292,6 +292,17 @@ test('elevated operations require a protected per-machine installation', () => {
   assert.match(helper, /GetFinalPathNameByHandleW/);
   assert.match(virtualOutput, /FileShare\]::Read/);
   assert.match(virtualOutput, /stagedGuard\.Dispose\(\)/);
+  const initialStageStart = virtualOutput.indexOf("let elevated_script = r#");
+  const initialStageEnd = virtualOutput.indexOf('"#;', initialStageStart);
+  assert.ok(initialStageStart >= 0 && initialStageEnd > initialStageStart,
+    'initial elevated helper staging script must be present');
+  const initialStageScript = virtualOutput.slice(initialStageStart, initialStageEnd);
+  assert.match(initialStageScript, /\$stagedGuard = \[System\.IO\.File\]::Open\([\s\S]*?\[System\.IO\.FileShare\]::Read\)/,
+    'initial elevated helper staging must deny write/delete sharing on the staged image');
+  assert.match(initialStageScript, /\$stagedGuard\.Dispose\(\)/,
+    'initial elevated helper staging must release its pinned handle after process creation');
+  assert.match(initialStageScript, /\$stagedGuard = [\s\S]*?Get-FileHash[\s\S]*?Start-Process[\s\S]*?finally \{[\s\S]*?\$stagedGuard\.Dispose\(\)/,
+    'staged image handle must cover final hash verification and process creation');
   assert.match(virtualOutput, /verifiedAcl\.AreAccessRulesProtected/);
   assert.match(hidhideSetup, /using var installerGuard = HidHideMask\.OpenProtectedProgramFilesExecutable\(installerPath\)/);
   assert.match(hidhideSetup, /using var executableGuard = HidHideMask\.OpenProtectedProgramFilesExecutable\(executable\)/);
