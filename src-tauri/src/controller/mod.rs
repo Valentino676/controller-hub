@@ -2,6 +2,8 @@ pub mod model;
 pub mod input_environment;
 #[cfg(windows)]
 mod windows_device_inventory;
+#[cfg(windows)]
+mod windows_steam_session;
 pub mod output;
 mod output_worker;
 pub mod service;
