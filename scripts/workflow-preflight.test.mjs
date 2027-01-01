@@ -249,7 +249,10 @@ test('elevated operations require a protected per-machine installation', () => {
   const virtualOutput = readFileSync(resolve('src-tauri/src/controller/virtual_output.rs'), 'utf8');
   const helper = readFileSync(resolve('tools/controller-hub-xinput-helper/HidHideMask.cs'), 'utf8');
   const program = readFileSync(resolve('tools/controller-hub-xinput-helper/Program.cs'), 'utf8');
+  const main = readFileSync(resolve('src-tauri/src/main.rs'), 'utf8');
   const helperBuildAction = readFileSync(resolve('.github/actions/build-xinput-helper/action.yml'), 'utf8');
+  assert.match(main, /if cfg!\(debug_assertions\)\s*\{\s*return Ok\(false\);\s*\}/,
+    'debug/source launches must remain usable without a Program Files installation');
   assert.match(helperBuildAction, /Get-FileHash -Path \$helper[\s\S]*?Get-FileHash -Path \$stagedHelper/);
   assert.match(helperBuildAction, /& \$stagedHelper --self-test[\s\S]*?Published self-contained Controller Hub XInput helper self-tests failed/);
   assert.match(config, /"installMode":\s*"perMachine"/);
