@@ -498,7 +498,13 @@ try {
 
     # Exercise the real ProgramData boundary using a separate local standard-user process.
     $testUser = 'ch_acl_' + [Guid]::NewGuid().ToString('N').Substring(0, 12)
-    $testPassword = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(24)) + 'aA1!'
+    # net.exe prompts interactively for passwords longer than 14 characters on
+    # compatibility paths. Keep this random password at 12 characters while
+    # retaining upper/lowercase, digit, and special-character complexity.
+    $passwordAlphabet = 'abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+    $passwordBytes = [Security.Cryptography.RandomNumberGenerator]::GetBytes(8)
+    $passwordSuffix = -join ($passwordBytes | ForEach-Object { $passwordAlphabet[[int]$_ % $passwordAlphabet.Length] })
+    $testPassword = 'aA1!' + $passwordSuffix
     $userCreated = $false
     $programDataTarget = Join-Path $env:ProgramData ('ControllerHub-acl-' + [Guid]::NewGuid().ToString('N'))
     $racePath = Join-Path $env:ProgramData ('ControllerHub-race-' + [Guid]::NewGuid().ToString('N'))
