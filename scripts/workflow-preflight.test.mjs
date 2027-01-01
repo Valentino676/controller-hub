@@ -561,11 +561,8 @@ public static class ControllerHubAclFixtureIdentity
         public IntPtr hProcess; public IntPtr hThread; public int dwProcessId; public int dwThreadId;
     }
     [DllImport("advapi32.dll", SetLastError=true, CharSet=CharSet.Unicode)]
-    private static extern bool LogonUser(string user, string domain, string password,
-        int logonType, int provider, out SafeAccessTokenHandle token);
-    [DllImport("advapi32.dll", SetLastError=true, CharSet=CharSet.Unicode)]
-    private static extern bool CreateProcessWithTokenW(SafeAccessTokenHandle token,
-        int logonFlags, string applicationName, StringBuilder commandLine,
+    private static extern bool CreateProcessWithLogonW(string user, string domain,
+        string password, int logonFlags, string applicationName, StringBuilder commandLine,
         int creationFlags, IntPtr environment, string currentDirectory,
         ref STARTUPINFO startupInfo, out PROCESS_INFORMATION processInformation);
     [DllImport("kernel32.dll", SetLastError=true)]
@@ -577,23 +574,23 @@ public static class ControllerHubAclFixtureIdentity
 
     public static IntPtr Start(string user, string domain, string password, string encodedCommand)
     {
-        const int LOGON32_LOGON_INTERACTIVE = 2;
-        const int LOGON32_PROVIDER_DEFAULT = 0;
-        if (!LogonUser(user, domain, password, LOGON32_LOGON_INTERACTIVE,
-                LOGON32_PROVIDER_DEFAULT, out SafeAccessTokenHandle token))
-            throw new Win32Exception(Marshal.GetLastWin32Error(), "Standard-user logon failed.");
-        using (token) {
-            var startup = new STARTUPINFO();
-            startup.cb = Marshal.SizeOf<STARTUPINFO>();
-            var powershell = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-            var command = new StringBuilder(((char)34) + powershell +
-                ((char)34) + " -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " + encodedCommand);
-            if (!CreateProcessWithTokenW(token, 0, null, command, 0x08000000,
-                    IntPtr.Zero, Environment.SystemDirectory, ref startup, out PROCESS_INFORMATION pi))
-                throw new Win32Exception(Marshal.GetLastWin32Error(), "Could not launch separate standard-user process.");
-            CloseHandle(pi.hThread);
-            return pi.hProcess;
-        }
+        // CreateProcessWithLogonW performs the logon and creates a real process
+        // with that user's primary token. Unlike CreateProcessWithTokenW it does
+        // not require the runner to hold SeImpersonatePrivilege, which hosted
+        // Windows runners do not consistently grant to the job process.
+        const int LOGON_WITH_PROFILE = 1;
+        var startup = new STARTUPINFO();
+        startup.cb = Marshal.SizeOf<STARTUPINFO>();
+        var powershell = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+        var command = new StringBuilder(((char)34) + powershell +
+            ((char)34) + " -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " + encodedCommand);
+        if (!CreateProcessWithLogonW(user, domain, password, LOGON_WITH_PROFILE,
+                powershell, command, 0x08000000, IntPtr.Zero, Environment.SystemDirectory,
+                ref startup, out PROCESS_INFORMATION pi))
+            throw new Win32Exception(Marshal.GetLastWin32Error(),
+                "Could not launch separate standard-user process with CreateProcessWithLogonW.");
+        CloseHandle(pi.hThread);
+        return pi.hProcess;
     }
     public static int Wait(IntPtr process) {
         try {
@@ -870,8 +867,8 @@ test('startup relaunch selects only the exact matching stable or development ins
 
 test('ProgramData adversarial ACL fixtures launch separate standard-user Windows processes', () => {
   const source = readFileSync(resolve('scripts/workflow-preflight.test.mjs'), 'utf8');
-  assert.match(source, /CreateProcessWithTokenW/);
-  assert.match(source, /LOGON32_LOGON_INTERACTIVE/);
+  assert.match(source, /CreateProcessWithLogonW/);
+  assert.match(source, /LOGON_WITH_PROFILE/);
   assert.match(source, /separate standard-user Windows process and primary logon token/);
   assert.match(source, /Standard-user process failed with exit code/);
 });
