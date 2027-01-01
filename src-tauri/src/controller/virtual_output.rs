@@ -805,7 +805,7 @@ trap {
     exit 1
 }
 
-function Assert-NoUntrustedDirectoryWriters([string]$path) {
+function Assert-NoUntrustedDirectoryWriters([string]$path, [switch]$AllowCreateDirectories) {
     $acl = Get-Acl -LiteralPath $path
     $trustedWriters = @(
         'S-1-5-32-544',
@@ -822,6 +822,15 @@ function Assert-NoUntrustedDirectoryWriters([string]$path) {
         [System.Security.AccessControl.FileSystemRights]::TakeOwnership -bor
         [System.Security.AccessControl.FileSystemRights]::CreateFiles -bor
         [System.Security.AccessControl.FileSystemRights]::CreateDirectories
+
+    # ProgramData may legitimately allow ordinary users to create a child directory.
+    # That does not let them modify or delete an existing ControllerHub directory:
+    # a pre-created path is independently rejected unless its owner and protected ACL
+    # are trusted. Permit only this one parent-directory right; all other write rights
+    # remain forbidden, including DeleteSubdirectoriesAndFiles and ChangePermissions.
+    if ($AllowCreateDirectories) {
+        $forbidden = $forbidden -band (-bnot [int][System.Security.AccessControl.FileSystemRights]::CreateDirectories)
+    }
 
     foreach ($rule in $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) {
         $sid = $rule.IdentityReference.Value
@@ -857,7 +866,7 @@ function Assert-TrustedDirectoryParent([string]$path) {
     )) {
         throw "Protected directory parent has an untrusted owner: $parent"
     }
-    Assert-NoUntrustedDirectoryWriters $parent
+    Assert-NoUntrustedDirectoryWriters $parent -AllowCreateDirectories
 }
 
 function Protect-Directory([string]$path) {
@@ -1403,7 +1412,7 @@ $stdoutFile = __STDOUT__
 $stderrFile = __STDERR__
 $arguments = @(__ARGUMENTS__)
 
-function Assert-NoUntrustedDirectoryWriters([string]$path) {
+function Assert-NoUntrustedDirectoryWriters([string]$path, [switch]$AllowCreateDirectories) {
     $acl = Get-Acl -LiteralPath $path
     $trustedWriters = @(
         'S-1-5-32-544',
@@ -1420,6 +1429,15 @@ function Assert-NoUntrustedDirectoryWriters([string]$path) {
         [System.Security.AccessControl.FileSystemRights]::TakeOwnership -bor
         [System.Security.AccessControl.FileSystemRights]::CreateFiles -bor
         [System.Security.AccessControl.FileSystemRights]::CreateDirectories
+
+    # ProgramData may legitimately allow ordinary users to create a child directory.
+    # That does not let them modify or delete an existing ControllerHub directory:
+    # a pre-created path is independently rejected unless its owner and protected ACL
+    # are trusted. Permit only this one parent-directory right; all other write rights
+    # remain forbidden, including DeleteSubdirectoriesAndFiles and ChangePermissions.
+    if ($AllowCreateDirectories) {
+        $forbidden = $forbidden -band (-bnot [int][System.Security.AccessControl.FileSystemRights]::CreateDirectories)
+    }
 
     foreach ($rule in $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) {
         $sid = $rule.IdentityReference.Value
@@ -1455,7 +1473,7 @@ function Assert-TrustedDirectoryParent([string]$path) {
     )) {
         throw "Protected directory parent has an untrusted owner: $parent"
     }
-    Assert-NoUntrustedDirectoryWriters $parent
+    Assert-NoUntrustedDirectoryWriters $parent -AllowCreateDirectories
 }
 
 function Protect-Directory([string]$path) {
