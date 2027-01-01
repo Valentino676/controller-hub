@@ -927,7 +927,6 @@ function Protect-Directory([string]$path) {
     Assert-NoUntrustedDirectoryWriters $path
 }
 
-$sourceGuard = Open-TrustedSourcePath $source $app
 $root = Split-Path -Parent $runtime
 Assert-TrustedDirectoryParent $root
 Protect-Directory $root
@@ -1064,107 +1063,6 @@ function Assert-NotReparseFile([string]$path) {
         if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
             throw "Protected file must not be a junction or symbolic link: $path"
         }
-    }
-}
-
-function Normalize-WindowsPath([string]$path) {
-    $fullPath = [System.IO.Path]::GetFullPath($path)
-    if ($fullPath.StartsWith('\\?\UNC\', [System.StringComparison]::OrdinalIgnoreCase)) {
-        return '\\' + $fullPath.Substring(8)
-    }
-    if ($fullPath.StartsWith('\\?\', [System.StringComparison]::OrdinalIgnoreCase)) {
-        return $fullPath.Substring(4)
-    }
-    return $fullPath
-}
-
-function Open-TrustedSourcePath([string]$path, [string]$appPath) {
-    $fullPath = Normalize-WindowsPath $path
-    $fullAppPath = Normalize-WindowsPath $appPath
-    if (-not (Test-Path -LiteralPath $fullPath -PathType Leaf) -or
-        -not (Test-Path -LiteralPath $fullAppPath -PathType Leaf)) {
-        throw 'Bundled helper source or installed application is missing.'
-    }
-
-    $roots = @(
-        [Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles),
-        [Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFilesX86)
-    ) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
-        ForEach-Object { (Normalize-WindowsPath $_).TrimEnd('\\', '/') } |
-        Select-Object -Unique
-    $root = $null
-    foreach ($candidate in $roots) {
-        $prefix = $candidate.TrimEnd('\\', '/') + [System.IO.Path]::DirectorySeparatorChar
-        if ($fullPath.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase) -and
-            $fullAppPath.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) {
-            $root = $candidate
-            break
-        }
-    }
-    if ($null -eq $root) {
-        throw 'Bundled helper source is not under the same known Program Files root as Controller Hub.'
-    }
-
-    $trustedWriters = @('S-1-5-32-544', 'S-1-5-18', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
-    $forbidden = [System.Security.AccessControl.FileSystemRights]::WriteData -bor
-        [System.Security.AccessControl.FileSystemRights]::AppendData -bor
-        [System.Security.AccessControl.FileSystemRights]::WriteAttributes -bor
-        [System.Security.AccessControl.FileSystemRights]::WriteExtendedAttributes -bor
-        [System.Security.AccessControl.FileSystemRights]::ChangePermissions -bor
-        [System.Security.AccessControl.FileSystemRights]::TakeOwnership -bor
-        [System.Security.AccessControl.FileSystemRights]::Delete -bor
-        [System.Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor
-        [System.Security.AccessControl.FileSystemRights]::CreateFiles -bor
-        [System.Security.AccessControl.FileSystemRights]::CreateDirectories
-
-    # Open first and deny write/delete sharing. The same pinned stream is used
-    # for the staged copy, so validation and copying cannot observe different
-    # source-file contents.
-    $sourceGuard = [System.IO.File]::Open(
-        $fullPath, [System.IO.FileMode]::Open,
-        [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)
-    try {
-        foreach ($candidatePath in @($fullPath, $fullAppPath)) {
-            $currentPath = $candidatePath
-            while ($true) {
-                $item = Get-Item -LiteralPath $currentPath -Force
-                if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
-                    throw "Trusted install path contains a junction or symbolic link: $currentPath"
-                }
-                $acl = Get-Acl -LiteralPath $currentPath
-                $owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
-                if ($trustedWriters -notcontains $owner) {
-                    throw "Trusted install path has an untrusted owner: $currentPath ($owner)"
-                }
-                foreach ($rule in $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) {
-                    if ($rule.AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Allow -and
-                        (($rule.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly) -eq 0) -and
-                        $trustedWriters -notcontains $rule.IdentityReference.Value -and
-                        (($rule.FileSystemRights -band $forbidden) -ne 0)) {
-                        throw "Trusted install path is writable by an untrusted user: $currentPath"
-                    }
-                }
-                if ([string]::Equals(
-                    (Normalize-WindowsPath $currentPath).TrimEnd('\\', '/'),
-                    $root,
-                    [System.StringComparison]::OrdinalIgnoreCase)) { break }
-                $parent = Split-Path -Parent $currentPath
-                if ([string]::IsNullOrWhiteSpace($parent) -or $parent -eq $currentPath) {
-                    throw 'Could not validate the complete trusted install path.'
-                }
-                $currentPath = $parent
-            }
-        }
-        # Recheck the source path after opening it; the stream remains pinned
-        # and denies write/delete sharing until the elevated launch completes.
-        $sourceItem = Get-Item -LiteralPath $fullPath -Force
-        if (($sourceItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
-            throw 'Bundled helper source became a reparse point during validation.'
-        }
-        return $sourceGuard
-    } catch {
-        $sourceGuard.Dispose()
-        throw
     }
 }
 
@@ -1688,6 +1586,108 @@ function Assert-NotReparseFile([string]$path) {
     }
 }
 
+function Normalize-WindowsPath([string]$path) {
+    $fullPath = [System.IO.Path]::GetFullPath($path)
+    if ($fullPath.StartsWith('\\?\UNC\', [System.StringComparison]::OrdinalIgnoreCase)) {
+        return '\\' + $fullPath.Substring(8)
+    }
+    if ($fullPath.StartsWith('\\?\', [System.StringComparison]::OrdinalIgnoreCase)) {
+        return $fullPath.Substring(4)
+    }
+    return $fullPath
+}
+
+function Open-TrustedSourcePath([string]$path, [string]$appPath) {
+    $fullPath = Normalize-WindowsPath $path
+    $fullAppPath = Normalize-WindowsPath $appPath
+    if (-not (Test-Path -LiteralPath $fullPath -PathType Leaf) -or
+        -not (Test-Path -LiteralPath $fullAppPath -PathType Leaf)) {
+        throw 'Bundled helper source or installed application is missing.'
+    }
+
+    $roots = @(
+        [Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles),
+        [Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFilesX86)
+    ) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
+        ForEach-Object { (Normalize-WindowsPath $_).TrimEnd('\\', '/') } |
+        Select-Object -Unique
+    $root = $null
+    foreach ($candidate in $roots) {
+        $prefix = $candidate.TrimEnd('\\', '/') + [System.IO.Path]::DirectorySeparatorChar
+        if ($fullPath.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase) -and
+            $fullAppPath.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+            $root = $candidate
+            break
+        }
+    }
+    if ($null -eq $root) {
+        throw 'Bundled helper source is not under the same known Program Files root as Controller Hub.'
+    }
+
+    $trustedWriters = @('S-1-5-32-544', 'S-1-5-18', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
+    $forbidden = [System.Security.AccessControl.FileSystemRights]::WriteData -bor
+        [System.Security.AccessControl.FileSystemRights]::AppendData -bor
+        [System.Security.AccessControl.FileSystemRights]::WriteAttributes -bor
+        [System.Security.AccessControl.FileSystemRights]::WriteExtendedAttributes -bor
+        [System.Security.AccessControl.FileSystemRights]::ChangePermissions -bor
+        [System.Security.AccessControl.FileSystemRights]::TakeOwnership -bor
+        [System.Security.AccessControl.FileSystemRights]::Delete -bor
+        [System.Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor
+        [System.Security.AccessControl.FileSystemRights]::CreateFiles -bor
+        [System.Security.AccessControl.FileSystemRights]::CreateDirectories
+
+    # Open first and deny write/delete sharing. The same pinned stream is used
+    # for the staged copy, so validation and copying cannot observe different
+    # source-file contents.
+    $sourceGuard = [System.IO.File]::Open(
+        $fullPath, [System.IO.FileMode]::Open,
+        [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)
+    try {
+        foreach ($candidatePath in @($fullPath, $fullAppPath)) {
+            $currentPath = $candidatePath
+            while ($true) {
+                $item = Get-Item -LiteralPath $currentPath -Force
+                if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+                    throw "Trusted install path contains a junction or symbolic link: $currentPath"
+                }
+                $acl = Get-Acl -LiteralPath $currentPath
+                $owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+                if ($trustedWriters -notcontains $owner) {
+                    throw "Trusted install path has an untrusted owner: $currentPath ($owner)"
+                }
+                foreach ($rule in $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) {
+                    if ($rule.AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Allow -and
+                        (($rule.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly) -eq 0) -and
+                        $trustedWriters -notcontains $rule.IdentityReference.Value -and
+                        (($rule.FileSystemRights -band $forbidden) -ne 0)) {
+                        throw "Trusted install path is writable by an untrusted user: $currentPath"
+                    }
+                }
+                if ([string]::Equals(
+                    (Normalize-WindowsPath $currentPath).TrimEnd('\\', '/'),
+                    $root,
+                    [System.StringComparison]::OrdinalIgnoreCase)) { break }
+                $parent = Split-Path -Parent $currentPath
+                if ([string]::IsNullOrWhiteSpace($parent) -or $parent -eq $currentPath) {
+                    throw 'Could not validate the complete trusted install path.'
+                }
+                $currentPath = $parent
+            }
+        }
+        # Recheck the source path after opening it; the stream remains pinned
+        # and denies write/delete sharing until the elevated launch completes.
+        $sourceItem = Get-Item -LiteralPath $fullPath -Force
+        if (($sourceItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw 'Bundled helper source became a reparse point during validation.'
+        }
+        return $sourceGuard
+    } catch {
+        $sourceGuard.Dispose()
+        throw
+    }
+}
+
+
 function Protect-File([string]$path) {
     $acl = New-Object System.Security.AccessControl.FileSecurity
     $acl.SetAccessRuleProtection($true, $false)
@@ -1701,6 +1701,7 @@ function Protect-File([string]$path) {
     Set-Acl -LiteralPath $path -AclObject $acl
 }
 
+$sourceGuard = Open-TrustedSourcePath $source $app
 $root = Split-Path -Parent $runtime
 Assert-TrustedDirectoryParent $root
 Protect-Directory $root
