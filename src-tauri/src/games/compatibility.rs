@@ -91,7 +91,6 @@ mod tests {
     use super::{capability_evidence_for_executable, decide_from_evidence, decision_for_executable, CapabilityEvidence, InputStrategy};
 
     #[test]
-    #[test]
     fn verified_generic_capability_can_select_xinput() {
         let decision = decide_from_evidence(CapabilityEvidence::VerifiedGenericGamepad, true);
         assert_eq!(decision.strategy, InputStrategy::XInputCompatibility);
