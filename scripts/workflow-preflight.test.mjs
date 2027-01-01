@@ -316,6 +316,8 @@ test('elevated operations require a protected per-machine installation', () => {
     'source trust must validate owner SIDs on the executable and its parent chain');
   assert.match(virtualOutput, /FileShare\]::Read/,
     'source handles must deny write and delete sharing while staging');
+  assert.equal((virtualOutput.match(/GetFinalPathNameByHandleW/g) || []).length, 2,
+    'both source guards must verify the final path resolved from the opened file handle');
   assert.match(virtualOutput, /\$diagnosticReady = \$false[\s\S]*?if \(\$diagnosticReady\)/,
     'the elevated staging trap must not write diagnostics before the ProgramData runtime directory is protected');
   assert.match(virtualOutput, /let diagnostic = helper_runtime_dir\.join/,
