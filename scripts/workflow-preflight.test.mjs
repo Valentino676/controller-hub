@@ -395,7 +395,15 @@ try {
     Set-Acl -LiteralPath $testDirectory -AclObject $acl
     Assert-NoUntrustedDirectoryWriters $testDirectory
 
-    Assert-TrustedDirectoryParent (Join-Path $env:ProgramData 'ControllerHub')
+    $programDataPath = $env:ProgramData
+    $programDataAcl = Get-Acl -LiteralPath $programDataPath
+    Write-Output ("PROGRAMDATA_OWNER|{0}" -f $programDataAcl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value)
+    foreach ($rule in $programDataAcl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) {
+        Write-Output ("PROGRAMDATA_ACE|SID={0}|TYPE={1}|RIGHTS={2}|RIGHTS_VALUE={3}|INHERITANCE={4}|PROPAGATION={5}|INHERITED={6}" -f
+            $rule.IdentityReference.Value, $rule.AccessControlType, $rule.FileSystemRights,
+            [int]$rule.FileSystemRights, $rule.InheritanceFlags, $rule.PropagationFlags, $rule.IsInherited)
+    }
+    Assert-TrustedDirectoryParent (Join-Path $programDataPath 'ControllerHub')
     Write-Output 'PROGRAMDATA_ACL_GUARD_PASS'
 }
 finally {
