@@ -304,6 +304,26 @@ test('elevated operations require a protected per-machine installation', () => {
   assert.match(initialStageScript, /\$stagedGuard = [\s\S]*?Get-FileHash[\s\S]*?Start-Process[\s\S]*?finally \{[\s\S]*?\$stagedGuard\.Dispose\(\)/,
     'staged image handle must cover final hash verification and process creation');
   assert.match(virtualOutput, /verifiedAcl\.AreAccessRulesProtected/);
+  assert.equal((virtualOutput.match(/function Assert-NoUntrustedDirectoryWriters/g) || []).length, 2,
+    'both elevated ProgramData scripts must define the directory write-ACE guard');
+  assert.equal((virtualOutput.match(/function Assert-TrustedDirectoryParent/g) || []).length, 2,
+    'both elevated ProgramData scripts must validate the parent directory');
+  const directoryProtectors = [...virtualOutput.matchAll(/function Protect-Directory\(\[string\]\$path\) \{[\\s\\S]*?\\n\}/g)]
+    .map(match => match[0]);
+  assert.equal(directoryProtectors.length, 2,
+    'initial helper staging and recovery command must both protect their directories');
+  for (const protector of directoryProtectors) {
+    const firstWriteGuard = protector.indexOf('Assert-NoUntrustedDirectoryWriters $path');
+    const applyAcl = protector.indexOf('Set-Acl -LiteralPath $path -AclObject $acl');
+    assert.ok(firstWriteGuard >= 0 && applyAcl > firstWriteGuard,
+      'existing or newly created directories must reject untrusted write ACEs before ACL normalization');
+    assert.match(protector, /createdOwner/,
+      'newly created directories must have their owner validated before use');
+    assert.match(protector, /Assert-NoUntrustedDirectoryWriters \$path[\\s\\S]*?Set-Acl[\\s\\S]*?Assert-NoUntrustedDirectoryWriters \$path/,
+      'directory ACL must be revalidated after it is applied');
+  }
+  assert.match(virtualOutput, /Assert-TrustedDirectoryParent \$root[\\s\\S]*?Protect-Directory \$root/,
+    'the ProgramData parent must be validated before the ControllerHub root is created or protected');
   assert.match(hidhideSetup, /using var installerGuard = HidHideMask\.OpenProtectedProgramFilesExecutable\(installerPath\)/);
   assert.match(hidhideSetup, /using var executableGuard = HidHideMask\.OpenProtectedProgramFilesExecutable\(executable\)/);
   assert.match(program, /using var uninstallerGuard = HidHideMask\.OpenProtectedProgramFilesExecutable\(expected\)/);
