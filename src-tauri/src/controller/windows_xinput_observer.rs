@@ -9,6 +9,7 @@ const XINPUT_USER_COUNT: u32 = 4;
 const ERROR_DEVICE_NOT_CONNECTED: u32 = 1167;
 const SAMPLE_COUNT: usize = 8;
 const SAMPLE_INTERVAL: Duration = Duration::from_millis(25);
+const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x0000_0800;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -33,7 +34,7 @@ type XInputGetState = unsafe extern "system" fn(u32, *mut XInputState) -> u32;
 
 #[link(name = "kernel32")]
 extern "system" {
-    fn LoadLibraryW(name: *const u16) -> *mut c_void;
+    fn LoadLibraryExW(name: *const u16, file: *mut c_void, flags: u32) -> *mut c_void;
     fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
     fn FreeLibrary(module: *mut c_void) -> i32;
 }
@@ -52,7 +53,7 @@ fn load_xinput_get_state() -> Result<(XInputLibrary, XInputGetState), String> {
     let mut last_error = String::new();
     for library in ["xinput1_4.dll", "xinput1_3.dll"] {
         let wide = library.encode_utf16().chain(std::iter::once(0)).collect::<Vec<_>>();
-        let handle = unsafe { LoadLibraryW(wide.as_ptr()) };
+        let handle = unsafe { LoadLibraryExW(wide.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
         if handle.is_null() {
             last_error = std::io::Error::last_os_error().to_string();
             continue;
