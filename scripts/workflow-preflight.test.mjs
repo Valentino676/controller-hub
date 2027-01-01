@@ -329,14 +329,14 @@ test('elevated operations require a protected per-machine installation', () => {
   assert.equal((virtualOutput.match(/Assert-TrustedDirectoryParent \$root/g) || []).length, 2,
     'both elevated ProgramData paths must validate the parent before creating or protecting the ControllerHub root');
   const directoryGuardStart = virtualOutput.indexOf('function Assert-NoUntrustedDirectoryWriters([string]$path) {');
-  const directoryGuardEnd = virtualOutput.indexOf('\n}\n\nfunction Assert-TrustedDirectoryParent', directoryGuardStart) + 2;
-  const parentGuardStart = virtualOutput.indexOf('function Assert-TrustedDirectoryParent([string]$path) {', directoryGuardEnd);
-  const parentGuardEnd = virtualOutput.indexOf('\n}\n\nfunction Protect-Directory', parentGuardStart) + 2;
-  assert.ok(directoryGuardStart >= 0 && directoryGuardEnd > directoryGuardStart &&
-    parentGuardStart > directoryGuardStart && parentGuardEnd > parentGuardStart,
-    'production ProgramData ACL guard functions must be extractable for a real Windows ACL test');
-  const programDataAclGuards = virtualOutput.slice(directoryGuardStart, directoryGuardEnd) + '\n' +
-    virtualOutput.slice(parentGuardStart, parentGuardEnd);
+  const parentGuardStart = virtualOutput.indexOf('function Assert-TrustedDirectoryParent([string]$path) {', directoryGuardStart);
+  const protectDirectoryStart = virtualOutput.indexOf('function Protect-Directory([string]$path) {', parentGuardStart);
+  assert.ok(directoryGuardStart >= 0 && parentGuardStart > directoryGuardStart &&
+    protectDirectoryStart > parentGuardStart,
+    'production ProgramData ACL guard function declarations must be present in order');
+  // Slice by function declarations rather than newline sequences: Windows Git checkouts
+  // may normalize the embedded Rust raw-string source to CRLF.
+  const programDataAclGuards = virtualOutput.slice(directoryGuardStart, protectDirectoryStart);
   const aclIntegrationScript = `$ErrorActionPreference = 'Stop'
 ${programDataAclGuards}
 $testDirectory = Join-Path $env:TEMP ('controller-hub-programdata-acl-' + [Guid]::NewGuid().ToString('N'))
