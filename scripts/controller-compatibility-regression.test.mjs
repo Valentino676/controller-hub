@@ -117,9 +117,15 @@ test("running application discovery is independent from optional saved profiles"
 test("profile deletion or corrupt profile storage cannot authorize or disable process discovery", async () => {
   const lib = await read("src-tauri/src/lib.rs");
   const app = await read("src/App.tsx");
-  const routeCommand = lib.match(/async fn get_running_compatibility_target[\s\S]*?\n}\n/);
-  assert.ok(routeCommand);
-  assert.doesNotMatch(routeCommand[0], /get_game_profiles|load_game_profiles/);
+  const routeCommandStart = lib.indexOf("async fn get_running_compatibility_target");
+  assert.notEqual(routeCommandStart, -1, "profile-independent compatibility routing command must exist");
+  const nextCommandStart = lib.indexOf("#[tauri::command]", routeCommandStart + 1);
+  const routeCommand = lib.slice(
+    routeCommandStart,
+    nextCommandStart === -1 ? lib.length : nextCommandStart,
+  );
+  assert.match(routeCommand, /detect_running_compatibility_target/);
+  assert.doesNotMatch(routeCommand, /get_game_profiles|load_game_profiles/);
   assert.match(app, /Profile enthalten nur optionale Einstellungen und Audio-Einwilligungen/);
   assert.doesNotMatch(app, /profileQueryFailed/);
 });
