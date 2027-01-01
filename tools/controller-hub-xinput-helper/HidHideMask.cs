@@ -1577,6 +1577,10 @@ internal static class HidHideMask
 
     private static string Run(string cli, params string[] arguments)
     {
+        // HidHideCLI is an elevated executable too. Pin the validated Program
+        // Files file object through process creation so a path replacement
+        // cannot redirect a mask or recovery operation to an untrusted binary.
+        using var executableGuard = OpenProtectedProgramFilesExecutable(cli);
         var start = new ProcessStartInfo(cli)
         {
             UseShellExecute = false,
