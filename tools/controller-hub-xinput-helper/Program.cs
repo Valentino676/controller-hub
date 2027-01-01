@@ -1548,6 +1548,10 @@ internal static class Program
             return Fail("HidHide-ACL-Prüfung klassifiziert reine Lese-/Ausführungsrechte fälschlich als Schreibzugriff.");
         if (!HidHideMask.SelfTestRejectsUnprotectedRecoveryDirectory())
             return Fail("HidHide-Recovery akzeptiert ein ungeschütztes Verzeichnis.");
+        if (!HidHideMask.SelfTestRecoveryAclRejectsUntrustedWriters())
+            return Fail("HidHide-Recovery-ACL-Prüfung erkennt untrusted Schreibrechte nicht korrekt.");
+        if (!HidHideMask.SelfTestRejectsRecoveryJunction())
+            return Fail("HidHide-Recovery akzeptiert ein Junction-Ziel.");
         if (!HidHideMask.SelfTestRejectsOversizedRecoveryState())
             return Fail("HidHide-Recovery akzeptiert einen übergroßen Datensatz.");
         if (!HidHideMask.SelfTestRejectsUnprotectedAppPath())
