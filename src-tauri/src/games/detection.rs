@@ -1,11 +1,19 @@
 use super::profile::GameProfile;
 use serde::Serialize;
 
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ApplicationClassification {
+    UnknownApplication,
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct DetectedApplication {
     pub process_id: u32,
     pub executable: String,
+    pub classification: ApplicationClassification,
+    pub controller_capability: super::compatibility::CapabilityEvidence,
 }
 
 /// Profile executable names are used only for optional settings and consent.
@@ -18,7 +26,14 @@ pub fn tracked_executable_names(profiles: &[GameProfile]) -> Vec<String> {
 
 #[cfg(target_os = "windows")]
 pub fn detect_running_applications() -> Result<Vec<DetectedApplication>, String> {
-    super::process_lifecycle_adapter::enumerate_running_applications()
+    super::process_lifecycle_adapter::enumerate_running_applications().map(|processes| {
+        processes.into_iter().map(|process| DetectedApplication {
+            process_id: process.process_id,
+            executable: process.executable,
+            classification: ApplicationClassification::UnknownApplication,
+            controller_capability: super::compatibility::CapabilityEvidence::Unknown,
+        }).collect()
+    })
 }
 #[cfg(not(target_os = "windows"))]
 pub fn detect_running_applications() -> Result<Vec<DetectedApplication>, String> { Ok(Vec::new()) }
