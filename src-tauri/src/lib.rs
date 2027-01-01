@@ -223,6 +223,14 @@ async fn get_runtime_status(
     Ok(runtime_status_for_device_count(device_count))
 }
 
+
+#[tauri::command]
+async fn get_input_environment_report() -> Result<controller::input_environment::InputEnvironmentReport, String> {
+    tauri::async_runtime::spawn_blocking(controller::input_environment::scan_process_advisories)
+        .await
+        .map_err(|error| format!("Input-Umgebungsprüfung fehlgeschlagen: {error}"))?
+}
+
 #[tauri::command]
 async fn get_controller_state(
     service: State<'_, controller::ControllerService>,
@@ -1348,6 +1356,7 @@ pub fn run() {
         save_controller_compatibility_settings,
         get_runtime_status,
         get_controller_state,
+        get_input_environment_report,
         get_hid_latency_metrics,
         reset_hid_latency_metrics,
         get_controller_snapshot,

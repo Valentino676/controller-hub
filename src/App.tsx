@@ -181,6 +181,15 @@ export default function App() {
   const [compatibilitySettingsBusy, setCompatibilitySettingsBusy] = useState(false);
   const [compatibilityGame, setCompatibilityGame] = useState<string | null>(null);
   const [compatibilityMessage, setCompatibilityMessage] = useState("");
+  const [inputEnvironment, setInputEnvironment] = useState<{ scanComplete: boolean; observations: { name: string; executable: string; interpretation: string }[]; notice: string } | null>(null);
+  const [inputEnvironmentBusy, setInputEnvironmentBusy] = useState(false);
+  const refreshInputEnvironment = async () => {
+    if (inputEnvironmentBusy) return;
+    setInputEnvironmentBusy(true);
+    try { setInputEnvironment(await invoke("get_input_environment_report")); }
+    catch (error) { setInputEnvironment({ scanComplete: false, observations: [], notice: "Prüfung fehlgeschlagen: " + String(error) }); }
+    finally { setInputEnvironmentBusy(false); }
+  };
   const universalXInputEnabledRef = useRef(universalXInputEnabled);
   universalXInputEnabledRef.current = universalXInputEnabled;
   const compatibilitySettingsLoadedRef = useRef(false);
@@ -1221,6 +1230,15 @@ export default function App() {
               <div className="summary-meta"><span>AKKUSTAND</span><strong>{input?.batteryPercent != null ? input.batteryPercent + "%" : "—"}</strong></div>
               <div className={"summary-state " + (connected ? "online" : "")}><i />{connected ? "Aktiv" : "Wartet"}</div>
             </section>
+            <section className="tester-card" style={{ marginBottom: 22 }}>
+              <div className="tester-card-heading"><div><div className="console-eyebrow">KONFLIKT-CHECK</div><h2>Weitere Controller-Software</h2></div><button className="test-action" disabled={inputEnvironmentBusy} onClick={() => void refreshInputEnvironment()}>{inputEnvironmentBusy ? "Prüfe …" : "Erneut prüfen"}</button></div>
+              <p className="tester-footnote">Erkennt laufende Begleitsoftware. Das ist kein Beweis, dass ein virtueller Controller aktiv ist; es werden keine Treiber oder Geräte verändert.</p>
+              {inputEnvironment ? <>
+                {inputEnvironment.observations.length ? inputEnvironment.observations.map((item) => <div className="reference-status-line" key={item.executable}><span>{item.name}</span><strong>{item.interpretation}</strong></div>) : <p className="tester-footnote">Keine bekannte Begleitsoftware im Prozess-Snapshot erkannt.</p>}
+                <p className="tester-footnote">{inputEnvironment.notice}</p>
+              </> : <p className="tester-footnote">Noch nicht geprüft. Starte die Prüfung, um bekannte Begleitsoftware zu erkennen.</p>}
+            </section>
+
             <div className="controller-tester-intro">
               <div><div className="console-eyebrow">LIVE-DIAGNOSE</div><h2>Controller-Tester</h2></div>
               <span className={"live-state " + (input ? "online" : "")}><i />{input ? "Signal empfangen" : "Warte auf Eingaben"}</span>
