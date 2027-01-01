@@ -104,7 +104,7 @@ test("compatibility routing is game-agnostic and process discovery follows valid
   const detection = await read("src-tauri/src/games/detection.rs");
   const profile = await read("src-tauri/src/games/profile.rs");
   const lib = await read("src-tauri/src/lib.rs");
-  assert.match(compatibility, /native_support_for_executable\(_executable: &str\)/);
+  assert.match(compatibility, /capability_evidence_for_executable\(_executable: &str\)/);
   assert.doesNotMatch(compatibility, /GTA|Rockstar/i);
   assert.match(detection, /pub fn tracked_executable_names/);
   assert.match(detection, /profiles\.iter\(\)/);
