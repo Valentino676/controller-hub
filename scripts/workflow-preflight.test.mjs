@@ -308,6 +308,10 @@ test('elevated operations require a protected per-machine installation', () => {
     'both elevated ProgramData scripts must define the directory write-ACE guard');
   assert.equal((virtualOutput.match(/function Assert-TrustedDirectoryParent/g) || []).length, 2,
     'both elevated ProgramData scripts must validate the parent directory');
+  assert.equal((virtualOutput.match(/\$trustedCreatorOwner = \$sid -eq 'S-1-3-0'/g) || []).length, 2,
+    'both ProgramData scripts must narrowly allow only inherit-only CREATOR OWNER ACEs');
+  assert.equal((virtualOutput.match(/-not \$trustedCreatorOwner/g) || []).length, 2,
+    'CREATOR OWNER must not bypass write checks unless its ACE is inherit-only');
   const directoryProtectors = [...virtualOutput.matchAll(/function Protect-Directory\(\[string\]\$path\) \{[\s\S]*?\n\}/g)]
     .map(match => match[0]);
   assert.equal(directoryProtectors.length, 2,
