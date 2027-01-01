@@ -449,7 +449,7 @@ try {
     try { Assert-TrustedDirectoryParent (Join-Path $junctionPath 'ControllerHub') }
     catch { $rejected = $true }
     if (-not $rejected) { throw 'A junction in the ProgramData parent chain was accepted.' }
-    Remove-Item -LiteralPath $junctionPath -Force
+    [System.IO.Directory]::Delete($junctionPath)
     if ((Test-Path -LiteralPath $junctionPath) -or
         -not (Test-Path -LiteralPath $marker -PathType Leaf) -or
         [System.IO.File]::ReadAllText($marker) -ne 'target-preserved') {
@@ -463,7 +463,7 @@ finally {
 }`;
   if (process.platform === 'win32') {
     const recoveryAclIntegrationScript = aclIntegrationScript
-      .replace(programDataAclGuards, recoveryProgramDataAclGuards)
+      .replace(programDataAclGuards, () => recoveryProgramDataAclGuards)
       .replace('PROGRAMDATA_PARENT_GUARD_FIXTURE_PASS', 'PROGRAMDATA_RECOVERY_GUARD_FIXTURE_PASS');
     for (const [label, script, passMarker] of [
       ['initial staging', aclIntegrationScript, /PROGRAMDATA_PARENT_GUARD_FIXTURE_PASS/],
