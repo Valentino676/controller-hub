@@ -343,6 +343,19 @@ test('elevated operations require a protected per-machine installation', () => {
   // Slice by function declarations rather than newline sequences: Windows Git checkouts
   // may normalize the embedded Rust raw-string source to CRLF.
   const programDataAclGuards = virtualOutput.slice(directoryGuardStart, protectDirectoryStart);
+  const recoveryDirectoryGuardStart = virtualOutput.indexOf(
+    'function Assert-NoUntrustedDirectoryWriters([string]$path, [switch]$AllowCreateDirectories) {',
+    protectDirectoryStart);
+  const recoveryParentGuardStart = virtualOutput.indexOf(
+    'function Assert-TrustedDirectoryParent([string]$path) {', recoveryDirectoryGuardStart);
+  const recoveryProtectDirectoryStart = virtualOutput.indexOf(
+    'function Protect-Directory([string]$path) {', recoveryParentGuardStart);
+  assert.ok(recoveryDirectoryGuardStart > protectDirectoryStart &&
+    recoveryParentGuardStart > recoveryDirectoryGuardStart &&
+    recoveryProtectDirectoryStart > recoveryParentGuardStart,
+    'recovery ProgramData ACL guard function declarations must be present in order');
+  const recoveryProgramDataAclGuards = virtualOutput.slice(
+    recoveryDirectoryGuardStart, recoveryProtectDirectoryStart);
   const aclIntegrationScript = `$ErrorActionPreference = 'Stop'
 Import-Module Microsoft.PowerShell.Security -ErrorAction Stop
 ${programDataAclGuards}
@@ -449,12 +462,20 @@ finally {
     Remove-Item -LiteralPath $testDirectory -Force -Recurse -ErrorAction SilentlyContinue
 }`;
   if (process.platform === 'win32') {
-    const aclResult = spawnSync('pwsh.exe', [
-      '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', aclIntegrationScript,
-    ], { encoding: 'utf8', timeout: 30000 });
-    assert.equal(aclResult.status, 0,
-      `production ProgramData ACL guard integration failed: ${aclResult.stdout}\n${aclResult.stderr}`);
-    assert.match(aclResult.stdout, /PROGRAMDATA_PARENT_GUARD_FIXTURE_PASS/);
+    const recoveryAclIntegrationScript = aclIntegrationScript
+      .replace(programDataAclGuards, recoveryProgramDataAclGuards)
+      .replace('PROGRAMDATA_PARENT_GUARD_FIXTURE_PASS', 'PROGRAMDATA_RECOVERY_GUARD_FIXTURE_PASS');
+    for (const [label, script, passMarker] of [
+      ['initial staging', aclIntegrationScript, /PROGRAMDATA_PARENT_GUARD_FIXTURE_PASS/],
+      ['recovery', recoveryAclIntegrationScript, /PROGRAMDATA_RECOVERY_GUARD_FIXTURE_PASS/],
+    ]) {
+      const aclResult = spawnSync('pwsh.exe', [
+        '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script,
+      ], { encoding: 'utf8', timeout: 30000 });
+      assert.equal(aclResult.status, 0,
+        `production ProgramData ${label} ACL guard integration failed: ${aclResult.stdout}\\n${aclResult.stderr}`);
+      assert.match(aclResult.stdout, passMarker);
+    }
   }
   assert.match(hidhideSetup, /using var installerGuard = HidHideMask\.OpenProtectedProgramFilesExecutable\(installerPath\)/);
   assert.match(hidhideSetup, /using var executableGuard = HidHideMask\.OpenProtectedProgramFilesExecutable\(executable\)/);
