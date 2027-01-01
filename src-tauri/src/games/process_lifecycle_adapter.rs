@@ -8,6 +8,7 @@ use crate::games::event_core::{
     EVENT_SCHEMA_VERSION,
 };
 use crate::controller::game_event_runtime::GameEventHapticMapper;
+use serde::Serialize;
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::sync::Arc;
