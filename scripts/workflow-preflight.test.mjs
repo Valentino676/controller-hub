@@ -651,8 +651,11 @@ public static class ControllerHubAclFixtureIdentity
     Write-Output 'PROGRAMDATA_PARENT_GUARD_FIXTURE_PASS'
 }
 finally {
-    Remove-Item -LiteralPath $testDirectory -Force -Recurse -ErrorAction SilentlyContinue
-}`;
+    Remove-Item -LiteralPath $testDirectory -Force -Recurse -ErrorAction Stop
+}
+# PowerShell can otherwise propagate a stale native-command exit code from
+# fixture setup/cleanup even after the assertions completed successfully.
+exit 0`;
   if (process.platform === 'win32') {
     const recoveryAclIntegrationScript = aclIntegrationScript
       .replace(programDataAclGuards, () => recoveryProgramDataAclGuards)
