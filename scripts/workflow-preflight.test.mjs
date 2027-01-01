@@ -387,7 +387,7 @@ test('HIDMaestro archive extraction rejects traversal, links, duplicates, and ov
   assert.match(action, /System\.IO\.Compression\.ZipFile\]::OpenRead/);
   assert.match(action, /Split\('\/'\) -contains '\.\.'/);
   assert.match(action, /Replace\('\\\\', '\/'\)/);
-  assert.match(action, /Contains\(': '\)/);
+  assert.match(action, /Contains\(':'\)/);
   assert.match(action, /reservedWindowsName/);
   assert.match(action, /unsafeWindowsSegment/);
   assert.match(action, /unixType -eq 0xA000/);
