@@ -543,6 +543,7 @@ using System;
 using System.ComponentModel;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Threading.Tasks;
 using Microsoft.Win32.SafeHandles;
 using System.Security.Principal;
 
@@ -587,10 +588,73 @@ public static class ControllerHubAclFixtureIdentity
             });
         }
     }
+
+    public static Task StartDirectoryCreateAsStandardUser(
+        string userName,
+        string domain,
+        string password,
+        string targetPath)
+    {
+        const int LOGON32_LOGON_NETWORK = 3;
+        const int LOGON32_PROVIDER_DEFAULT = 0;
+        if (!LogonUser(userName, domain, password, LOGON32_LOGON_NETWORK,
+                LOGON32_PROVIDER_DEFAULT, out SafeAccessTokenHandle token))
+        {
+            throw new Win32Exception(Marshal.GetLastWin32Error(),
+                "Could not obtain the temporary standard-user race token.");
+        }
+
+        return Task.Run(() =>
+        {
+            using (token)
+            {
+                WindowsIdentity.RunImpersonated(token, () =>
+                    Directory.CreateDirectory(targetPath));
+            }
+        });
+    }
+
+    public static bool TryCreateChildDirectoryAsStandardUser(
+        string userName,
+        string domain,
+        string password,
+        string targetPath)
+    {
+        const int LOGON32_LOGON_NETWORK = 3;
+        const int LOGON32_PROVIDER_DEFAULT = 0;
+        if (!LogonUser(userName, domain, password, LOGON32_LOGON_NETWORK,
+                LOGON32_PROVIDER_DEFAULT, out SafeAccessTokenHandle token))
+        {
+            throw new Win32Exception(Marshal.GetLastWin32Error(),
+                "Could not obtain the temporary standard-user verification token.");
+        }
+
+        using (token)
+        {
+            try
+            {
+                WindowsIdentity.RunImpersonated(token, () =>
+                    Directory.CreateDirectory(targetPath));
+                return true;
+            }
+            catch (UnauthorizedAccessException)
+            {
+                return false;
+            }
+        }
+    }
 }
 '@
         function Invoke-StandardUserDirectoryCreate([string]$targetPath) {
             [ControllerHubAclFixtureIdentity]::CreateDirectoryAsStandardUser(
+                $testUser, $env:COMPUTERNAME, $testPassword, $targetPath)
+        }
+        function Start-StandardUserDirectoryCreate([string]$targetPath) {
+            return [ControllerHubAclFixtureIdentity]::StartDirectoryCreateAsStandardUser(
+                $testUser, $env:COMPUTERNAME, $testPassword, $targetPath)
+        }
+        function Test-StandardUserCanCreateChild([string]$targetPath) {
+            return [ControllerHubAclFixtureIdentity]::TryCreateChildDirectoryAsStandardUser(
                 $testUser, $env:COMPUTERNAME, $testPassword, $targetPath)
         }
         Assert-TrustedDirectoryParent $programDataTarget
@@ -617,6 +681,35 @@ public static class ControllerHubAclFixtureIdentity
         Remove-Item Function:\Test-Path -ErrorAction SilentlyContinue
         if (-not $script:programDataRaceInjected -or -not $rejected) { throw 'Real standard-user process creation race was not rejected.' }
         if ((Get-Acl -LiteralPath $racePath).GetOwner([System.Security.Principal.SecurityIdentifier]).Value -eq $admins.Value) { throw 'Production guard changed ownership of the raced directory.' }
+
+        # Exercise the actual check/create/protect sequence concurrently with
+        # a separate standard-user token. Either the user wins creation and
+        # production must reject the user-owned directory, or the elevated
+        # path wins and the user must be unable to create anything beneath it.
+        for ($iteration = 0; $iteration -lt 12; $iteration++) {
+            $concurrentPath = Join-Path $env:ProgramData ('ControllerHub-concurrent-' + [Guid]::NewGuid().ToString('N'))
+            $concurrentChild = Join-Path $concurrentPath 'unprivileged-child'
+            $userTask = Start-StandardUserDirectoryCreate $concurrentPath
+            $guardRejected = $false
+            try { Protect-Directory $concurrentPath } catch { $guardRejected = $true }
+            try { $userTask.GetAwaiter().GetResult() } catch [System.UnauthorizedAccessException] { }
+            if (-not (Test-Path -LiteralPath $concurrentPath -PathType Container)) {
+                throw "Concurrent ProgramData race did not leave a verifiable directory (iteration $iteration)."
+            }
+            $concurrentOwner = (Get-Acl -LiteralPath $concurrentPath).GetOwner(
+                [System.Security.Principal.SecurityIdentifier]).Value
+            if ($concurrentOwner -eq $admins.Value) {
+                if ($guardRejected) {
+                    throw "Production guard rejected its own protected directory after winning the concurrent race (iteration $iteration)."
+                }
+                if (Test-StandardUserCanCreateChild $concurrentChild) {
+                    throw "Standard user created a child inside the concurrently protected directory (iteration $iteration)."
+                }
+            } elseif (-not $guardRejected) {
+                throw "Production guard accepted a standard-user-owned directory in the concurrent race (iteration $iteration)."
+            }
+            Remove-Item -LiteralPath $concurrentPath -Force -Recurse -ErrorAction Stop
+        }
     }
     finally {
         Remove-Item Function:\Test-Path -ErrorAction SilentlyContinue
