@@ -509,7 +509,13 @@ try {
         $credential = [System.Management.Automation.PSCredential]::new("$env:COMPUTERNAME\$testUser", (ConvertTo-SecureString $testPassword -AsPlainText -Force))
         function Invoke-StandardUserDirectoryCreate([string]$targetPath) {
             $escapedTarget = $targetPath.Replace("'", "''")
-            $childScript = "`$ErrorActionPreference = 'Stop'; `$identity = [Security.Principal.WindowsIdentity]::GetCurrent(); `$principal = [Security.Principal.WindowsPrincipal]::new(`$identity); if (`$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Child unexpectedly has administrator membership.' }; [System.IO.Directory]::CreateDirectory('$escapedTarget') | Out-Null"
+            $childScript = @'
+$ErrorActionPreference = 'Stop'
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+$principal = [Security.Principal.WindowsPrincipal]::new($identity)
+if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Child unexpectedly has administrator membership.' }
+[System.IO.Directory]::CreateDirectory('$escapedTarget') | Out-Null
+'@
             $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($childScript))
             $child = Start-Process -FilePath (Join-Path $PSHOME 'pwsh.exe') -Credential $credential -ArgumentList @('-NoProfile', '-NonInteractive', '-EncodedCommand', $encoded) -Wait -PassThru -LoadUserProfile
             if ($child.ExitCode -ne 0) { throw "Standard-user child failed with exit code $($child.ExitCode)." }
