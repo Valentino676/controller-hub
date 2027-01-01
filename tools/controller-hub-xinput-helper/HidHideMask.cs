@@ -656,11 +656,11 @@ internal static class HidHideMask
         {
             foreach (var path in paths)
             {
-                // FILE_READ_ATTRIBUTES; share read only so rename, delete,
-                // and child-entry mutation requests cannot pass this handle.
-                // Open the directory itself without following a final reparse point.
+                // FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+                // share read only so rename, delete, and child-entry mutation
+                // requests cannot pass this directory handle.
                 var directoryHandle = CreateFileW(
-                    path, 0x00000080, 0x00000001, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero);
+                    path, 0x00100081, 0x00000001, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero);
                 if (directoryHandle.IsInvalid)
                 {
                     var error = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
