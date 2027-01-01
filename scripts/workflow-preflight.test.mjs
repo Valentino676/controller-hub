@@ -481,7 +481,8 @@ try {
     [System.IO.Directory]::CreateDirectory($junctionTarget) | Out-Null
     $marker = Join-Path $junctionTarget 'must-survive.txt'
     [System.IO.File]::WriteAllText($marker, 'target-preserved')
-    & $env:ComSpec /d /c "mklink /J `"$junctionPath`" `"$junctionTarget`"" | Out-Null
+    $mklinkCommand = 'mklink /J "' + $junctionPath + '" "' + $junctionTarget + '"'
+    & $env:ComSpec /d /c $mklinkCommand | Out-Null
     if (-not (Test-Path -LiteralPath $junctionPath) -or
         ((Get-Item -LiteralPath $junctionPath -Force).Attributes -band [System.IO.FileAttributes]::ReparsePoint) -eq 0) {
         throw 'Could not create the parent-junction race fixture.'
