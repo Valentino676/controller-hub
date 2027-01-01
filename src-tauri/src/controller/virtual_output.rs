@@ -2075,6 +2075,7 @@ mod tests {
         VirtualOutputState,
     };
     use crate::controller::model::{ConnectionType, ControllerState, DetectedController};
+    use std::time::Duration;
 
     fn test_device(product_id: u16, connection: ConnectionType) -> DetectedController {
         DetectedController {
