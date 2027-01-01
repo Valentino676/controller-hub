@@ -381,14 +381,23 @@ internal static class HidHideMask
                 return false;
             }
 
-            return child.ExitCode == 0 &&
+            var passed = child.ExitCode == 0 &&
                 Directory.Exists(installDirectory) &&
                 !Directory.Exists(movedDirectory) &&
                 File.Exists(executable) &&
                 File.Exists(Path.Combine(attackerDirectory, "attacker.txt"));
+            if (!passed)
+                Console.Error.WriteLine(
+                    "DIRECTORY_CHAIN_PIN_TEST state: childExit=" + child.ExitCode +
+                    "; installExists=" + Directory.Exists(installDirectory) +
+                    "; movedExists=" + Directory.Exists(movedDirectory) +
+                    "; executableExists=" + File.Exists(executable));
+            return passed;
         }
-        catch
+        catch (Exception error)
         {
+            Console.Error.WriteLine(
+                "DIRECTORY_CHAIN_PIN_TEST exception: " + error.GetType().Name + ": " + error.Message);
             return false;
         }
         finally
