@@ -38,6 +38,35 @@ internal static class HidHideMask
     private static bool HasWritePermissions(FileSystemRights rights) =>
         (rights & UntrustedWriteRights) != 0;
 
+    private static bool HasUntrustedWriteAce(IEnumerable<FileSystemAccessRule> rules)
+    {
+        var trustedWriters = new HashSet<SecurityIdentifier>
+        {
+            new(WellKnownSidType.BuiltinAdministratorsSid, null),
+            new(WellKnownSidType.LocalSystemSid, null),
+            new SecurityIdentifier("S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464")
+        };
+        return rules.Any(rule =>
+            rule.AccessControlType == AccessControlType.Allow &&
+            rule.IdentityReference is SecurityIdentifier sid &&
+            !trustedWriters.Contains(sid) &&
+            HasWritePermissions(rule.FileSystemRights));
+    }
+
+    public static bool SelfTestRecoveryAclRejectsUntrustedWriters()
+    {
+        var users = new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null);
+        var admins = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+        var userWrite = new FileSystemAccessRule(users, FileSystemRights.WriteData,
+            AccessControlType.Allow);
+        var userRead = new FileSystemAccessRule(users, FileSystemRights.ReadAndExecute,
+            AccessControlType.Allow);
+        var adminWrite = new FileSystemAccessRule(admins, FileSystemRights.FullControl,
+            AccessControlType.Allow);
+        return HasUntrustedWriteAce(new[] { userWrite }) &&
+            !HasUntrustedWriteAce(new[] { userRead, adminWrite });
+    }
+
     private static bool IsTrustedInstallOwner(SecurityIdentifier owner)
     {
         var administrators = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
@@ -111,21 +140,11 @@ internal static class HidHideMask
         if (owner is null || !owner.Equals(administrators))
             throw new InvalidOperationException("HidHide-Recovery-Verzeichnis gehört nicht der lokalen Administratorgruppe.");
 
-        var trustedWriters = new HashSet<SecurityIdentifier>
-        {
-            new(WellKnownSidType.BuiltinAdministratorsSid, null),
-            new(WellKnownSidType.LocalSystemSid, null),
-            new SecurityIdentifier("S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464")
-        };
-        foreach (FileSystemAccessRule rule in security.GetAccessRules(true, true, typeof(SecurityIdentifier)))
-        {
-            if (rule.AccessControlType == AccessControlType.Allow &&
-                rule.IdentityReference is SecurityIdentifier sid &&
-                !trustedWriters.Contains(sid) &&
-                HasWritePermissions(rule.FileSystemRights))
-                throw new InvalidOperationException(
-                    "HidHide-Recovery-Verzeichnis erlaubt einem normalen Benutzer Schreibzugriff.");
-        }
+        var rules = security.GetAccessRules(true, true, typeof(SecurityIdentifier))
+            .Cast<FileSystemAccessRule>();
+        if (HasUntrustedWriteAce(rules))
+            throw new InvalidOperationException(
+                "HidHide-Recovery-Verzeichnis erlaubt einem normalen Benutzer Schreibzugriff.");
     }
 
     public static bool SelfTestRejectsOversizedRecoveryState()
@@ -175,6 +194,44 @@ internal static class HidHideMask
         finally
         {
             try { File.Delete(path); } catch { }
+        }
+    }
+
+    public static bool SelfTestRejectsRecoveryJunction()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "controller-hub-recovery-junction-" + Guid.NewGuid().ToString("N"));
+        var target = Path.Combine(root, "target");
+        var junction = Path.Combine(root, "junction");
+        Directory.CreateDirectory(target);
+        Directory.CreateDirectory(root);
+        try
+        {
+            using var createJunction = Process.Start(new ProcessStartInfo
+            {
+                FileName = Environment.GetEnvironmentVariable("ComSpec") ?? "cmd.exe",
+                Arguments = "/d /c mklink /J \"" + junction + "\" \"" + target + "\"",
+                UseShellExecute = false,
+                CreateNoWindow = true
+            }) ?? throw new InvalidOperationException("Junction-Testprozess konnte nicht gestartet werden.");
+            if (!createJunction.WaitForExit(10000) || createJunction.ExitCode != 0 ||
+                !Directory.Exists(junction) ||
+                (File.GetAttributes(junction) & FileAttributes.ReparsePoint) == 0)
+                return false;
+
+            try
+            {
+                EnsureRecoveryDirectoryIsProtected(junction);
+                return false;
+            }
+            catch (InvalidOperationException)
+            {
+                return true;
+            }
+        }
+        finally
+        {
+            try { Directory.Delete(junction); } catch { }
+            try { Directory.Delete(root, recursive: true); } catch { }
         }
     }
 
