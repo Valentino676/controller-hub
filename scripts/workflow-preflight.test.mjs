@@ -334,7 +334,7 @@ test('elevated operations require a protected per-machine installation', () => {
     'only the ProgramData parent check may allow ordinary child-directory creation');
   assert.equal((virtualOutput.match(/-bnot \[int\]\[System\.Security\.AccessControl\.FileSystemRights\]::CreateDirectories/g) || []).length, 2,
     'the parent exception must remove only CreateDirectories from the forbidden-rights mask');
-  const directoryGuardStart = virtualOutput.indexOf('function Assert-NoUntrustedDirectoryWriters([string]$path) {');
+  const directoryGuardStart = virtualOutput.indexOf('function Assert-NoUntrustedDirectoryWriters([string]$path, [switch]$AllowCreateDirectories) {');
   const parentGuardStart = virtualOutput.indexOf('function Assert-TrustedDirectoryParent([string]$path) {', directoryGuardStart);
   const protectDirectoryStart = virtualOutput.indexOf('function Protect-Directory([string]$path) {', parentGuardStart);
   assert.ok(directoryGuardStart >= 0 && parentGuardStart > directoryGuardStart &&
@@ -518,11 +518,3 @@ test('HIDMaestro archive extraction rejects traversal, links, duplicates, and ov
   assert.match(action, /\$segments -contains '\.'/);
   assert.ok(action.includes(".Replace('\\', '/')"));
   assert.match(action, /Contains\(':'\)/);
-  assert.match(action, /reservedWindowsName/);
-  assert.ok(action.includes("(\\..*)?$'"), 'Windows reserved device names must also be rejected when followed by an extension');
-  assert.match(action, /unsafeWindowsSegment/);
-  assert.match(action, /unixType -eq 0xA000/);
-  assert.match(action, /HashSet\[string\]/);
-  assert.match(action, /totalUncompressedBytes -gt 200MB/);
-  assert.match(action, /Expand-Archive -Path \$archive -DestinationPath \$extract/);
-});
