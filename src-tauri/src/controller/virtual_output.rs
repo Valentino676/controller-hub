@@ -1397,6 +1397,55 @@ $stdoutFile = __STDOUT__
 $stderrFile = __STDERR__
 $arguments = @(__ARGUMENTS__)
 
+function Assert-NoUntrustedDirectoryWriters([string]$path) {
+    $acl = Get-Acl -LiteralPath $path
+    $trustedWriters = @(
+        'S-1-5-32-544',
+        'S-1-5-18',
+        'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
+    )
+    $forbidden = [System.Security.AccessControl.FileSystemRights]::WriteData -bor
+        [System.Security.AccessControl.FileSystemRights]::AppendData -bor
+        [System.Security.AccessControl.FileSystemRights]::WriteAttributes -bor
+        [System.Security.AccessControl.FileSystemRights]::WriteExtendedAttributes -bor
+        [System.Security.AccessControl.FileSystemRights]::Delete -bor
+        [System.Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor
+        [System.Security.AccessControl.FileSystemRights]::ChangePermissions -bor
+        [System.Security.AccessControl.FileSystemRights]::TakeOwnership -bor
+        [System.Security.AccessControl.FileSystemRights]::CreateFiles -bor
+        [System.Security.AccessControl.FileSystemRights]::CreateDirectories
+
+    foreach ($rule in $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) {
+        $sid = $rule.IdentityReference.Value
+        if ($rule.AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Allow -and
+            $sid -notin $trustedWriters -and
+            (($rule.FileSystemRights -band $forbidden) -ne 0)) {
+            throw "Protected directory has an untrusted write-capable ACE: $path ($sid)"
+        }
+    }
+}
+
+function Assert-TrustedDirectoryParent([string]$path) {
+    $parent = Split-Path -Parent $path
+    if ([string]::IsNullOrWhiteSpace($parent)) {
+        throw "Protected directory has no verifiable parent: $path"
+    }
+    $parentItem = Get-Item -LiteralPath $parent -Force
+    if (($parentItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+        throw "Protected directory parent must not be a junction or symbolic link: $parent"
+    }
+    $parentAcl = Get-Acl -LiteralPath $parent
+    $parentOwner = $parentAcl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+    if ($parentOwner -notin @(
+        'S-1-5-32-544',
+        'S-1-5-18',
+        'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
+    )) {
+        throw "Protected directory parent has an untrusted owner: $parent"
+    }
+    Assert-NoUntrustedDirectoryWriters $parent
+}
+
 function Protect-Directory([string]$path) {
     if (Test-Path -LiteralPath $path) {
         $item = Get-Item -LiteralPath $path -Force
