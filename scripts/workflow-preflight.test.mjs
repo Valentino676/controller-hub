@@ -535,42 +535,63 @@ try {
         if ($netExitCode -ne 0) { throw "Could not create the temporary standard-user account (exit $netExitCode): $($netOutput -join ' ')" }
         $userCreated = $true
         $credential = [System.Management.Automation.PSCredential]::new("$env:COMPUTERNAME\$testUser", (ConvertTo-SecureString $testPassword -AsPlainText -Force))
-        function Invoke-StandardUserDirectoryCreate([string]$targetPath) {
-            $escapedTarget = $targetPath.Replace("'", "''")
-            $childScript = @'
-$ErrorActionPreference = 'Stop'
-$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
-$principal = [Security.Principal.WindowsPrincipal]::new($identity)
-if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Child unexpectedly has administrator membership.' }
-[System.IO.Directory]::CreateDirectory('__TARGET__') | Out-Null
+        # Use a real standard-user logon token and impersonate it in-process.
+        # Credential-based Process.Start delegates to CreateProcessWithLogonW,
+        # which is not reliable in the hosted runner's service session.
+        Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.IO;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+using System.Security.Principal;
+
+public static class ControllerHubAclFixtureIdentity
+{
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern bool LogonUser(
+        string userName,
+        string domain,
+        string password,
+        int logonType,
+        int logonProvider,
+        out SafeAccessTokenHandle token);
+
+    public static void CreateDirectoryAsStandardUser(
+        string userName,
+        string domain,
+        string password,
+        string targetPath)
+    {
+        const int LOGON32_LOGON_NETWORK = 3;
+        const int LOGON32_PROVIDER_DEFAULT = 0;
+        if (!LogonUser(userName, domain, password, LOGON32_LOGON_NETWORK,
+                LOGON32_PROVIDER_DEFAULT, out SafeAccessTokenHandle token))
+        {
+            throw new Win32Exception(Marshal.GetLastWin32Error(),
+                "Could not obtain the temporary standard-user logon token.");
+        }
+
+        using (token)
+        {
+            WindowsIdentity.RunImpersonated(token, () =>
+            {
+                using (WindowsIdentity identity = WindowsIdentity.GetCurrent())
+                {
+                    WindowsPrincipal principal = new WindowsPrincipal(identity);
+                    if (principal.IsInRole(WindowsBuiltInRole.Administrator))
+                        throw new InvalidOperationException(
+                            "Impersonated fixture unexpectedly has administrator membership.");
+                }
+                Directory.CreateDirectory(targetPath);
+            });
+        }
+    }
+}
 '@
-            $childScript = $childScript.Replace('__TARGET__', $escapedTarget)
-            $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($childScript))
-            # CreateProcessWithLogonW must use a directory accessible to the
-            # temporary standard account; the GitHub runner checkout directory
-            # is not guaranteed to be traversable by that account.
-            $startInfo = [System.Diagnostics.ProcessStartInfo]::new()
-            $startInfo.FileName = Join-Path $PSHOME 'pwsh.exe'
-            $startInfo.UserName = $testUser
-            $startInfo.Domain = $env:COMPUTERNAME
-            $startInfo.Password = $credential.Password
-            # The fixture does not need a profile hive. Avoid LOGON_WITH_PROFILE so
-            # CreateProcessWithLogonW only has to create the standard-user process.
-            $startInfo.UseShellExecute = $false
-            $startInfo.WorkingDirectory = $env:SystemRoot
-            # CreateProcessWithLogonW receives one command-line string. Using
-            # ProcessStartInfo.Arguments avoids the ArgumentList quoting path,
-            # which is not consistently supported by credential-based launches.
-            $startInfo.Arguments = "-NoProfile -NonInteractive -EncodedCommand $encoded"
-            $child = [System.Diagnostics.Process]::Start($startInfo)
-            if (-not $child) { throw 'Could not start the standard-user child process.' }
-            try {
-                $child.WaitForExit()
-                if ($child.ExitCode -ne 0) { throw "Standard-user child failed with exit code $($child.ExitCode)." }
-            }
-            finally {
-                $child.Dispose()
-            }
+        function Invoke-StandardUserDirectoryCreate([string]$targetPath) {
+            [ControllerHubAclFixtureIdentity]::CreateDirectoryAsStandardUser(
+                $testUser, $env:COMPUTERNAME, $testPassword, $targetPath)
         }
         Assert-TrustedDirectoryParent $programDataTarget
         Invoke-StandardUserDirectoryCreate $programDataTarget
