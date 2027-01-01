@@ -1231,7 +1231,7 @@ export default function App() {
               <div className={"summary-state " + (connected ? "online" : "")}><i />{connected ? "Aktiv" : "Wartet"}</div>
             </section>
             <section className="tester-card" style={{ marginBottom: 22 }}>
-              <div className="tester-card-heading"><div><div className="console-eyebrow">KONFLIKT-CHECK</div><h2>Weitere Controller-Software</h2></div><button className="test-action" disabled={inputEnvironmentBusy} onClick={() => void refreshInputEnvironment()}>{inputEnvironmentBusy ? "Prüfe …" : "Erneut prüfen"}</button></div>
+              <div className="tester-card-heading"><div><div className="console-eyebrow">KONFLIKT-CHECK</div><h2>Weitere Controller-Software</h2></div><button className="test-action" disabled={inputEnvironmentBusy} onClick={() => void refreshInputEnvironment()}>{inputEnvironmentBusy ? "Prüfe …" : "Prüfen"}</button></div>
               <p className="tester-footnote">Erkennt laufende Begleitsoftware. Das ist kein Beweis, dass ein virtueller Controller aktiv ist; es werden keine Treiber oder Geräte verändert.</p>
               {inputEnvironment ? <>
                 {inputEnvironment.observations.length ? inputEnvironment.observations.map((item) => <div className="reference-status-line" key={item.executable}><span>{item.name}</span><strong>{item.interpretation}</strong></div>) : <p className="tester-footnote">Keine bekannte Begleitsoftware im Prozess-Snapshot erkannt.</p>}

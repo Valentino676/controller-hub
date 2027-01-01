@@ -1412,6 +1412,7 @@ pub fn run() {
         save_controller_compatibility_settings,
         get_runtime_status,
         get_controller_state,
+        get_input_environment_report,
         get_hid_latency_metrics,
         reset_hid_latency_metrics,
         get_controller_snapshot,
