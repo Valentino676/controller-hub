@@ -17,6 +17,49 @@ pub enum NativeSupport {
     Unknown,
 }
 
+
+/// Provenance of a controller-capability decision. Process names are never a
+/// capability source. A future runtime probe may report native support only
+/// after it has evidence that the game actually consumes the physical device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CapabilityEvidence {
+    /// The user explicitly selected the virtual XInput compatibility route
+    /// for this validated game profile.
+    ExplicitXInputConsent,
+    /// A future runtime provider positively verified native DualSense input.
+    VerifiedNativeDualSense,
+    /// No reliable capability evidence is available.
+    Unknown,
+}
+
+pub fn decide_from_evidence(
+    evidence: CapabilityEvidence,
+    compatibility_backend_available: bool,
+) -> CompatibilityDecision {
+    match evidence {
+        CapabilityEvidence::VerifiedNativeDualSense => CompatibilityDecision {
+            strategy: InputStrategy::NativeDualSense,
+            reason: "Native DualSense input was positively verified; virtual XInput output is suppressed.".into(),
+            may_show_playstation_glyphs: true,
+        },
+        CapabilityEvidence::ExplicitXInputConsent if compatibility_backend_available => CompatibilityDecision {
+            strategy: InputStrategy::XInputCompatibility,
+            reason: "The active game profile explicitly permits the virtual XInput compatibility route.".into(),
+            may_show_playstation_glyphs: false,
+        },
+        CapabilityEvidence::ExplicitXInputConsent => CompatibilityDecision {
+            strategy: InputStrategy::Unsupported,
+            reason: "The profile permits XInput compatibility, but the backend is unavailable.".into(),
+            may_show_playstation_glyphs: false,
+        },
+        CapabilityEvidence::Unknown => CompatibilityDecision {
+            strategy: InputStrategy::Unsupported,
+            reason: "Controller capability is not verified. No virtual device is started because process identity alone cannot prove which input API the game consumes.".into(),
+            may_show_playstation_glyphs: false,
+        },
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct CompatibilityDecision {
     pub strategy: InputStrategy,
@@ -70,8 +113,12 @@ pub fn decision_for_executable(
     executable: &str,
     compatibility_backend_available: bool,
 ) -> CompatibilityDecision {
-    decide(
-        native_support_for_executable(executable),
+    decide_from_evidence(
+        match native_support_for_executable(executable) {
+            NativeSupport::VerifiedDualSense => CapabilityEvidence::VerifiedNativeDualSense,
+            NativeSupport::VerifiedGenericOnly => CapabilityEvidence::Unknown,
+            NativeSupport::Unknown => CapabilityEvidence::Unknown,
+        },
         compatibility_backend_available,
     )
 }
@@ -85,7 +132,7 @@ pub fn native_support_for_executable(_executable: &str) -> NativeSupport {
 
 #[cfg(test)]
 mod tests {
-    use super::{decide, native_support_for_executable, InputStrategy, NativeSupport};
+    use super::{decide, decide_from_evidence, native_support_for_executable, CapabilityEvidence, InputStrategy, NativeSupport};
 
     #[test]
     fn verified_native_dualsense_suppresses_virtual_output() {
@@ -110,6 +157,27 @@ mod tests {
     fn missing_backend_is_reported() {
         let decision = decide(NativeSupport::VerifiedGenericOnly, false);
         assert_eq!(decision.strategy, InputStrategy::Unsupported);
+    }
+
+    #[test]
+    fn explicit_profile_consent_is_the_only_current_generic_xinput_evidence() {
+        let decision = decide_from_evidence(CapabilityEvidence::ExplicitXInputConsent, true);
+        assert_eq!(decision.strategy, InputStrategy::XInputCompatibility);
+        assert!(decision.reason.contains("explicitly permits"));
+    }
+
+    #[test]
+    fn unknown_evidence_fails_closed_even_when_backend_is_available() {
+        let decision = decide_from_evidence(CapabilityEvidence::Unknown, true);
+        assert_eq!(decision.strategy, InputStrategy::Unsupported);
+        assert!(decision.reason.contains("cannot prove"));
+    }
+
+    #[test]
+    fn native_route_requires_positive_capability_evidence() {
+        let decision = decide_from_evidence(CapabilityEvidence::VerifiedNativeDualSense, true);
+        assert_eq!(decision.strategy, InputStrategy::NativeDualSense);
+        assert!(decision.may_show_playstation_glyphs);
     }
 
     #[test]

@@ -115,8 +115,8 @@ fn profile_fallback_decision(
     backend_available: bool,
 ) -> super::compatibility::CompatibilityDecision {
     if profile.preferred_strategy == "compatibility" {
-        super::compatibility::decide(
-            super::compatibility::NativeSupport::VerifiedGenericOnly,
+        super::compatibility::decide_from_evidence(
+            super::compatibility::CapabilityEvidence::ExplicitXInputConsent,
             backend_available,
         )
     } else {
