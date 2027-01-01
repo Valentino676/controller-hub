@@ -800,7 +800,7 @@ internal static class Program
                     // fixed 64-byte size preserves framing on the bidirectional pipe.
                     if (report[0] == 0x7f)
                     {
-                        var configuration = Encoding.UTF8.GetString(report, 1, report.Length - 1).TrimEnd('\\0');
+                        var configuration = Encoding.UTF8.GetString(report, 1, report.Length - 1).TrimEnd('\0');
                         mapping = ParseMappingConfiguration(configuration, out var generation);
                         if (generation.HasValue)
                             WritePipeLine(pipe, $"CONFIG_APPLIED:{generation.Value}");
@@ -808,7 +808,7 @@ internal static class Program
                     }
                     if (report[0] == 0x7e)
                     {
-                        var request = Encoding.UTF8.GetString(report, 1, report.Length - 1).TrimEnd('\\0');
+                        var request = Encoding.UTF8.GetString(report, 1, report.Length - 1).TrimEnd('\0');
                         if (TryParseOutputProofRequest(request, out var proofGeneration))
                         {
                             var proof = RunVirtualOutputProof(controller.SubmitState, profile);
