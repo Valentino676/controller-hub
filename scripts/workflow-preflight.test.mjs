@@ -404,6 +404,45 @@ try {
     Set-Acl -LiteralPath $testDirectory -AclObject $parentAcl
     Assert-NoUntrustedDirectoryWriters $testDirectory -AllowCreateDirectories
     Assert-TrustedDirectoryParent (Join-Path $testDirectory 'ControllerHub')
+
+    # A user-created target must be rejected, not silently normalized into a
+    # trusted directory. This is the important ProgramData pre-creation boundary.
+    $precreated = Join-Path $testDirectory 'PreCreatedControllerHub'
+    [System.IO.Directory]::CreateDirectory($precreated) | Out-Null
+    $precreatedOwner = (Get-Acl -LiteralPath $precreated).GetOwner(
+        [System.Security.Principal.SecurityIdentifier]).Value
+    $rejected = $false
+    try { Protect-Directory $precreated } catch { $rejected = $true }
+    if (-not $rejected) { throw 'A pre-created untrusted ControllerHub directory was accepted.' }
+    $ownerAfter = (Get-Acl -LiteralPath $precreated).GetOwner(
+        [System.Security.Principal.SecurityIdentifier]).Value
+    if ($ownerAfter -ne $precreatedOwner) {
+        throw 'Protect-Directory changed the owner of a rejected pre-created directory.'
+    }
+
+    # A junction in the validated parent chain must be rejected. Removing the
+    # rejected junction must not remove or alter its target.
+    $junctionTarget = Join-Path $testDirectory 'junction-target'
+    $junctionPath = Join-Path $testDirectory 'junction-parent'
+    [System.IO.Directory]::CreateDirectory($junctionTarget) | Out-Null
+    $marker = Join-Path $junctionTarget 'must-survive.txt'
+    [System.IO.File]::WriteAllText($marker, 'target-preserved')
+    & $env:ComSpec /d /c "mklink /J `"$junctionPath`" `"$junctionTarget`"" | Out-Null
+    if (-not (Test-Path -LiteralPath $junctionPath) -or
+        ((Get-Item -LiteralPath $junctionPath -Force).Attributes -band [System.IO.FileAttributes]::ReparsePoint) -eq 0) {
+        throw 'Could not create the parent-junction race fixture.'
+    }
+    $rejected = $false
+    try { Assert-TrustedDirectoryParent (Join-Path $junctionPath 'ControllerHub') }
+    catch { $rejected = $true }
+    if (-not $rejected) { throw 'A junction in the ProgramData parent chain was accepted.' }
+    Remove-Item -LiteralPath $junctionPath -Force
+    if ((Test-Path -LiteralPath $junctionPath) -or
+        -not (Test-Path -LiteralPath $marker -PathType Leaf) -or
+        [System.IO.File]::ReadAllText($marker) -ne 'target-preserved') {
+        throw 'Junction cleanup modified or removed its target.'
+    }
+
     Write-Output 'PROGRAMDATA_PARENT_GUARD_FIXTURE_PASS'
 }
 finally {
