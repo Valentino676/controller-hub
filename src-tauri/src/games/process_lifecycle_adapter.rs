@@ -16,6 +16,13 @@ pub const PROCESS_LIFECYCLE_ADAPTER_ID: &str = "windows.process.lifecycle";
 pub const PROCESS_LIFECYCLE_GAME_ID: &str = "local.processes";
 const PROCESS_SOURCE_ID: &str = "windows.process.snapshot";
 
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DetectedProcess {
+    pub process_id: u32,
+    pub executable: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProcessIdentity {
     pub pid: u32,
@@ -401,6 +408,32 @@ mod windows_source {
         }
     }
 
+    pub(super) fn snapshot_process_candidates() -> Result<Vec<DetectedProcess>, String> {
+        let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+        if snapshot as isize == -1 { return Err(std::io::Error::last_os_error().to_string()); }
+        let mut entry = ProcessEntry32W {
+            size: std::mem::size_of::<ProcessEntry32W>() as u32, usage: 0, process_id: 0,
+            default_heap_id: 0, module_id: 0, threads: 0, parent_process_id: 0,
+            base_priority: 0, flags: 0, executable: [0; MAX_PATH],
+        };
+        let mut processes = Vec::new();
+        let mut ok = unsafe { Process32FirstW(snapshot, &mut entry) } != 0;
+        while ok {
+            let end = entry.executable.iter().position(|unit| *unit == 0).unwrap_or(MAX_PATH);
+            let executable = String::from_utf16_lossy(&entry.executable[..end]);
+            if entry.process_id != 0 && !executable.is_empty() {
+                processes.push(DetectedProcess { process_id: entry.process_id, executable });
+            }
+            ok = unsafe { Process32NextW(snapshot, &mut entry) } != 0;
+        }
+        let last_error = std::io::Error::last_os_error();
+        unsafe { CloseHandle(snapshot); }
+        if last_error.raw_os_error().unwrap_or(0) != 18 { return Err(last_error.to_string()); }
+        processes.sort_by(|left, right| left.executable.to_ascii_lowercase()
+            .cmp(&right.executable.to_ascii_lowercase()).then(left.process_id.cmp(&right.process_id)));
+        Ok(processes)
+    }
+
     pub(super) fn snapshot_processes(executable_names: impl IntoIterator<Item = String>) -> Result<Vec<ProcessIdentity>, String> {
         let tracked = executable_names.into_iter().map(|name| name.to_ascii_lowercase()).collect::<HashSet<_>>();
         enumerate_processes(&tracked)
@@ -621,6 +654,14 @@ mod windows_source {
 
 #[cfg(windows)]
 pub use windows_source::ProcessLifecycleMonitor;
+
+#[cfg(windows)]
+pub fn enumerate_running_applications() -> Result<Vec<DetectedProcess>, String> {
+    windows_source::snapshot_process_candidates()
+}
+
+#[cfg(not(windows))]
+pub fn enumerate_running_applications() -> Result<Vec<DetectedProcess>, String> { Ok(Vec::new()) }
 
 #[cfg(windows)]
 pub fn enumerate_running_processes(executable_names: impl IntoIterator<Item = String>) -> Result<Vec<ProcessIdentity>, String> {
