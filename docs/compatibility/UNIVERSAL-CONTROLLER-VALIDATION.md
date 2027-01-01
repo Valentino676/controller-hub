@@ -23,6 +23,7 @@ Never collapse these levels into a single "controller detected" or "working" sta
 - [ ] Existing fail-closed routing and process-identity regression tests pass.
 - [ ] Device classifier tests cover Steam Virtual Gamepad, ViGEmBus, reWASD, SCP Virtual Bus, vJoy, generic HID usage, and non-virtual physical DualSense identifiers.
 - [ ] Incomplete enumeration is surfaced as incomplete; it must not be reported as "no conflicts".
+- [ ] Manual output-proof protocol validates request generations, accepts only a unique XInput slot and neutralizes the virtual controller on completion.
 - [ ] No diagnostic scan changes drivers, processes, device state, HidHide configuration, or game profiles.
 
 ## Windows hardware matrix
@@ -73,15 +74,23 @@ Remaining work:
 
 ### 2. Live virtual input delivery
 
-The existing DualSense receive and pipe-write counters measure upstream input and transport only. They are not proof that Windows exposes a changing virtual XInput state.
+A manual, user-confirmed output challenge is now implemented in the elevated HIDMaestro helper:
+- The user must explicitly trigger it from the Controller Hub conflict-check panel while a compatibility session is running.
+- The UI warns that a short synthetic A/B/X sequence is sent to the virtual controller and must not be run during active gameplay.
+- The helper submits the sequence through the exact HIDMaestro controller instance owned by that session, then queries all four Windows XInput user slots from the helper process.
+- One slot must match the complete A/B/X sequence in order. Zero matches is a failed proof; multiple matching slots are ambiguous and fail closed.
+- The virtual controller is returned to neutral in a finally path, including timeout/error paths.
+- The Rust bridge pauses forwarding live HID reports while the short challenge runs, preventing a backlog of queued controller input.
+- The request/response is generation-tagged; late responses cannot satisfy a later diagnostic request.
 
-Required next stage:
-- Add a bounded, manual Windows input observation while a Controller Hub virtual-output session is active.
-- Record baseline and changing state observations with a short timeout and no raw input persistence.
-- Separate "XInput slot/device visible", "state changed during controlled input", and "game consumed input".
-- Do not use a fixed slot assumption; inspect all supported user slots and identify ambiguous/multiple devices.
-- Stop observation immediately when the virtual-output session ends.
-- Never claim game consumption from an XInput API read.
+This gives repeatable evidence that a state sequence submitted through the active Controller Hub HIDMaestro instance is visible through a specific Windows XInput user slot. It is materially stronger than generic slot sampling, but it is not an absolute device-instance identity proof: another middleware layer that mirrors the same virtual output could also expose the sequence. It also does not prove that a particular game consumes the slot.
+
+Remaining validation:
+- Run the challenge on real Windows hardware with the HIDMaestro driver installed.
+- Verify that the challenge is observed on exactly one slot in a clean configuration and fails safely when output is disabled or the driver is unavailable.
+- Repeat with competing middleware enabled to confirm that multiple/mirrored slots are reported as ambiguous rather than attributed to Controller Hub.
+- Keep the user warning and manual-only invocation; never run the synthetic challenge automatically at startup or during game routing.
+- Continue to separate "XInput slot/device visible", "state changed during controlled input", and "game consumed input".
 
 ### 3. Steam Input per-game evidence
 
@@ -102,7 +111,7 @@ The matrix above requires actual Windows hardware and installed third-party soft
 PR #67 is not complete until:
 - automated checks are green on the latest head;
 - Windows device inventory has been validated against real installations;
-- virtual input delivery has an OS-visible state-change observation, or the limitation is explicitly scoped and the feature remains labelled as unverified;
+- the manual output challenge has been exercised on real Windows hardware and its clean, unavailable-driver and competing-middleware outcomes are recorded; game consumption remains a separate claim;
 - Steam Input remains fail-closed/unknown where no authoritative per-game evidence exists;
 - hardware matrix results are recorded, with unsupported combinations explicitly marked unsupported rather than passed.
 
