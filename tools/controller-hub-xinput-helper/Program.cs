@@ -52,14 +52,14 @@ internal static class Program
     private static extern uint CM_Get_DevNode_Status(out uint status, out uint problemNumber, uint deviceNode, uint flags);
 
     // HIDMaestro.Core 2.4.2 creates the xusbCompanion devnode as
-    // SWD\\HIDMAESTRO\\HM_<transport-index>. CreateController(profile)
+    // SWD\HIDMAESTRO\HM_<transport-index>. CreateController(profile)
     // uses the transport index as its default identity; TransportIndex is
     // exposed by the pinned SDK. This identifies this helper's own XUSB node,
     // not an arbitrary device that happens to have the same product name.
     private static string BuildHidMaestroXusbDeviceInstanceId(int transportIndex)
     {
         if (transportIndex < 0) throw new ArgumentOutOfRangeException(nameof(transportIndex));
-        return $@"SWD\\HIDMAESTRO\\HM_{transportIndex:D4}";
+        return $@"SWD\HIDMAESTRO\HM_{transportIndex:D4}";
     }
 
     private static bool TryVerifyHidMaestroXusbDevice(int transportIndex, out string failure)
@@ -1799,8 +1799,8 @@ internal static class Program
         if (System.Runtime.InteropServices.Marshal.SizeOf<NativeXInputGamepad>() != 12 ||
             System.Runtime.InteropServices.Marshal.SizeOf<NativeXInputState>() != 16)
             return Fail("Windows-XInput-Strukturlayout ist nicht ABI-kompatibel.");
-        if (BuildHidMaestroXusbDeviceInstanceId(0) != @"SWD\\HIDMAESTRO\\HM_0000" ||
-            BuildHidMaestroXusbDeviceInstanceId(42) != @"SWD\\HIDMAESTRO\\HM_0042")
+        if (BuildHidMaestroXusbDeviceInstanceId(0) != @"SWD\HIDMAESTRO\HM_0000" ||
+            BuildHidMaestroXusbDeviceInstanceId(42) != @"SWD\HIDMAESTRO\HM_0042")
             return Fail("HIDMaestro-XUSB-Geräteinstanz wird nicht anhand des Transportindex gebildet.");
 
         using var context = new HMContext();
