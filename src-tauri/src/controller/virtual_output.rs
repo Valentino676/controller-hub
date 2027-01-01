@@ -1188,6 +1188,7 @@ Protect-File $pidFile
     let elevated_script = elevated_script
         .replace("__DIAGNOSTIC__", &escaped_diagnostic)
         .replace("__SOURCE__", &escaped_source)
+        .replace("__APP__", &escaped_app)
         .replace("__RUNTIME__", &escaped_runtime)
         .replace("__RECOVERY__", &escaped_recovery)
         .replace("__STAGED__", &escaped_helper)
@@ -1507,6 +1508,7 @@ fn run_elevated_helper_command(
     let stderr_file = runtime.join("helper-command-stderr.txt");
 
     let escaped_source = ps_single_quote(&source.to_string_lossy());
+    let escaped_app = ps_single_quote(&app_executable.to_string_lossy());
     let escaped_runtime = ps_single_quote(&runtime.to_string_lossy());
     let escaped_recovery = ps_single_quote(&recovery.to_string_lossy());
     let escaped_staged = ps_single_quote(&staged.to_string_lossy());
@@ -1521,6 +1523,7 @@ fn run_elevated_helper_command(
     let inner = r#"
 $ErrorActionPreference = 'Stop'
 $source = __SOURCE__
+$app = __APP__
 $runtime = __RUNTIME__
 $recovery = __RECOVERY__
 $staged = __STAGED__
