@@ -37,14 +37,19 @@ pub fn decide_from_evidence(
             reason: "Native DualSense input was positively verified; virtual XInput output is suppressed.".into(),
             may_show_playstation_glyphs: true,
         },
-        CapabilityEvidence::ExplicitXInputConsent | CapabilityEvidence::VerifiedGenericGamepad if compatibility_backend_available => CompatibilityDecision {
+        CapabilityEvidence::ExplicitXInputConsent if compatibility_backend_available => CompatibilityDecision {
             strategy: InputStrategy::XInputCompatibility,
             reason: "The active game profile explicitly permits the virtual XInput compatibility route.".into(),
             may_show_playstation_glyphs: false,
         },
+        CapabilityEvidence::VerifiedGenericGamepad if compatibility_backend_available => CompatibilityDecision {
+            strategy: InputStrategy::XInputCompatibility,
+            reason: "A capability provider verified that the game consumes a generic gamepad API; virtual XInput is selected.".into(),
+            may_show_playstation_glyphs: false,
+        },
         CapabilityEvidence::ExplicitXInputConsent | CapabilityEvidence::VerifiedGenericGamepad => CompatibilityDecision {
             strategy: InputStrategy::Unsupported,
-            reason: "The profile permits XInput compatibility, but the backend is unavailable.".into(),
+            reason: "XInput compatibility is permitted or verified, but the backend is unavailable.".into(),
             may_show_playstation_glyphs: false,
         },
         CapabilityEvidence::Unknown => CompatibilityDecision {
@@ -104,6 +109,7 @@ mod tests {
     fn verified_generic_capability_can_select_xinput() {
         let decision = decide_from_evidence(CapabilityEvidence::VerifiedGenericGamepad, true);
         assert_eq!(decision.strategy, InputStrategy::XInputCompatibility);
+        assert!(decision.reason.contains("capability provider verified"));
     }
 
     #[test]
