@@ -562,13 +562,13 @@ public static class ControllerHubAclFixtureIdentity
         {
             Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " + encodedCommand,
             UserName = user,
-            // A null domain lets Windows resolve the account in the local SAM.\n            Domain = null,
+            // A null domain lets Windows resolve the account in the local SAM.
+            Domain = null,
             Password = securePassword,
             // The ACL fixture needs only the account's primary logon token;
             // loading a roaming/profile hive is unnecessary on hosted runners.
             LoadUserProfile = false,
-            UseShellExecute = false,
-            WorkingDirectory = Environment.SystemDirectory
+            UseShellExecute = false
         };
 
         Process process;
@@ -868,8 +868,10 @@ test('startup relaunch selects only the exact matching stable or development ins
 test('ProgramData adversarial ACL fixtures launch separate standard-user Windows processes', () => {
   const source = readFileSync(resolve('scripts/workflow-preflight.test.mjs'), 'utf8');
   assert.match(source, /ProcessStartInfo\(powershell\)/);
-  assert.match(source, /LoadUserProfile = true/);
+  assert.match(source, /Domain = null/);
+  assert.match(source, /LoadUserProfile = false/);
   assert.match(source, /UseShellExecute = false/);
+  assert.doesNotMatch(source, /WorkingDirectory = Environment\.SystemDirectory/);
   assert.match(source, /separate standard-user Windows process and primary logon token/);
   assert.match(source, /Standard-user process failed with exit code/);
 });
