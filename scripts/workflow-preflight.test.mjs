@@ -280,6 +280,9 @@ test('elevated operations require a protected per-machine installation', () => {
   assert.match(helper, /FILE_SHARE_READ|0x00000001/);
   assert.match(helper, /FILE_FLAG_OPEN_REPARSE_POINT|0x00200000/);
   assert.match(helper, /GetFinalPathNameByHandleW/);
+  assert.match(virtualOutput, /FileShare\]::Read/);
+  assert.match(virtualOutput, /stagedGuard\.Dispose\(\)/);
+  assert.match(virtualOutput, /verifiedAcl\.AreAccessRulesProtected/);
   assert.match(hidhideSetup, /using var installerGuard = HidHideMask\.OpenProtectedProgramFilesExecutable\(installerPath\)/);
   assert.match(hidhideSetup, /using var executableGuard = HidHideMask\.OpenProtectedProgramFilesExecutable\(executable\)/);
   assert.match(program, /using var uninstallerGuard = HidHideMask\.OpenProtectedProgramFilesExecutable\(expected\)/);
