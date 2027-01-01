@@ -297,6 +297,25 @@ test('elevated operations require a protected per-machine installation', () => {
   assert.match(program, /SelfTestUnprivilegedTokenCannotSwapProtectedInstallDirectory/);
   assert.match(virtualOutput, /FileShare\]::Read/);
   assert.match(virtualOutput, /stagedGuard\.Dispose\(\)/);
+  assert.equal((virtualOutput.match(/function Open-TrustedSourcePath\(\[string\]\$path, \[string\]\$appPath\)/g) || []).length, 2,
+    'both elevated helper staging paths must define the same trusted-source validation');
+  assert.equal((virtualOutput.match(/\$sourceGuard = Open-TrustedSourcePath \$source \$app/g) || []).length, 2,
+    'both elevated helper staging paths must validate and pin the source before staging');
+  assert.equal((virtualOutput.match(/\$sourceGuard\.CopyTo\(\$stagedWriter\)/g) || []).length, 2,
+    'both elevated helper staging paths must copy from the pinned source handle');
+  assert.equal((virtualOutput.match(/\$sourceGuard\.Dispose\(\)/g) || []).length, 2,
+    'both elevated helper staging paths must release the source handle after process creation');
+  assert.match(virtualOutput, /GetFolderPath\(\[Environment\+SpecialFolder\]::ProgramFiles\)/,
+    'source trust must use the Windows Known Folder API, not caller-controlled ProgramFiles environment variables');
+  assert.match(virtualOutput, /GetFolderPath\(\[Environment\+SpecialFolder\]::ProgramFilesX86\)/);
+  assert.match(virtualOutput, /GetOwner\(\[System\.Security\.Principal\.SecurityIdentifier\]\)/,
+    'source trust must validate owner SIDs on the executable and its parent chain');
+  assert.match(virtualOutput, /FileShare\]::Read/,
+    'source handles must deny write and delete sharing while staging');
+  assert.match(virtualOutput, /\$diagnosticReady = \$false[\s\S]*?if \(\$diagnosticReady\)/,
+    'the elevated staging trap must not write diagnostics before the ProgramData runtime directory is protected');
+  assert.match(virtualOutput, /let diagnostic = helper_runtime_dir\.join/,
+    'staging diagnostics must live inside the protected HelperRuntime directory');
   const initialStageStart = virtualOutput.indexOf("let elevated_script = r#");
   const initialStageEnd = virtualOutput.indexOf('"#;', initialStageStart);
   assert.ok(initialStageStart >= 0 && initialStageEnd > initialStageStart,
