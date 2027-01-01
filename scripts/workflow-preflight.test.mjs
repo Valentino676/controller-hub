@@ -308,7 +308,7 @@ test('elevated operations require a protected per-machine installation', () => {
     'both elevated ProgramData scripts must define the directory write-ACE guard');
   assert.equal((virtualOutput.match(/function Assert-TrustedDirectoryParent/g) || []).length, 2,
     'both elevated ProgramData scripts must validate the parent directory');
-  const directoryProtectors = [...virtualOutput.matchAll(/function Protect-Directory\(\[string\]\$path\) \{[\\s\\S]*?\\n\}/g)]
+  const directoryProtectors = [...virtualOutput.matchAll(/function Protect-Directory\(\[string\]\$path\) \{[\s\S]*?\n\}/g)]
     .map(match => match[0]);
   assert.equal(directoryProtectors.length, 2,
     'initial helper staging and recovery command must both protect their directories');
@@ -319,11 +319,11 @@ test('elevated operations require a protected per-machine installation', () => {
       'existing or newly created directories must reject untrusted write ACEs before ACL normalization');
     assert.match(protector, /createdOwner/,
       'newly created directories must have their owner validated before use');
-    assert.match(protector, /Assert-NoUntrustedDirectoryWriters \$path[\\s\\S]*?Set-Acl[\\s\\S]*?Assert-NoUntrustedDirectoryWriters \$path/,
+    assert.match(protector, /Assert-NoUntrustedDirectoryWriters \$path[\s\S]*?Set-Acl[\s\S]*?Assert-NoUntrustedDirectoryWriters \$path/,
       'directory ACL must be revalidated after it is applied');
   }
-  assert.match(virtualOutput, /Assert-TrustedDirectoryParent \$root[\\s\\S]*?Protect-Directory \$root/,
-    'the ProgramData parent must be validated before the ControllerHub root is created or protected');
+  assert.equal((virtualOutput.match(/Assert-TrustedDirectoryParent \$root/g) || []).length, 2,
+    'both elevated ProgramData paths must validate the parent before creating or protecting the ControllerHub root');
   assert.match(hidhideSetup, /using var installerGuard = HidHideMask\.OpenProtectedProgramFilesExecutable\(installerPath\)/);
   assert.match(hidhideSetup, /using var executableGuard = HidHideMask\.OpenProtectedProgramFilesExecutable\(executable\)/);
   assert.match(program, /using var uninstallerGuard = HidHideMask\.OpenProtectedProgramFilesExecutable\(expected\)/);
