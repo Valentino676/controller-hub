@@ -542,10 +542,14 @@ $ErrorActionPreference = 'Stop'
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $principal = [Security.Principal.WindowsPrincipal]::new($identity)
 if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Child unexpectedly has administrator membership.' }
-[System.IO.Directory]::CreateDirectory('$escapedTarget') | Out-Null
+[System.IO.Directory]::CreateDirectory('__TARGET__') | Out-Null
 '@
+            $childScript = $childScript.Replace('__TARGET__', $escapedTarget)
             $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($childScript))
-            $child = Start-Process -FilePath (Join-Path $PSHOME 'pwsh.exe') -Credential $credential -ArgumentList @('-NoProfile', '-NonInteractive', '-EncodedCommand', $encoded) -Wait -PassThru -LoadUserProfile
+            # CreateProcessWithLogonW must use a directory accessible to the
+            # temporary standard account; the GitHub runner checkout directory
+            # is not guaranteed to be traversable by that account.
+            $child = Start-Process -FilePath (Join-Path $PSHOME 'pwsh.exe') -Credential $credential -WorkingDirectory $env:SystemRoot -ArgumentList @('-NoProfile', '-NonInteractive', '-EncodedCommand', $encoded) -Wait -PassThru -LoadUserProfile
             if ($child.ExitCode -ne 0) { throw "Standard-user child failed with exit code $($child.ExitCode)." }
         }
         Assert-TrustedDirectoryParent $programDataTarget
