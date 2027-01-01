@@ -293,7 +293,7 @@ mod tests {
 
     #[test]
     fn raw_input_struct_layout_matches_windows_pointer_alignment() {
-        assert_eq!(std::mem::size_of::<RawInputDeviceList>(), std::mem::size_of::<usize>() + 4);
+        assert_eq!(std::mem::size_of::<RawInputDeviceList>(), if std::mem::size_of::<usize>() == 8 { 16 } else { 8 });
         assert!(std::mem::size_of::<RawInputDeviceInfo>() >= 32);
     }
 }

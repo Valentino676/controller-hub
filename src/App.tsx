@@ -187,7 +187,7 @@ export default function App() {
     if (inputEnvironmentBusy) return;
     setInputEnvironmentBusy(true);
     try { setInputEnvironment(await invoke<{ scanComplete: boolean; observations: { name: string; executable: string; interpretation: string }[]; deviceScanComplete: boolean; deviceObservations: { name: string; evidence: string; confidence: string }[]; notice: string }>("get_input_environment_report")); }
-    catch (error) { setInputEnvironment({ scanComplete: false, observations: [], notice: "Prüfung fehlgeschlagen: " + String(error) }); }
+    catch (error) { setInputEnvironment({ scanComplete: false, observations: [], deviceScanComplete: false, deviceObservations: [], notice: "Prüfung fehlgeschlagen: " + String(error) }); }
     finally { setInputEnvironmentBusy(false); }
   };
   const universalXInputEnabledRef = useRef(universalXInputEnabled);

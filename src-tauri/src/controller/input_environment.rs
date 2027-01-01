@@ -15,7 +15,7 @@ pub struct InputEnvironmentReport {
     pub scan_complete: bool,
     pub observations: Vec<InputSoftwareObservation>,
     pub device_scan_complete: bool,
-    pub device_observations: Vec<crate::controller::input_environment::VirtualDeviceObservation>,
+    pub device_observations: Vec<VirtualDeviceObservation>,
     pub notice: String,
 }
 
