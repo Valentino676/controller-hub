@@ -1265,9 +1265,9 @@ pub fn run() {
                     Vec::new()
                 }
             };
-            // Derive process-monitor targets from the same validated profile set
-            // given to the session coordinator. An empty set deliberately keeps
-            // automatic matching disabled when persistent configuration is rejected.
+            // Derive process-monitor targets from the shared built-in catalogue plus the
+            // validated user profile set. Rejected user profiles disable custom
+            // matching, but do not hide reviewed built-in game executables.
             let executable_names = games::detection::tracked_executable_names(&profiles);
             let runtime = app.state::<std::sync::Arc<controller::game_event_runtime::GameEventRuntime>>()
                 .inner().clone();
