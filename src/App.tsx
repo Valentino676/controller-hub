@@ -50,7 +50,7 @@ type HidLatencyMetrics = {
   averagePipeWriteUs: number | null;
   maximumPipeWriteUs: number | null;
 };
-type DetectedApplication = { processId: number; executable: string };
+type DetectedApplication = { processId: number; executable: string; classification: "unknown_application"; controllerCapability: "unknown" };
 type GameProfile = {
   id: string; displayName: string; executableNames: string[];
   preferredStrategy: string; deadzoneLeft: number; deadzoneRight: number;
@@ -1636,7 +1636,7 @@ export default function App() {
                 <article className="profile-row" key={application.processId}>
                   <div className="profile-avatar"><Gamepad2 size={22}/></div>
                   <div className="profile-main"><strong>{application.executable}</strong><span>PID {application.processId} · Prozess erkannt</span></div>
-                  <span className="profile-native">FÄHIGKEIT UNBEKANNT</span>
+                  <span className="profile-native">APP UNBEKANNT · INPUT UNBEKANNT</span>
                 </article>
               ))}
             </div>
