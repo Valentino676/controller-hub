@@ -77,7 +77,7 @@ Remaining work:
 A manual, user-confirmed output challenge is now implemented in the elevated HIDMaestro helper:
 - The user must explicitly trigger it from the Controller Hub conflict-check panel while a compatibility session is running.
 - The UI warns that a short synthetic A/B/X sequence is sent to the virtual controller and must not be run during active gameplay.
-- The helper reads the active HIDMaestro controller's public `TransportIndex` and derives the XUSB companion instance ID used by the pinned HIDMaestro.Core 2.4.2 `xbox-360-wired` profile (`SWD\\HIDMAESTRO\\HM_<transport-index>`). It verifies through Configuration Manager that this exact PnP node exists, is started, and has no `DN_HAS_PROBLEM` flag before the challenge; it repeats the check before reporting success.
+- The helper reads the active HIDMaestro controller's public `TransportIndex` and derives the XUSB companion instance ID used by the pinned HIDMaestro.Core 2.4.2 `xbox-360-wired` profile (`SWD\HIDMAESTRO\HM_<transport-index>`). It verifies through Configuration Manager that this exact PnP node exists, is started, and has no `DN_HAS_PROBLEM` flag before the challenge; it repeats the check before reporting success.
 - The helper submits the sequence through that same HIDMaestro controller instance, then queries all four Windows XInput user slots from the helper process.
 - One slot must match the complete A/B/X sequence in order. Zero matches is a failed proof; multiple matching slots are ambiguous and fail closed.
 - The virtual controller is returned to neutral in a finally path, including timeout/error paths.
