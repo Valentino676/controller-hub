@@ -112,3 +112,18 @@ test("compatibility routing is game-agnostic and process discovery follows valid
   assert.doesNotMatch(profile, /GTA|Rockstar/i);
   assert.match(lib, /games::detection::tracked_executable_names\(&profiles\)/);
 });
+
+
+test("compatibility decisions distinguish verified API evidence from explicit user consent", async () => {
+  const compatibility = await read("src-tauri/src/games/compatibility.rs");
+  const detection = await read("src-tauri/src/games/detection.rs");
+  const app = await read("src/App.tsx");
+  assert.match(compatibility, /pub enum CapabilityEvidence/);
+  assert.match(compatibility, /ExplicitXInputConsent/);
+  assert.match(compatibility, /VerifiedNativeDualSense/);
+  assert.match(compatibility, /VerifiedGenericGamepad/);
+  assert.match(compatibility, /process identity alone cannot prove/);
+  assert.match(detection, /CapabilityEvidence::ExplicitXInputConsent/);
+  assert.match(app, /Virtuelle XInput-Kompatibilität erlauben/);
+  assert.doesNotMatch(app, /gta-v/i);
+});

@@ -915,7 +915,7 @@ export default function App() {
   };
 
   const deleteProfile = async (profile: GameProfile) => {
-    if (profile.id === "gta-v" || profile.id === "steam") return;
+    if (profile.id === "steam") return;
     if (!window.confirm("Spielprofil „" + profile.displayName + "“ wirklich dauerhaft löschen?")) return;
     try {
       await invoke("delete_game_profile", { profileId: profile.id });
@@ -1529,8 +1529,8 @@ export default function App() {
                 </label>
                 <label className="profile-field">Bevorzugte Eingabestrategie
                   <select value={editingProfile.preferredStrategy} onChange={(event) => setEditingProfile({ ...editingProfile, preferredStrategy: event.target.value })}>
-                    <option value="native_first">Native Unterstützung bevorzugen</option>
-                    <option value="compatibility">Kompatibilitätsmodus bevorzugen</option>
+                    <option value="native_first">Native Eingabe bevorzugen (XInput blockieren)</option>
+                    <option value="compatibility">Virtuelle XInput-Kompatibilität erlauben</option>
                   </select>
                 </label>
                 <div className="profile-editor-grid">
@@ -1570,7 +1570,7 @@ export default function App() {
                   <div className="profile-meta"><span>DEADZONE</span><strong>{Math.round(profile.deadzoneLeft * 100)}%</strong></div>
                   <span className="profile-native">{activeGameProfile?.id === profile.id ? "AKTIV" : profile.preferredStrategy === "native_first" ? "NATIVE FIRST" : "KOMPATIBILITÄT"}</span>
                   <button className="profile-edit-button" onClick={() => setEditingProfile({ ...profile, executableNames: [...profile.executableNames] })}>Bearbeiten</button>
-                  <button className="profile-edit-button" disabled={profile.id === "gta-v" || profile.id === "steam"} title={profile.id === "gta-v" || profile.id === "steam" ? "Integriertes Standardprofil" : "Profil löschen"} onClick={() => void deleteProfile(profile)}>Löschen</button>
+                  <button className="profile-edit-button" disabled={profile.id === "gta-v" || profile.id === "steam"} title={profile.id === "steam" ? "Integriertes Standardprofil" : "Profil löschen"} onClick={() => void deleteProfile(profile)}>Löschen</button>
                 </article>
               ))}
             </div>

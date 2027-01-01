@@ -28,6 +28,8 @@ pub enum CapabilityEvidence {
     ExplicitXInputConsent,
     /// A future runtime provider positively verified native DualSense input.
     VerifiedNativeDualSense,
+    /// A runtime provider verified that the game consumes a generic gamepad API.
+    VerifiedGenericGamepad,
     /// No reliable capability evidence is available.
     Unknown,
 }
@@ -42,12 +44,12 @@ pub fn decide_from_evidence(
             reason: "Native DualSense input was positively verified; virtual XInput output is suppressed.".into(),
             may_show_playstation_glyphs: true,
         },
-        CapabilityEvidence::ExplicitXInputConsent if compatibility_backend_available => CompatibilityDecision {
+        CapabilityEvidence::ExplicitXInputConsent | CapabilityEvidence::VerifiedGenericGamepad if compatibility_backend_available => CompatibilityDecision {
             strategy: InputStrategy::XInputCompatibility,
             reason: "The active game profile explicitly permits the virtual XInput compatibility route.".into(),
             may_show_playstation_glyphs: false,
         },
-        CapabilityEvidence::ExplicitXInputConsent => CompatibilityDecision {
+        CapabilityEvidence::ExplicitXInputConsent | CapabilityEvidence::VerifiedGenericGamepad => CompatibilityDecision {
             strategy: InputStrategy::Unsupported,
             reason: "The profile permits XInput compatibility, but the backend is unavailable.".into(),
             may_show_playstation_glyphs: false,
@@ -116,7 +118,7 @@ pub fn decision_for_executable(
     decide_from_evidence(
         match native_support_for_executable(executable) {
             NativeSupport::VerifiedDualSense => CapabilityEvidence::VerifiedNativeDualSense,
-            NativeSupport::VerifiedGenericOnly => CapabilityEvidence::Unknown,
+            NativeSupport::VerifiedGenericOnly => CapabilityEvidence::VerifiedGenericGamepad,
             NativeSupport::Unknown => CapabilityEvidence::Unknown,
         },
         compatibility_backend_available,
