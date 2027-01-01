@@ -276,6 +276,13 @@ test('elevated operations require a protected per-machine installation', () => {
     'bundled installer and uninstaller must use the protected resource-path policy, not the exact app identity policy');
   const hidhideSetup = readFileSync(resolve('tools/controller-hub-xinput-helper/HidHideSetup.cs'), 'utf8');
   assert.match(hidhideSetup, /private static void Run\(string executable[\s\S]*?EnsureProtectedProgramFilesExecutable\(executable\)/);
+  assert.match(helper, /OpenProtectedProgramFilesExecutable/);
+  assert.match(helper, /FILE_SHARE_READ|0x00000001/);
+  assert.match(helper, /FILE_FLAG_OPEN_REPARSE_POINT|0x00200000/);
+  assert.match(helper, /GetFinalPathNameByHandleW/);
+  assert.match(hidhideSetup, /using var installerGuard = HidHideMask\.OpenProtectedProgramFilesExecutable\(installerPath\)/);
+  assert.match(hidhideSetup, /using var executableGuard = HidHideMask\.OpenProtectedProgramFilesExecutable\(executable\)/);
+  assert.match(program, /using var uninstallerGuard = HidHideMask\.OpenProtectedProgramFilesExecutable\(expected\)/);
   assert.match(helper, /EnsureProtectedProgramFilesExecutable/);
   assert.match(helper, /IsExpectedControllerHubAppPath/);
   assert.match(helper, /SelfTestAppInstallIdentityRequiresExactStableOrDevExecutable/);
