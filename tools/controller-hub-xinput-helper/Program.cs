@@ -608,6 +608,7 @@ internal static class Program
         Console.InputEncoding = new System.Text.UTF8Encoding(false);
         if (args.Length == 2 && args[0] == "--pipe-self-test-client") return RunPipeSelfTestClient(args[1]);
         if (args.Length == 3 && args[0] == "--file-lock-attack-client") return RunFileLockAttackClient(args[1], args[2]);
+        if (args.Length == 4 && args[0] == "--directory-swap-attack-client") return RunDirectorySwapAttackClient(args[1], args[2], args[3]);
         if (args.Length == 1 && args[0] == "--self-test") return RunSelfTests();
         if (args.Length == 2 && args[0] == "--install-driver" && !string.IsNullOrWhiteSpace(args[1]))
             return InstallDriverOnly(args[1]);
@@ -1566,6 +1567,44 @@ internal static class Program
             File.Exists(path) && !File.Exists(renamedPath) ? 0 : 1;
     }
 
+    private static int RunDirectorySwapAttackClient(
+        string installDirectory, string movedDirectory, string attackerDirectory)
+    {
+        try
+        {
+            Directory.Move(installDirectory, movedDirectory);
+        }
+        catch (IOException)
+        {
+            return 0;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return 0;
+        }
+
+        // If the directory rename succeeds, immediately replace the original
+        // path with a junction to attacker-controlled content. The parent test
+        // must fail unless its held directory handles prevented the rename.
+        try
+        {
+            using var junction = Process.Start(new ProcessStartInfo
+            {
+                FileName = Environment.GetEnvironmentVariable("ComSpec") ?? "cmd.exe",
+                Arguments = "/d /c mklink /J \"" + installDirectory + "\" \"" + attackerDirectory + "\"",
+                UseShellExecute = false,
+                CreateNoWindow = true
+            });
+            if (junction is not null) junction.WaitForExit(5000);
+        }
+        catch
+        {
+            // The directory was already moved; the path replacement attempt
+            // remains a successful demonstration of the unpinned-parent race.
+        }
+        return 1;
+    }
+
     public static bool SelfTestPinnedHandleBlocksCrossProcessReplacement()
     {
         var root = Path.Combine(
@@ -1642,6 +1681,8 @@ internal static class Program
             return Fail("Ein Programm kann unter einem schreib-/löschgeschützten Datei-Handle nicht zuverlässig gestartet werden.");
         if (!SelfTestPinnedHandleBlocksCrossProcessReplacement())
             return Fail("Ein zweiter Prozess konnte eine gepinnte Programmdatei schreiben, löschen oder umbenennen.");
+        if (!HidHideMask.SelfTestPinnedDirectoryChainBlocksCrossProcessSwap())
+            return Fail("Ein zweiter Prozess konnte ein gepinntes Installationsverzeichnis umbenennen und durch eine Junction ersetzen.");
         if (!HidHideMask.SelfTestRejectsRecoveryJunction())
             return Fail("HidHide-Recovery akzeptiert ein Junction-Ziel.");
         if (!HidHideMask.SelfTestRejectsOversizedRecoveryState())
