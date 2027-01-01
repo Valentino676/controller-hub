@@ -1538,6 +1538,10 @@ function Protect-Directory([string]$path) {
         if ($existingOwner -ne 'S-1-5-32-544' -or -not $existingAcl.AreAccessRulesProtected) {
             throw "Existing protected directory has an untrusted owner or ACL: $path"
         }
+        # Do not rewrite an existing protected ACL until its current effective
+        # write surface has been checked. Otherwise an untrusted writer could
+        # race the ACL replacement while the directory is still writable.
+        Assert-NoUntrustedDirectoryWriters $path
         # Existing directories with any untrusted write-capable ACE are rejected
         # before ACL changes. We do not normalize a potentially attacker-writable
         # directory in place because a concurrent writer could race that change.
