@@ -181,13 +181,13 @@ export default function App() {
   const [compatibilitySettingsBusy, setCompatibilitySettingsBusy] = useState(false);
   const [compatibilityGame, setCompatibilityGame] = useState<string | null>(null);
   const [compatibilityMessage, setCompatibilityMessage] = useState("");
-  const [inputEnvironment, setInputEnvironment] = useState<{ scanComplete: boolean; observations: { name: string; executable: string; interpretation: string }[]; deviceScanComplete: boolean; deviceObservations: { name: string; evidence: string; confidence: string }[]; notice: string } | null>(null);
+  const [inputEnvironment, setInputEnvironment] = useState<{ scanComplete: boolean; observations: { name: string; executable: string; interpretation: string }[]; deviceScanComplete: boolean; deviceObservations: { name: string; evidence: string; confidence: string }[]; steamScanComplete: boolean; steamGames: { executable: string; steamParentChain: boolean; evidence: string; confidence: string }[]; notice: string } | null>(null);
   const [inputEnvironmentBusy, setInputEnvironmentBusy] = useState(false);
   const refreshInputEnvironment = async () => {
     if (inputEnvironmentBusy) return;
     setInputEnvironmentBusy(true);
-    try { setInputEnvironment(await invoke<{ scanComplete: boolean; observations: { name: string; executable: string; interpretation: string }[]; deviceScanComplete: boolean; deviceObservations: { name: string; evidence: string; confidence: string }[]; notice: string }>("get_input_environment_report")); }
-    catch (error) { setInputEnvironment({ scanComplete: false, observations: [], deviceScanComplete: false, deviceObservations: [], notice: "Prüfung fehlgeschlagen: " + String(error) }); }
+    try { setInputEnvironment(await invoke<{ scanComplete: boolean; observations: { name: string; executable: string; interpretation: string }[]; deviceScanComplete: boolean; deviceObservations: { name: string; evidence: string; confidence: string }[]; steamScanComplete: boolean; steamGames: { executable: string; steamParentChain: boolean; evidence: string; confidence: string }[]; notice: string }>("get_input_environment_report")); }
+    catch (error) { setInputEnvironment({ scanComplete: false, observations: [], deviceScanComplete: false, deviceObservations: [], steamScanComplete: false, steamGames: [], notice: "Prüfung fehlgeschlagen: " + String(error) }); }
     finally { setInputEnvironmentBusy(false); }
   };
   const universalXInputEnabledRef = useRef(universalXInputEnabled);
@@ -1238,6 +1238,9 @@ export default function App() {
                 {inputEnvironment.observations.length ? inputEnvironment.observations.map((item) => <div className="reference-status-line" key={item.executable}><span>{item.name}</span><strong>{item.interpretation}</strong></div>) : <p className="tester-footnote">Keine bekannte Begleitsoftware im Prozess-Snapshot erkannt.</p>}
                 <div className="console-eyebrow" style={{ marginTop: 16 }}>ERKANNTE VIRTUELLE GERÄTE / BUSSE</div>
                 {inputEnvironment.deviceObservations.length ? inputEnvironment.deviceObservations.map((item) => <div className="reference-status-line" key={item.name + item.evidence}><span>{item.name}</span><strong>{item.evidence} {item.confidence}</strong></div>) : <p className="tester-footnote">{inputEnvironment.deviceScanComplete ? "Keine bekannten virtuellen Gamepad-Geräte oder -Busse erkannt." : "Geräteprüfung nicht vollständig."}</p>}
+                <div className="console-eyebrow" style={{ marginTop: 16 }}>STEAM-SPIELZUORDNUNG</div>
+                {inputEnvironment.steamGames.length ? inputEnvironment.steamGames.map((game) => <div className="reference-status-line" key={game.executable}><span>{game.executable}</span><strong>{game.evidence} {game.confidence}</strong></div>) : <p className="tester-footnote">{inputEnvironment.steamScanComplete ? "Kein laufender Prozess aus deinen Spielprofilen konnte aktuell einem Steam-Prozess-Vorfahren zugeordnet werden." : "Steam-Prozesszuordnung nicht vollständig geprüft."}</p>}
+                <p className="tester-footnote">Steam-Startnachweis ist kein Nachweis für aktiviertes Steam Input. Controller Hub ändert deshalb nicht automatisch die XInput-Ausgabe.</p>
                 <p className="tester-footnote">{inputEnvironment.notice}</p>
               </> : <p className="tester-footnote">Noch nicht geprüft. Starte die Prüfung, um bekannte Begleitsoftware zu erkennen.</p>}
             </section>
