@@ -183,6 +183,25 @@ export default function App() {
   const [compatibilityMessage, setCompatibilityMessage] = useState("");
   const [inputEnvironment, setInputEnvironment] = useState<{ scanComplete: boolean; observations: { name: string; executable: string; interpretation: string }[]; deviceScanComplete: boolean; deviceObservations: { name: string; evidence: string; confidence: string }[]; steamScanComplete: boolean; steamGames: { executable: string; steamParentChain: boolean; evidence: string; confidence: string }[]; notice: string } | null>(null);
   const [inputEnvironmentBusy, setInputEnvironmentBusy] = useState(false);
+  const [outputProofBusy, setOutputProofBusy] = useState(false);
+  const [outputProofMessage, setOutputProofMessage] = useState("");
+  const verifyVirtualOutput = async () => {
+    if (!compatibilityRunning || outputProofBusy) return;
+    const accepted = window.confirm(
+      "Controller Hub sendet für weniger als zwei Sekunden eine kurze A/B/X-Testsequenz an den virtuellen Controller und prüft, ob dieselbe Sequenz über Windows XInput sichtbar wird. Bitte nur in einem sicheren Menü und nicht während aktiven Gameplays ausführen. Fortfahren?"
+    );
+    if (!accepted) return;
+    setOutputProofBusy(true);
+    setOutputProofMessage("Prüfe die OS-sichtbare virtuelle XInput-Ausgabe …");
+    try {
+      const result = await invoke<string>("verify_xinput_output");
+      setOutputProofMessage(result);
+    } catch (error) {
+      setOutputProofMessage("Virtuelle Ausgabe nicht bestätigt: " + String(error));
+    } finally {
+      setOutputProofBusy(false);
+    }
+  };
   const refreshInputEnvironment = async () => {
     if (inputEnvironmentBusy) return;
     setInputEnvironmentBusy(true);
@@ -1231,8 +1250,9 @@ export default function App() {
               <div className={"summary-state " + (connected ? "online" : "")}><i />{connected ? "Aktiv" : "Wartet"}</div>
             </section>
             <section className="tester-card" style={{ marginBottom: 22 }}>
-              <div className="tester-card-heading"><div><div className="console-eyebrow">KONFLIKT-CHECK</div><h2>Weitere Controller-Software</h2></div><button className="test-action" disabled={inputEnvironmentBusy} onClick={() => void refreshInputEnvironment()}>{inputEnvironmentBusy ? "Prüfe …" : "Prüfen"}</button></div>
-              <p className="tester-footnote">Erkennt laufende Begleitsoftware. Das ist kein Beweis, dass ein virtueller Controller aktiv ist; es werden keine Treiber oder Geräte verändert.</p>
+              <div className="tester-card-heading"><div><div className="console-eyebrow">KONFLIKT-CHECK</div><h2>Weitere Controller-Software</h2></div><div style={{ display: "flex", gap: 8 }}><button className="test-action" disabled={inputEnvironmentBusy} onClick={() => void refreshInputEnvironment()}>{inputEnvironmentBusy ? "Prüfe …" : "Prüfen"}</button><button className="test-action" disabled={!compatibilityRunning || outputProofBusy} onClick={() => void verifyVirtualOutput()}>{outputProofBusy ? "Teste …" : "Virtuelle Ausgabe testen"}</button></div></div>
+              <p className="tester-footnote">Erkennt laufende Begleitsoftware. Der manuelle Ausgabetest sendet kurz eine synthetische A/B/X-Sequenz und prüft deren Sichtbarkeit über Windows XInput. Nicht während aktiven Gameplays ausführen.</p>
+              {outputProofMessage ? <p className="tester-footnote">{outputProofMessage}</p> : null}
               {inputEnvironment ? <>
                 <div className="console-eyebrow">LAUFENDE SOFTWARE</div>
                 {inputEnvironment.observations.length ? inputEnvironment.observations.map((item) => <div className="reference-status-line" key={item.executable}><span>{item.name}</span><strong>{item.interpretation}</strong></div>) : <p className="tester-footnote">Keine bekannte Begleitsoftware im Prozess-Snapshot erkannt.</p>}
