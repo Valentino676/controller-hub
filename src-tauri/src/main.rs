@@ -6,59 +6,54 @@ fn relaunch_from_machine_install() -> Result<bool, String> {
     use std::process::Command;
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const VERSION: &str = env!("CARGO_PKG_VERSION");
     let current = std::env::current_exe()
         .map_err(|error| format!("Laufender Programm-Pfad konnte nicht ermittelt werden: {error}"))?
         .canonicalize()
         .map_err(|error| format!("Laufender Programm-Pfad konnte nicht aufgelöst werden: {error}"))?;
 
-    let program_files = std::env::var_os("ProgramW6432")
-        .or_else(|| std::env::var_os("ProgramFiles"))
-        .ok_or_else(|| "Windows-ProgramFiles-Verzeichnis konnte nicht ermittelt werden.".to_string())?;
-    let program_files = std::path::PathBuf::from(program_files)
+    // Resolve the machine install root through Windows Known Folders. Process
+    // environment variables are inherited from the caller and are not a trust
+    // source for locating an executable that will be relaunched.
+    let program_files = controller_hub_lib::install_identity::windows_program_files_root()?
         .canonicalize()
         .map_err(|error| format!("Windows-ProgramFiles-Verzeichnis konnte nicht aufgelöst werden: {error}"))?;
 
-    let root_lower = program_files.to_string_lossy().trim_end_matches(|c| c == 92 as char || c == 47 as char).to_ascii_lowercase();
-    let expected_product_dir = if env!("CARGO_PKG_VERSION").contains("-dev.") {
-        "Controller Hub Dev"
-    } else {
-        "Controller Hub"
-    };
-    let expected_install_dir = program_files.join(expected_product_dir);
-    let expected_install_lower = expected_install_dir.to_string_lossy().to_ascii_lowercase();
-    let current_lower = current.to_string_lossy().to_ascii_lowercase();
-    let expected_prefix = expected_install_lower.trim_end_matches(|c| c == 92 as char || c == 47 as char);
-    if current_lower.starts_with(&(expected_prefix.to_string() + &(92 as char).to_string())) {
-        return Ok(false);
+    let expected = controller_hub_lib::install_identity::expected_executable_path(&program_files, VERSION);
+    if expected.is_file() {
+        let canonical_expected = expected.canonicalize()
+            .map_err(|error| format!("Per-Machine-Programmdatei konnte nicht aufgelöst werden: {error}"))?;
+        if !canonical_expected.is_file() {
+            return Err("Die erwartete Per-Machine-Programmdatei ist keine reguläre Datei.".into());
+        }
+        if !controller_hub_lib::install_identity::is_expected_install_executable(
+            &canonical_expected,
+            std::slice::from_ref(&program_files),
+            VERSION,
+        ) {
+            return Err("Die kanonische Programmdatei stimmt nicht mit der erwarteten Stable-/Dev-Installation überein.".into());
+        }
+        if controller_hub_lib::install_identity::is_expected_install_executable(
+            &current,
+            std::slice::from_ref(&program_files),
+            VERSION,
+        ) {
+            return Ok(false);
+        }
+
+        let mut command = Command::new(&canonical_expected);
+        command.args(std::env::args_os().skip(1))
+            .current_dir(canonical_expected.parent().unwrap_or(&program_files))
+            .creation_flags(CREATE_NO_WINDOW);
+        command.spawn()
+            .map_err(|error| format!("Per-Machine-Installation konnte nicht gestartet werden: {error}"))?;
+        return Ok(true);
     }
 
-    let Some(file_name) = current.file_name() else {
-        return Err("Dateiname der laufenden Controller-Hub-Anwendung fehlt.".into());
-    };
-
-    // Do not accept an arbitrary Program Files location as canonical. Stable
-    // and Dev have separate product directories; a stale shortcut or a copy
-    // from the other channel must be redirected to this build's own install.
-    let candidate = expected_install_dir.join(file_name);
-    if !candidate.is_file() {
-        return Ok(false);
-    }
-    let candidate = candidate.canonicalize()
-        .map_err(|error| format!("Per-Machine-Programmdatei konnte nicht aufgelöst werden: {error}"))?;
-    let candidate_lower = candidate.to_string_lossy().to_ascii_lowercase();
-    if !candidate_lower.starts_with(&(root_lower + &(92 as char).to_string())) {
-        return Err("Die kanonische Controller-Hub-Installation liegt nicht unter Program Files.".into());
-    }
-    if current == candidate {
-        return Ok(false);
-    }
-    let mut command = Command::new(&candidate);
-    command.args(std::env::args_os().skip(1))
-        .current_dir(candidate.parent().unwrap_or(&program_files))
-        .creation_flags(CREATE_NO_WINDOW);
-    command.spawn()
-        .map_err(|error| format!("Per-Machine-Installation konnte nicht gestartet werden: {error}"))?;
-    Ok(true)
+    Err(format!(
+        "Die erwartete {}-Per-Machine-Installation wurde nicht gefunden. Die Anwendung wird aus Sicherheitsgründen nicht aus einem anderen Installationskanal oder einem beliebigen Pfad gestartet.",
+        controller_hub_lib::install_identity::product_directory_for_version(VERSION)
+    ))
 }
 
 fn main() {
@@ -67,8 +62,6 @@ fn main() {
         Ok(true) => return,
         Ok(false) => {}
         Err(error) => {
-            // Do not silently continue into privileged controller operations
-            // when the canonical installation path cannot be established.
             use std::ffi::OsStr;
             use std::os::windows::ffi::OsStrExt;
             #[link(name = "user32")]
