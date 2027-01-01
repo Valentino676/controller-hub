@@ -415,7 +415,7 @@ finally {
     ], { encoding: 'utf8', timeout: 30000 });
     assert.equal(aclResult.status, 0,
       `production ProgramData ACL guard integration failed: ${aclResult.stdout}\n${aclResult.stderr}`);
-    assert.match(aclResult.stdout, /PROGRAMDATA_ACL_GUARD_PASS/);
+    assert.match(aclResult.stdout, /PROGRAMDATA_PARENT_GUARD_FIXTURE_PASS/);
   }
   assert.match(hidhideSetup, /using var installerGuard = HidHideMask\.OpenProtectedProgramFilesExecutable\(installerPath\)/);
   assert.match(hidhideSetup, /using var executableGuard = HidHideMask\.OpenProtectedProgramFilesExecutable\(executable\)/);
