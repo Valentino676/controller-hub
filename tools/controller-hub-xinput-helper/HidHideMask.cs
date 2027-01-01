@@ -164,7 +164,7 @@ internal static class HidHideMask
             File.WriteAllBytes(path, new byte[] { 0x4d, 0x5a });
             try
             {
-                EnsureProtectedProgramFilesExecutable(path);
+                using var guard = OpenProtectedProgramFilesExecutable(path);
                 return false;
             }
             catch (InvalidOperationException)
