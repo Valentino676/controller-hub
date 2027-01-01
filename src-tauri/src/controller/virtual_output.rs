@@ -825,8 +825,14 @@ function Assert-NoUntrustedDirectoryWriters([string]$path) {
 
     foreach ($rule in $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) {
         $sid = $rule.IdentityReference.Value
+        # ProgramData commonly grants CREATOR OWNER FullControl on children.
+        # This is safe only when the ACE is inherit-only: the elevated creator of
+        # the new ControllerHub directory is Administrators, not an untrusted user.
+        $trustedCreatorOwner = $sid -eq 'S-1-3-0' -and
+            (($rule.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly) -ne 0)
         if ($rule.AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Allow -and
             $sid -notin $trustedWriters -and
+            -not $trustedCreatorOwner -and
             (($rule.FileSystemRights -band $forbidden) -ne 0)) {
             throw "Protected directory has an untrusted write-capable ACE: $path ($sid)"
         }
@@ -1417,8 +1423,14 @@ function Assert-NoUntrustedDirectoryWriters([string]$path) {
 
     foreach ($rule in $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) {
         $sid = $rule.IdentityReference.Value
+        # ProgramData commonly grants CREATOR OWNER FullControl on children.
+        # This is safe only when the ACE is inherit-only: the elevated creator of
+        # the new ControllerHub directory is Administrators, not an untrusted user.
+        $trustedCreatorOwner = $sid -eq 'S-1-3-0' -and
+            (($rule.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly) -ne 0)
         if ($rule.AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Allow -and
             $sid -notin $trustedWriters -and
+            -not $trustedCreatorOwner -and
             (($rule.FileSystemRights -band $forbidden) -ne 0)) {
             throw "Protected directory has an untrusted write-capable ACE: $path ($sid)"
         }
