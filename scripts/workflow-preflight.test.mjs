@@ -24,7 +24,7 @@ function spawn(script, args, cwd, env = {}) {
 function createConfigFixture() {
   const directory = mkdtempSync(join(tmpdir(), 'controller-hub-config-test-'));
   mkdirSync(join(directory, 'src-tauri/windows'), { recursive: true });
-  writeFileSync(join(directory, 'src-tauri/windows/installer-hooks.nsh'), '!macro NSIS_HOOK_PREINSTALL\\n!macroend\\n');
+  writeFileSync(join(directory, 'src-tauri/windows/installer-hooks.nsh'), '!macro NSIS_HOOK_PREINSTALL\n!macroend\n');
   const updater = { pubkey: publicKey, requireSignedVersion: true };
   const installer = { windows: { nsis: { installerHooks: './windows/installer-hooks.nsh' } } };
   writeJson(join(directory, 'src-tauri/tauri.conf.json'), {
@@ -114,8 +114,8 @@ test('rejects pre-1.0 versions from the public release channel', () => {
     writeJson(packagePath, packageJson);
     writeJson(packageLockPath, packageLock);
     writeJson(tauriPath, { version: '0.9.9' });
-    writeFileSync(cargoTomlPath, '[package]\\nname = "controller-hub"\\nversion = "0.9.9"\\nedition = "2021"\\n');
-    writeFileSync(cargoLockPath, '[[package]]\\nname = "controller-hub"\\nversion = "0.9.9"\\n');
+    writeFileSync(cargoTomlPath, '[package]\nname = "controller-hub"\nversion = "0.9.9"\nedition = "2021"\n');
+    writeFileSync(cargoLockPath, '[[package]]\nname = "controller-hub"\nversion = "0.9.9"\n');
     const result = spawn(releaseScript, [], directory, { RELEASE_TAG: 'v0.9.9' });
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /0\.x versions are reserved for development builds/);
@@ -329,13 +329,13 @@ test('elevated operations require a protected per-machine installation', () => {
   assert.equal((virtualOutput.match(/Assert-TrustedDirectoryParent \$root/g) || []).length, 2,
     'both elevated ProgramData paths must validate the parent before creating or protecting the ControllerHub root');
   const directoryGuardStart = virtualOutput.indexOf('function Assert-NoUntrustedDirectoryWriters([string]$path) {');
-  const directoryGuardEnd = virtualOutput.indexOf('\\n}\\n\\nfunction Assert-TrustedDirectoryParent', directoryGuardStart) + 2;
+  const directoryGuardEnd = virtualOutput.indexOf('\n}\n\nfunction Assert-TrustedDirectoryParent', directoryGuardStart) + 2;
   const parentGuardStart = virtualOutput.indexOf('function Assert-TrustedDirectoryParent([string]$path) {', directoryGuardEnd);
-  const parentGuardEnd = virtualOutput.indexOf('\\n}\\n\\nfunction Protect-Directory', parentGuardStart) + 2;
+  const parentGuardEnd = virtualOutput.indexOf('\n}\n\nfunction Protect-Directory', parentGuardStart) + 2;
   assert.ok(directoryGuardStart >= 0 && directoryGuardEnd > directoryGuardStart &&
     parentGuardStart > directoryGuardStart && parentGuardEnd > parentGuardStart,
     'production ProgramData ACL guard functions must be extractable for a real Windows ACL test');
-  const programDataAclGuards = virtualOutput.slice(directoryGuardStart, directoryGuardEnd) + '\\n' +
+  const programDataAclGuards = virtualOutput.slice(directoryGuardStart, directoryGuardEnd) + '\n' +
     virtualOutput.slice(parentGuardStart, parentGuardEnd);
   const aclIntegrationScript = `$ErrorActionPreference = 'Stop'
 ${programDataAclGuards}
@@ -384,7 +384,7 @@ finally {
       '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', aclIntegrationScript,
     ], { encoding: 'utf8', timeout: 30000 });
     assert.equal(aclResult.status, 0,
-      `production ProgramData ACL guard integration failed: ${aclResult.stdout}\\n${aclResult.stderr}`);
+      `production ProgramData ACL guard integration failed: ${aclResult.stdout}\n${aclResult.stderr}`);
     assert.match(aclResult.stdout, /PROGRAMDATA_ACL_GUARD_PASS/);
   }
   assert.match(hidhideSetup, /using var installerGuard = HidHideMask\.OpenProtectedProgramFilesExecutable\(installerPath\)/);
