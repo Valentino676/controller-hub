@@ -275,6 +275,15 @@ test('elevated operations require a protected per-machine installation', () => {
   assert.doesNotMatch(program, /EnsureControllerHubAppPathIsProtected\((?:installerPath|fullUninstallerPath)\)/,
     'bundled installer and uninstaller must use the protected resource-path policy, not the exact app identity policy');
   const hidhideSetup = readFileSync(resolve('tools/controller-hub-xinput-helper/HidHideSetup.cs'), 'utf8');
+  const verifyStart = hidhideSetup.indexOf('public static void VerifyInstaller(string installerPath)');
+  const verifyEnd = hidhideSetup.indexOf('private static void VerifyInstaller(Stream stream)', verifyStart);
+  assert.ok(verifyStart >= 0 && verifyEnd > verifyStart, 'hash-only installer verification method must exist');
+  const hashOnlyVerifier = hidhideSetup.slice(verifyStart, verifyEnd);
+  assert.match(hashOnlyVerifier, /new FileStream[\\s\\S]*FileShare\\.Read/);
+  assert.doesNotMatch(hashOnlyVerifier, /OpenProtectedProgramFilesExecutable/,
+    'hash-only CI verification must accept the temporary workspace; it does not launch the installer');
+  assert.match(hidhideSetup, /using var installerGuard = HidHideMask\\.OpenProtectedProgramFilesExecutable\\(installerPath\\)/,
+    'the privileged installer launch must still pin a protected Program Files file handle');
   assert.match(hidhideSetup, /private static void Run\(string executable[\s\S]*?OpenProtectedProgramFilesExecutable\(executable\)/);
   assert.match(helper, /OpenProtectedProgramFilesExecutable/);
   assert.match(helper, /FILE_SHARE_READ|0x00000001/);
