@@ -50,6 +50,8 @@ Record the Windows build, Controller Hub commit, driver version, connection mode
 
 ### Process and device inventory
 
+The runtime application inventory is collected from a complete Toolhelp process snapshot and does not use saved game profiles as an allowlist. It reports process identity (PID and executable) separately from application classification and controller capability. Until a trustworthy application catalogue or provider exists, the classification is explicitly `unknown_application` and controller capability is `unknown`; a process name is not treated as a recognized game or as API evidence.
+
 The manual diagnostic currently reports:
 - Known companion processes as process advisories only.
 - Steam Virtual Gamepad presence through its Raw Input VID/PID.
@@ -61,7 +63,7 @@ The new SetupAPI inventory does **not** classify HidHide or HIDMaestro. Their ex
 - HidHide uses the existing official CLI integration, protected recovery journal, application allowlisting and restoration logic.
 - HIDMaestro uses the existing SDK/helper integration and its explicit driver lifecycle.
 
-The diagnostic inventory must not duplicate those integrations using guessed service names or hardware identifiers. Process presence, driver/device presence, XInput API visibility and active input delivery remain separate evidence levels.
+The diagnostic inventory must not duplicate those integrations using guessed service names or hardware identifiers. Process presence, application classification, controller-capability evidence, driver/device presence, XInput API visibility and active input delivery remain separate evidence levels. Profile preferences never count as technical capability evidence and cannot authorize automatic XInput.
 
 ### 1. Broader device inventory
 
