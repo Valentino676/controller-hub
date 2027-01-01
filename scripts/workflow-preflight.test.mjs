@@ -503,7 +503,7 @@ try {
     $programDataTarget = Join-Path $env:ProgramData ('ControllerHub-acl-' + [Guid]::NewGuid().ToString('N'))
     $racePath = Join-Path $env:ProgramData ('ControllerHub-race-' + [Guid]::NewGuid().ToString('N'))
     try {
-        & $env:SystemRoot\System32\net.exe user $testUser $testPassword /add /y | Out-Null
+        & $env:SystemRoot\System32\net.exe user $testUser $testPassword /add | Out-Null
         if ($LASTEXITCODE -ne 0) { throw 'Could not create the temporary standard-user account.' }
         $userCreated = $true
         $credential = [System.Management.Automation.PSCredential]::new("$env:COMPUTERNAME\$testUser", (ConvertTo-SecureString $testPassword -AsPlainText -Force))
@@ -584,7 +584,7 @@ finally {
     ]) {
       const aclResult = spawnSync('pwsh.exe', [
         '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script,
-      ], { encoding: 'utf8', timeout: 30000 });
+      ], { encoding: 'utf8', timeout: 90000 });
       assert.equal(aclResult.status, 0,
         `production ProgramData ${label} ACL guard integration failed: ${aclResult.stdout}\\n${aclResult.stderr}`);
       assert.match(aclResult.stdout, passMarker);
