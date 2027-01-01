@@ -291,10 +291,98 @@ impl ProfileMappingMailbox {
     }
 }
 
+#[derive(Clone, Default)]
+struct OutputProofMailbox(Arc<(Mutex<OutputProofMailboxState>, Condvar)>);
+
+#[derive(Default)]
+struct OutputProofMailboxState {
+    next_generation: u64,
+    pending_generation: Option<u64>,
+    active_generation: Option<u64>,
+    result: Option<(u64, Result<String, String>)>,
+}
+
+impl OutputProofMailbox {
+    fn request_and_wait(&self, timeout: Duration) -> Result<String, String> {
+        let generation = {
+            let mut state = (self.0).0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            if state.pending_generation.is_some() || state.active_generation.is_some() {
+                return Err("Eine Ausgabeprüfung läuft bereits.".into());
+            }
+            state.next_generation = state.next_generation.saturating_add(1).max(1);
+            let generation = state.next_generation;
+            state.pending_generation = Some(generation);
+            state.result = None;
+            (self.0).1.notify_all();
+            generation
+        };
+
+        let state = (self.0).0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let (mut state, wait) = (self.0).1.wait_timeout_while(state, timeout, |state| {
+            state.result.as_ref().is_none_or(|(id, _)| *id != generation)
+                && (state.pending_generation == Some(generation) || state.active_generation == Some(generation))
+        }).unwrap_or_else(|poisoned| poisoned.into_inner());
+
+        if let Some((id, result)) = state.result.take() {
+            if id == generation {
+                return result;
+            }
+            state.result = Some((id, result));
+        }
+        if state.pending_generation == Some(generation) {
+            state.pending_generation = None;
+        }
+        if state.active_generation == Some(generation) {
+            state.active_generation = None;
+        }
+        if wait.timed_out() {
+            Err("Der virtuelle XInput-Ausgabenachweis hat das Zeitlimit überschritten.".into())
+        } else {
+            Err("Die virtuelle XInput-Ausgabeprüfung wurde vorzeitig beendet.".into())
+        }
+    }
+
+    fn take_request(&self) -> Option<u64> {
+        let mut state = (self.0).0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let generation = state.pending_generation.take()?;
+        state.active_generation = Some(generation);
+        Some(generation)
+    }
+
+    fn complete(&self, generation: u64, result: Result<String, String>) {
+        let mut state = (self.0).0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if state.active_generation == Some(generation) {
+            state.active_generation = None;
+            state.result = Some((generation, result));
+            (self.0).1.notify_all();
+        }
+    }
+
+    fn fail_pending(&self, error: String) {
+        let mut state = (self.0).0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(generation) = state.pending_generation.take().or(state.active_generation.take()) {
+            state.active_generation = None;
+            state.result = Some((generation, Err(error)));
+            (self.0).1.notify_all();
+        }
+    }
+}
+
+fn output_proof_frame(generation: u64) -> [u8; 64] {
+    let command = format!("VERIFY_OUTPUT:{generation}");
+    let mut frame = [0u8; 64];
+    frame[0] = 0x7e;
+    let bytes = command.as_bytes();
+    let length = bytes.len().min(frame.len() - 1);
+    frame[1..1 + length].copy_from_slice(&bytes[..length]);
+    frame
+}
+
 struct Session {
     stop: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
     mapping_updates: Option<ProfileMappingMailbox>,
+    output_proof: Option<OutputProofMailbox>,
     helper_pid: u32,
     mask_state_path: std::path::PathBuf,
 }
@@ -309,6 +397,18 @@ impl VirtualOutputState {
         // UI status reads must remain in-memory and non-blocking. Process safety
         // checks are performed only by explicit start/stop/update operations.
         owned_session_running
+    }
+
+    pub fn verify_output(&self) -> Result<String, String> {
+        let guard = self.session.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let session = guard.as_ref().ok_or_else(|| "XInput-Kompatibilität läuft nicht.".to_string())?;
+        if session.worker.as_ref().is_none_or(|worker| worker.is_finished()) {
+            return Err("Die XInput-Sitzung ist nicht aktiv; die Ausgabe kann nicht geprüft werden.".into());
+        }
+        let mailbox = session.output_proof.as_ref().cloned()
+            .ok_or_else(|| "Die laufende XInput-Sitzung unterstützt keinen Ausgabenachweis.".to_string())?;
+        drop(guard);
+        mailbox.request_and_wait(Duration::from_secs(5))
     }
 
     pub fn update_profile(&self, profile: &crate::games::profile::GameProfile) -> Result<(), String> {
@@ -380,6 +480,7 @@ fn retain_helper_session(state: &VirtualOutputState, helper_pid: u32, mask_state
             stop: Arc::new(AtomicBool::new(true)),
             worker: None,
             mapping_updates: None,
+            output_proof: None,
             helper_pid,
             mask_state_path: mask_state_path.to_path_buf(),
         });
@@ -1128,8 +1229,10 @@ let helper_pid: u32 = match hello.strip_prefix("HELLO:")
     let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(), String>>(1);
     let mapping_mailbox = ProfileMappingMailbox::default();
     let worker_mapping_mailbox = mapping_mailbox.clone();
+    let output_proof_mailbox = OutputProofMailbox::default();
+    let worker_output_proof_mailbox = output_proof_mailbox.clone();
     let worker = std::thread::spawn(move || {
-        stream_dualsense(pipe, controller, worker_stop, worker_mapping_mailbox, ready_tx);
+        stream_dualsense(pipe, controller, worker_stop, worker_mapping_mailbox, worker_output_proof_mailbox, ready_tx);
     });
 
     match ready_rx.recv_timeout(Duration::from_secs(5)) {
@@ -1142,6 +1245,7 @@ let helper_pid: u32 = match hello.strip_prefix("HELLO:")
                 stop,
                 worker: Some(worker),
                 mapping_updates: Some(mapping_mailbox),
+                output_proof: Some(output_proof_mailbox),
                 helper_pid,
                 mask_state_path: mask_state.clone(),
             });
@@ -1568,6 +1672,7 @@ fn stream_dualsense(
     controller: ControllerService,
     stop: Arc<AtomicBool>,
     mapping_updates: ProfileMappingMailbox,
+    output_proof: OutputProofMailbox,
     ready: std::sync::mpsc::SyncSender<Result<(), String>>,
 ) {
     use std::{io::Write, time::Duration};
@@ -1580,6 +1685,12 @@ fn stream_dualsense(
     let first_report_deadline = std::time::Instant::now() + Duration::from_secs(4);
 
     'stream: while !stop.load(Ordering::SeqCst) {
+        if let Some(generation) = output_proof.take_request() {
+            if let Err(error) = pipe.write_all(&output_proof_frame(generation)) {
+                output_proof.complete(generation, Err(format!("Ausgabeprüfung konnte nicht an den Helper übertragen werden: {error}")));
+                break 'stream;
+            }
+        }
         if let Some((generation, mapping)) = mapping_updates.take_latest() {
             if let Err(error) = pipe.write_all(&mapping.control_frame(generation)) {
                 crate::diagnostics::record_async("xinput_bridge", &format!("profile_update_pipe_failed: {error}"));
@@ -1590,9 +1701,10 @@ fn stream_dualsense(
                 break 'stream;
             }
         }
-        if let Err(error) = poll_helper_rumble(&mut pipe, &controller, &mapping_updates) {
+        if let Err(error) = poll_helper_rumble(&mut pipe, &controller, &mapping_updates, &output_proof) {
             crate::diagnostics::record_async("xinput_bridge", &format!("helper_rumble_pipe_failed: {error}"));
             mapping_updates.fail(format!("Helper-Rückkanal ausgefallen: {error}"));
+            output_proof.fail_pending(format!("Helper-Rückkanal ausgefallen: {error}"));
             if let Some(sender) = ready_sender.take() {
                 let _ = sender.send(Err(format!("Rumble-Rückkanal des XInput-Helfers ist ausgefallen: {error}")));
             }
@@ -1665,6 +1777,33 @@ fn stream_dualsense(
     let _ = pipe.write_all(&neutral);
     let _ = controller.forward_game_rumble(0, 0);
     mapping_updates.fail("XInput-Stream wurde beendet, bevor die Profiländerung bestätigt wurde.".into());
+    output_proof.fail_pending("XInput-Stream wurde beendet, bevor der Ausgabenachweis abgeschlossen wurde.".into());
+}
+
+fn parse_output_proof_line(line: &str) -> Option<(u64, Result<String, String>)> {
+    let mut parts = line.trim().split(':');
+    if parts.next()? != "OUTPUT_PROOF" { return None; }
+    let generation = parts.next()?.parse::<u64>().ok()?;
+    match parts.next()? {
+        "PASS" => {
+            let slot = parts.next()?.parse::<u32>().ok()?;
+            if slot > 3 || parts.next().is_some() { return None; }
+            Some((generation, Ok(format!("Windows-XInput-Ausgabe durch die kontrollierte A/B/X-Sequenz bestätigt (User Slot {slot})."))))
+        }
+        "FAIL" => {
+            let reason = parts.next()?;
+            if parts.next().is_some() { return None; }
+            let message = match reason {
+                "xinput-api-unavailable" => "Windows-XInput-API konnte im Helper nicht geladen werden.",
+                "challenge-state-invalid" => "Der interne Controller-Testzustand konnte nicht erzeugt werden.",
+                "challenge-not-observed" => "Die über HIDMaestro gesendete Testsequenz war über keinen XInput-Slot sichtbar.",
+                "multiple-xinput-slots-matched" => "Mehrere XInput-Slots haben die Testsequenz gespiegelt; eine eindeutige Zuordnung ist nicht möglich.",
+                _ => "Der virtuelle XInput-Ausgabenachweis ist fehlgeschlagen.",
+            };
+            Some((generation, Err(message.into())))
+        }
+        _ => None,
+    }
 }
 
 fn parse_helper_rumble_line(line: &str) -> Option<(u8, u8)> {
@@ -1677,7 +1816,7 @@ fn parse_helper_rumble_line(line: &str) -> Option<(u8, u8)> {
 }
 
 #[cfg(target_os = "windows")]
-fn poll_helper_rumble(pipe: &mut std::fs::File, controller: &ControllerService, mapping_updates: &ProfileMappingMailbox) -> Result<(), String> {
+fn poll_helper_rumble(pipe: &mut std::fs::File, controller: &ControllerService, mapping_updates: &ProfileMappingMailbox, output_proof: &OutputProofMailbox) -> Result<(), String> {
     use std::{io::Read, os::windows::io::AsRawHandle};
     #[link(name = "kernel32")]
     extern "system" {
@@ -1716,6 +1855,8 @@ fn poll_helper_rumble(pipe: &mut std::fs::File, controller: &ControllerService, 
     let response = String::from_utf8_lossy(&line);
     if let Some((left, right)) = parse_helper_rumble_line(&response) {
         controller.forward_game_rumble(left, right)?;
+    } else if let Some((generation, result)) = parse_output_proof_line(&response) {
+        output_proof.complete(generation, result);
     } else if let Some(generation) = response.trim().strip_prefix("CONFIG_APPLIED:")
         .and_then(|value| value.parse::<u64>().ok())
     {
@@ -1727,7 +1868,7 @@ fn poll_helper_rumble(pipe: &mut std::fs::File, controller: &ControllerService, 
 }
 
 #[cfg(not(target_os = "windows"))]
-fn poll_helper_rumble(_pipe: &mut std::fs::File, _controller: &ControllerService, _mapping_updates: &ProfileMappingMailbox) -> Result<(), String> {
+fn poll_helper_rumble(_pipe: &mut std::fs::File, _controller: &ControllerService, _mapping_updates: &ProfileMappingMailbox, _output_proof: &OutputProofMailbox) -> Result<(), String> {
     Ok(())
 }
 
@@ -1965,6 +2106,41 @@ mod tests {
         assert_eq!(frame.len(), 64);
         assert_eq!(frame[0], 0x7f);
         assert!(std::str::from_utf8(&frame[1..]).unwrap().starts_with("CONFIG:7:0.200000:0.300000:1:0"));
+    }
+
+    #[test]
+    fn output_proof_protocol_accepts_only_a_valid_slot_and_generation() {
+        assert!(super::parse_output_proof_line("OUTPUT_PROOF:3:PASS:2").unwrap().1.is_ok());
+        assert!(super::parse_output_proof_line("OUTPUT_PROOF:3:PASS:4").is_none());
+        assert!(super::parse_output_proof_line("OUTPUT_PROOF:3:FAIL:challenge-not-observed").unwrap().1.is_err());
+        assert!(super::parse_output_proof_line("OUTPUT_PROOF:0:PASS:1").unwrap().0 == 0);
+        assert!(super::parse_output_proof_line("OUTPUT_PROOF:x:PASS:1").is_none());
+    }
+
+    #[test]
+    fn output_proof_frame_uses_a_separate_control_type() {
+        let frame = super::output_proof_frame(42);
+        assert_eq!(frame[0], 0x7e);
+        assert!(std::str::from_utf8(&frame[1..]).unwrap().starts_with("VERIFY_OUTPUT:42"));
+    }
+
+    #[test]
+    fn output_proof_mailbox_completes_only_matching_active_generation() {
+        let mailbox = super::OutputProofMailbox::default();
+        let generation = {
+            let mailbox = mailbox.clone();
+            std::thread::spawn(move || mailbox.request_and_wait(Duration::from_millis(500)))
+        };
+        let mut active = None;
+        for _ in 0..50 {
+            active = mailbox.take_request();
+            if active.is_some() { break; }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let active = active.expect("worker should receive proof request");
+        mailbox.complete(active + 1, Ok("stale".into()));
+        mailbox.complete(active, Ok("slot 2".into()));
+        assert_eq!(generation.join().unwrap().unwrap(), "slot 2");
     }
 
     #[test]
