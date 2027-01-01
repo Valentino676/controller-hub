@@ -243,6 +243,40 @@ internal static class HidHideMask
         }
     }
 
+    public static bool SelfTestPinnedExecutableCanStart()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "controller-hub-pinned-launch-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        var executable = Path.Combine(root, "cmd.exe");
+        try
+        {
+            var systemCommandProcessor = Path.Combine(Environment.SystemDirectory, "cmd.exe");
+            File.Copy(systemCommandProcessor, executable);
+            using var handle = CreateFileW(
+                executable, 0x80000000, 0x00000001, IntPtr.Zero, 3, 0x00200000, IntPtr.Zero);
+            if (handle.IsInvalid) return false;
+            using var guard = new FileStream(handle, FileAccess.Read, 4096, isAsync: false);
+
+            using var process = Process.Start(new ProcessStartInfo
+            {
+                FileName = executable,
+                Arguments = "/d /c exit 0",
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WorkingDirectory = root
+            });
+            return process is not null && process.WaitForExit(15000) && process.ExitCode == 0;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
+    }
+
     public static bool SelfTestRejectsRecoveryJunction()
     {
         var root = Path.Combine(Path.GetTempPath(), "controller-hub-recovery-junction-" + Guid.NewGuid().ToString("N"));
