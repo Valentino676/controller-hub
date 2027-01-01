@@ -293,6 +293,8 @@ test('elevated operations require a protected per-machine installation', () => {
     'the privileged installer launch must still pin a protected Program Files file handle');
   assert.match(hidhideSetup, /private static void Run\(string executable[\s\S]*?OpenProtectedProgramFilesExecutable\(executable\)/);
   assert.match(helper, /OpenProtectedProgramFilesExecutable/);
+  assert.match(helper, /private static string Run\(string cli, params string\[\] arguments\)[\s\S]*?OpenProtectedProgramFilesExecutable\(cli\)/,
+    'every elevated HidHide CLI operation must pin the trusted executable before process creation');
   assert.match(helper, /FILE_SHARE_READ|0x00000001/);
   assert.match(helper, /FILE_FLAG_OPEN_REPARSE_POINT|0x00200000/);
   assert.match(helper, /GetFinalPathNameByHandleW/);
