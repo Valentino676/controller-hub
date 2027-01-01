@@ -641,7 +641,11 @@ public static class ControllerHubAclFixtureIdentity
     try { Assert-TrustedDirectoryParent (Join-Path $junctionPath 'ControllerHub') }
     catch { $rejected = $true }
     if (-not $rejected) { throw 'A junction in the ProgramData parent chain was accepted.' }
-    [System.IO.Directory]::Delete($junctionPath)
+    # Remove the reparse-point entry through the native directory-link
+    # operation. PowerShell's recursive provider can traverse a junction while
+    # cleaning the enclosing fixture, even after the link check has completed.
+    & $env:ComSpec /d /c ('rmdir "' + $junctionPath + '"')
+    if ($LASTEXITCODE -ne 0) { throw 'Could not remove the rejected junction entry.' }
     if ((Test-Path -LiteralPath $junctionPath) -or
         -not (Test-Path -LiteralPath $marker -PathType Leaf) -or
         [System.IO.File]::ReadAllText($marker) -ne 'target-preserved') {
@@ -651,6 +655,24 @@ public static class ControllerHubAclFixtureIdentity
     Write-Output 'PROGRAMDATA_PARENT_GUARD_FIXTURE_PASS'
 }
 finally {
+    # The fixture deliberately installs adversarial inherited ACLs. Restore
+    # an explicit administrator-owned cleanup ACL only after all assertions
+    # have completed, then remove the now-link-free test tree.
+    $cleanupAcl = New-Object System.Security.AccessControl.DirectorySecurity
+    $cleanupAcl.SetAccessRuleProtection($true, $false)
+    $cleanupAcl.SetOwner($admins)
+    $cleanupAcl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new(
+        $admins, [System.Security.AccessControl.FileSystemRights]::FullControl,
+        [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit,
+        [System.Security.AccessControl.PropagationFlags]::None,
+        [System.Security.AccessControl.AccessControlType]::Allow)) | Out-Null
+    $cleanupAcl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new(
+        [System.Security.Principal.SecurityIdentifier]::new('S-1-5-18'),
+        [System.Security.AccessControl.FileSystemRights]::FullControl,
+        [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit,
+        [System.Security.AccessControl.PropagationFlags]::None,
+        [System.Security.AccessControl.AccessControlType]::Allow)) | Out-Null
+    Set-Acl -LiteralPath $testDirectory -AclObject $cleanupAcl
     Remove-Item -LiteralPath $testDirectory -Force -Recurse -ErrorAction Stop
 }
 # PowerShell can otherwise propagate a stale native-command exit code from
