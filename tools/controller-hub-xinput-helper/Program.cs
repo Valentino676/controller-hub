@@ -933,6 +933,9 @@ internal static class Program
                 (File.GetAttributes(expected) & FileAttributes.ReparsePoint) != 0)
                 throw new InvalidOperationException("HIDMaestro-Uninstaller ist ungültig oder nicht vertrauenswürdig.");
 
+            // Pin the validated uninstaller file object against write/delete
+            // replacement until Windows has created the child process.
+            using var uninstallerGuard = HidHideMask.OpenProtectedProgramFilesExecutable(expected);
             using var process = Process.Start(new ProcessStartInfo
             {
                 FileName = expected,
