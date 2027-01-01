@@ -805,6 +805,55 @@ trap {
     exit 1
 }
 
+function Assert-NoUntrustedDirectoryWriters([string]$path) {
+    $acl = Get-Acl -LiteralPath $path
+    $trustedWriters = @(
+        'S-1-5-32-544',
+        'S-1-5-18',
+        'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
+    )
+    $forbidden = [System.Security.AccessControl.FileSystemRights]::WriteData -bor
+        [System.Security.AccessControl.FileSystemRights]::AppendData -bor
+        [System.Security.AccessControl.FileSystemRights]::WriteAttributes -bor
+        [System.Security.AccessControl.FileSystemRights]::WriteExtendedAttributes -bor
+        [System.Security.AccessControl.FileSystemRights]::Delete -bor
+        [System.Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor
+        [System.Security.AccessControl.FileSystemRights]::ChangePermissions -bor
+        [System.Security.AccessControl.FileSystemRights]::TakeOwnership -bor
+        [System.Security.AccessControl.FileSystemRights]::CreateFiles -bor
+        [System.Security.AccessControl.FileSystemRights]::CreateDirectories
+
+    foreach ($rule in $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) {
+        $sid = $rule.IdentityReference.Value
+        if ($rule.AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Allow -and
+            $sid -notin $trustedWriters -and
+            (($rule.FileSystemRights -band $forbidden) -ne 0)) {
+            throw "Protected directory has an untrusted write-capable ACE: $path ($sid)"
+        }
+    }
+}
+
+function Assert-TrustedDirectoryParent([string]$path) {
+    $parent = Split-Path -Parent $path
+    if ([string]::IsNullOrWhiteSpace($parent)) {
+        throw "Protected directory has no verifiable parent: $path"
+    }
+    $parentItem = Get-Item -LiteralPath $parent -Force
+    if (($parentItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+        throw "Protected directory parent must not be a junction or symbolic link: $parent"
+    }
+    $parentAcl = Get-Acl -LiteralPath $parent
+    $parentOwner = $parentAcl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+    if ($parentOwner -notin @(
+        'S-1-5-32-544',
+        'S-1-5-18',
+        'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
+    )) {
+        throw "Protected directory parent has an untrusted owner: $parent"
+    }
+    Assert-NoUntrustedDirectoryWriters $parent
+}
+
 function Protect-Directory([string]$path) {
     if (Test-Path -LiteralPath $path) {
         $item = Get-Item -LiteralPath $path -Force
@@ -816,6 +865,7 @@ function Protect-Directory([string]$path) {
         if ($existingOwner -ne 'S-1-5-32-544' -or -not $existingAcl.AreAccessRulesProtected) {
             throw "Existing protected directory has an untrusted owner or ACL: $path"
         }
+        Assert-NoUntrustedDirectoryWriters $path
         # The path is already verified as admin-owned, non-reparse, and protected
         # from inherited ACLs. Normalize stale explicit ACEs below instead of
         # aborting recovery forever; the resulting ACL grants standard users
@@ -823,6 +873,16 @@ function Protect-Directory([string]$path) {
         # before any state is trusted or modified.
     } else {
         [System.IO.Directory]::CreateDirectory($path) | Out-Null
+        $created = Get-Item -LiteralPath $path -Force
+        if (($created.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "New protected directory unexpectedly resolved to a reparse point: $path"
+        }
+        $createdAcl = Get-Acl -LiteralPath $path
+        $createdOwner = $createdAcl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+        if ($createdOwner -ne 'S-1-5-32-544') {
+            throw "New protected directory has an untrusted owner: $path"
+        }
+        Assert-NoUntrustedDirectoryWriters $path
     }
 
     $acl = New-Object System.Security.AccessControl.DirectorySecurity
@@ -845,19 +905,11 @@ function Protect-Directory([string]$path) {
         -not $verifiedAcl.AreAccessRulesProtected) {
         throw "Protected directory failed its post-ACL owner/reparse validation: $path"
     }
-    foreach ($rule in $verifiedAcl.Access) {
-        $sid = $rule.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value
-        if ($rule.AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Allow -and
-            $sid -notin @('S-1-5-32-544', 'S-1-5-18', 'S-1-5-32-545') -and
-            ($rule.FileSystemRights -band [System.Security.AccessControl.FileSystemRights]::Write -or
-             $rule.FileSystemRights -band [System.Security.AccessControl.FileSystemRights]::Modify -or
-             $rule.FileSystemRights -band [System.Security.AccessControl.FileSystemRights]::FullControl)) {
-            throw "Protected directory retains an untrusted write ACE: $path"
-        }
-    }
+    Assert-NoUntrustedDirectoryWriters $path
 }
 
 $root = Split-Path -Parent $runtime
+Assert-TrustedDirectoryParent $root
 Protect-Directory $root
 Protect-Directory $runtime
 Protect-Directory $recovery
@@ -1364,6 +1416,16 @@ function Protect-Directory([string]$path) {
         # before any state is trusted or modified.
     } else {
         [System.IO.Directory]::CreateDirectory($path) | Out-Null
+        $created = Get-Item -LiteralPath $path -Force
+        if (($created.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "New protected directory unexpectedly resolved to a reparse point: $path"
+        }
+        $createdAcl = Get-Acl -LiteralPath $path
+        $createdOwner = $createdAcl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+        if ($createdOwner -ne 'S-1-5-32-544') {
+            throw "New protected directory has an untrusted owner: $path"
+        }
+        Assert-NoUntrustedDirectoryWriters $path
     }
     $acl = New-Object System.Security.AccessControl.DirectorySecurity
     $acl.SetAccessRuleProtection($true, $false)
@@ -1377,9 +1439,14 @@ function Protect-Directory([string]$path) {
     $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($users, [System.Security.AccessControl.FileSystemRights]::ReadAndExecute, $inherit, [System.Security.AccessControl.PropagationFlags]::None, [System.Security.AccessControl.AccessControlType]::Allow)) | Out-Null
     Set-Acl -LiteralPath $path -AclObject $acl
     $verified = Get-Item -LiteralPath $path -Force
-    if (($verified.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
-        throw "Protected directory changed into a reparse point: $path"
+    $verifiedAcl = Get-Acl -LiteralPath $path
+    $verifiedOwner = $verifiedAcl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+    if (($verified.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0 -or
+        $verifiedOwner -ne 'S-1-5-32-544' -or
+        -not $verifiedAcl.AreAccessRulesProtected) {
+        throw "Protected directory failed its post-ACL owner/reparse validation: $path"
     }
+    Assert-NoUntrustedDirectoryWriters $path
 }
 
 function Assert-NotReparseFile([string]$path) {
