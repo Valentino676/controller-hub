@@ -549,8 +549,26 @@ if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))
             # CreateProcessWithLogonW must use a directory accessible to the
             # temporary standard account; the GitHub runner checkout directory
             # is not guaranteed to be traversable by that account.
-            $child = Start-Process -FilePath (Join-Path $PSHOME 'pwsh.exe') -Credential $credential -WorkingDirectory $env:SystemRoot -ArgumentList @('-NoProfile', '-NonInteractive', '-EncodedCommand', $encoded) -Wait -PassThru -LoadUserProfile
-            if ($child.ExitCode -ne 0) { throw "Standard-user child failed with exit code $($child.ExitCode)." }
+            $startInfo = [System.Diagnostics.ProcessStartInfo]::new()
+            $startInfo.FileName = Join-Path $PSHOME 'pwsh.exe'
+            $startInfo.UserName = $testUser
+            $startInfo.Domain = $env:COMPUTERNAME
+            $startInfo.Password = $credential.Password
+            $startInfo.LoadUserProfile = $true
+            $startInfo.UseShellExecute = $false
+            $startInfo.WorkingDirectory = $env:SystemRoot
+            foreach ($argument in @('-NoProfile', '-NonInteractive', '-EncodedCommand', $encoded)) {
+                [void]$startInfo.ArgumentList.Add($argument)
+            }
+            $child = [System.Diagnostics.Process]::Start($startInfo)
+            if (-not $child) { throw 'Could not start the standard-user child process.' }
+            try {
+                $child.WaitForExit()
+                if ($child.ExitCode -ne 0) { throw "Standard-user child failed with exit code $($child.ExitCode)." }
+            }
+            finally {
+                $child.Dispose()
+            }
         }
         Assert-TrustedDirectoryParent $programDataTarget
         Invoke-StandardUserDirectoryCreate $programDataTarget
