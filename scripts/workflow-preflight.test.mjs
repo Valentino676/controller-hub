@@ -466,6 +466,27 @@ try {
     Assert-NoUntrustedDirectoryWriters $testDirectory -AllowCreateDirectories
     Assert-TrustedDirectoryParent (Join-Path $testDirectory 'ControllerHub')
 
+    # The ProgramData exception is path-bound. The same GENERIC_WRITE ACE
+    # must remain rejected on any other parent, even with the parent switch.
+    $genericWriteAcl = New-Object System.Security.AccessControl.DirectorySecurity
+    $genericWriteAcl.SetAccessRuleProtection($true, $false)
+    $genericWriteAcl.SetOwner($admins)
+    $genericWriteAcl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new(
+        $admins, [System.Security.AccessControl.FileSystemRights]::FullControl,
+        [System.Security.AccessControl.AccessControlType]::Allow)) | Out-Null
+    $genericWriteAcl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new(
+        $users, [System.Security.AccessControl.FileSystemRights]::Write,
+        [System.Security.AccessControl.InheritanceFlags]::ContainerInherit,
+        [System.Security.AccessControl.PropagationFlags]::None,
+        [System.Security.AccessControl.AccessControlType]::Allow)) | Out-Null
+    Set-Acl -LiteralPath $testDirectory -AclObject $genericWriteAcl
+    $genericWriteRejected = $false
+    try { Assert-NoUntrustedDirectoryWriters $testDirectory -AllowCreateDirectories }
+    catch { $genericWriteRejected = $true }
+    if (-not $genericWriteRejected) {
+        throw 'The ProgramData-only Users GENERIC_WRITE exception was accepted on an unrelated directory.'
+    }
+
     # A pre-existing directory can have a trusted owner and protected DACL
     # while still granting Users write access. Reject it before replacing the
     # descriptor; normalizing it in place would leave a check-to-ACL race.
