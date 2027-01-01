@@ -1,12 +1,11 @@
 use super::profile::GameProfile;
 
-/// Merge the reviewed built-in catalogue with user profile executable names.
-/// Both routing queries and the lifecycle monitor must use this exact list.
+/// Build the process allowlist exclusively from validated user profiles.
+/// Routing queries and the lifecycle monitor share this exact list; no
+/// title-specific executable catalogue is embedded in the compatibility engine.
 pub fn tracked_executable_names(profiles: &[GameProfile]) -> Vec<String> {
-    let mut names = super::compatibility::built_in_executable_names()
-        .iter()
-        .map(|name| (*name).to_string())
-        .chain(profiles.iter().flat_map(|profile| profile.executable_names.iter().cloned()))
+    let mut names = profiles.iter()
+        .flat_map(|profile| profile.executable_names.iter().cloned())
         .collect::<Vec<_>>();
     names.sort_by_key(|name| name.to_ascii_lowercase());
     names.dedup_by(|left, right| left.eq_ignore_ascii_case(right));
@@ -34,10 +33,6 @@ pub fn detect_running_compatibility_target(
     let mut executables = processes.into_iter()
         .map(|process| process.executable.to_ascii_lowercase())
         .collect::<Vec<_>>();
-    executables.sort_by_key(|name| {
-        if name.eq_ignore_ascii_case("gtaiv.exe") || name.eq_ignore_ascii_case("gtaiv_eflc.exe") { 1 }
-        else { 2 }
-    });
     let target = resolve_compatibility_target_for_processes(
         profiles,
         &executables,

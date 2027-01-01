@@ -101,12 +101,12 @@ pub fn validate_profiles(profiles: &[GameProfile]) -> Result<(), String> {
     Ok(())
 }
 
-/// Remove a user-created profile while preserving the built-in routing profiles.
+/// Remove a user-created game profile.
 pub fn remove_profile(profiles: &mut Vec<GameProfile>, profile_id: &str) -> Result<GameProfile, String> {
     if profile_id.is_empty() || profile_id.trim() != profile_id {
         return Err("Profile ID ist ungültig.".into());
     }
-    if matches!(profile_id, "gta-v" | "steam") {
+    if profile_id == "steam" {
         return Err("Integrierte Standardprofile können nicht gelöscht werden.".into());
     }
     let index = profiles.iter().position(|profile| profile.id == profile_id)
@@ -125,9 +125,9 @@ mod tests {
 
     fn sample() -> GameProfile {
         GameProfile {
-            id: "gta-v".into(),
-            display_name: "Grand Theft Auto V".into(),
-            executable_names: vec!["GTA5.exe".into(), "GTA5_Enhanced.exe".into()],
+            id: "sample-game".into(),
+            display_name: "Beispiel-Spiel".into(),
+            executable_names: vec!["sample-game.exe".into()],
             preferred_strategy: "native_first".into(),
             deadzone_left: 0.08,
             deadzone_right: 0.08,
@@ -153,7 +153,6 @@ mod tests {
     fn refuses_to_remove_builtin_profiles_or_unknown_ids() {
         let mut profiles = default_profiles();
         let original_len = profiles.len();
-        assert!(super::remove_profile(&mut profiles, "gta-v").is_err());
         assert!(super::remove_profile(&mut profiles, "steam").is_err());
         assert!(super::remove_profile(&mut profiles, "missing").is_err());
         assert_eq!(profiles.len(), original_len);
@@ -251,18 +250,7 @@ mod tests {
 
 
 pub fn default_profiles() -> Vec<GameProfile> {
-    let gta_executables = vec!["GTA5.exe".into(), "GTA5_Enhanced.exe".into()];
-    let gta_display_name = "Grand Theft Auto V";
     vec![
-        GameProfile {
-            id: "gta-v".into(),
-            display_name: gta_display_name.into(),
-            executable_names: gta_executables,
-            preferred_strategy: "native_first".into(),
-            deadzone_left: 0.08, deadzone_right: 0.08,
-            invert_x: false, invert_y: false,
-            audio_capture_enabled: false,
-        },
         GameProfile {
             id: "steam".into(),
             display_name: "Steam-Spiele (Standard)".into(),

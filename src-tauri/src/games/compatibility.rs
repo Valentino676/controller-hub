@@ -76,32 +76,10 @@ pub fn decision_for_executable(
     )
 }
 
-/// Executables in the reviewed built-in catalogue. This list is also used by
-/// process discovery, so a catalogue entry cannot silently exist without being
-/// observed by the lifecycle monitor. Keep unknown games out of this list.
-pub const fn built_in_executable_names() -> &'static [&'static str] {
-    &["GTAIV.exe", "GTAIV_EFLC.exe", "GTA5.exe", "GTA5_Enhanced.exe"]
-}
-
-/// Built-in compatibility catalogue. It is intentionally independent from
-/// user-created profiles. Add entries only after checking the game's input
-/// API; unknown executables remain unknown rather than being guessed.
-pub fn native_support_for_executable(executable: &str) -> NativeSupport {
-    let executable = executable.rsplit(['/', char::from(92)]).next().unwrap_or(executable);
-    // Rockstar explicitly documents DualSense support with adaptive triggers
-    // for the Enhanced PC edition. Keep it native so the virtual XInput device
-    // is suppressed; the Legacy executable remains on the generic XInput route.
-    if executable.eq_ignore_ascii_case("GTA5_Enhanced.exe") {
-        return NativeSupport::VerifiedDualSense;
-    }
-
-    if executable.eq_ignore_ascii_case("GTAIV.exe")
-        || executable.eq_ignore_ascii_case("GTAIV_EFLC.exe")
-        || executable.eq_ignore_ascii_case("GTA5.exe")
-    {
-        return NativeSupport::VerifiedGenericOnly;
-    }
-
+/// Executable names alone never prove controller capabilities.
+/// Native support needs explicit capability evidence; generic compatibility
+/// is configured through validated per-game profiles.
+pub fn native_support_for_executable(_executable: &str) -> NativeSupport {
     NativeSupport::Unknown
 }
 
@@ -135,29 +113,15 @@ mod tests {
     }
 
     #[test]
-    fn catalogue_recognizes_legacy_gta_without_profiles() {
-        assert_eq!(native_support_for_executable("GTAIV.exe"), NativeSupport::VerifiedGenericOnly);
-        assert_eq!(native_support_for_executable("GTA5.exe"), NativeSupport::VerifiedGenericOnly);
-        assert_eq!(native_support_for_executable("GTA5_Enhanced.exe"), NativeSupport::VerifiedDualSense);
+    fn executable_names_alone_never_authorize_a_controller_route() {
+        assert_eq!(native_support_for_executable("any-game.exe"), NativeSupport::Unknown);
+        assert_eq!(native_support_for_executable("another-game.exe"), NativeSupport::Unknown);
     }
 
     #[test]
     fn executable_decision_keeps_unsupported_games_inactive() {
         let decision = super::decision_for_executable("unlisted-game.exe", true);
         assert_eq!(decision.strategy, InputStrategy::Unsupported);
-    }
-
-    #[test]
-    fn enhanced_gta_uses_native_dualsense_and_suppresses_virtual_xinput() {
-        let decision = super::decision_for_executable("GTA5_Enhanced.exe", true);
-        assert_eq!(decision.strategy, InputStrategy::NativeDualSense);
-        assert!(decision.may_show_playstation_glyphs);
-    }
-
-    #[test]
-    fn legacy_gta_uses_generic_compatibility_without_user_profile() {
-        let decision = super::decision_for_executable("GTAIV.exe", true);
-        assert_eq!(decision.strategy, InputStrategy::XInputCompatibility);
     }
 
     #[test]

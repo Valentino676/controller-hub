@@ -99,13 +99,16 @@ test("automatic XInput requires one explicitly verified running XInput target", 
   assert.match(app, /const shouldRunXInput = universalMode && !targetBlocksXInput && usbDualSenseConnected/);
 });
 
-test("built-in compatibility executables are included in process discovery", async () => {
+test("compatibility routing is game-agnostic and process discovery follows validated profiles", async () => {
   const compatibility = await read("src-tauri/src/games/compatibility.rs");
   const detection = await read("src-tauri/src/games/detection.rs");
+  const profile = await read("src-tauri/src/games/profile.rs");
   const lib = await read("src-tauri/src/lib.rs");
-  assert.match(compatibility, /pub const fn built_in_executable_names/);
-  assert.match(compatibility, /"GTAIV\.exe", "GTAIV_EFLC\.exe", "GTA5\.exe", "GTA5_Enhanced\.exe"/);
+  assert.match(compatibility, /native_support_for_executable\(_executable: &str\)/);
+  assert.doesNotMatch(compatibility, /GTA|Rockstar/i);
   assert.match(detection, /pub fn tracked_executable_names/);
-  assert.match(detection, /built_in_executable_names\(\)/);
+  assert.match(detection, /profiles\.iter\(\)/);
+  assert.doesNotMatch(detection, /GTA|Rockstar/i);
+  assert.doesNotMatch(profile, /GTA|Rockstar/i);
   assert.match(lib, /games::detection::tracked_executable_names\(&profiles\)/);
 });
