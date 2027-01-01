@@ -33,8 +33,19 @@ runs:
             $entryName = $entry.FullName.Replace('\', '/')
             $segments = $entryName.Split('/')
             $reservedWindowsName = $segments | Where-Object {
-              $_ -match '^(?i:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\\..*)?
+              $_ -match '^(?i:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\..*)?$'
+            } | Select-Object -First 1
+            $unsafeWindowsSegment = $segments | Where-Object { $_.EndsWith('.') -or $_.EndsWith(' ') } | Select-Object -First 1
+            if ([string]::IsNullOrWhiteSpace($entryName) -or
+                $entryName.StartsWith('/') -or
+                $entryName -match '^[A-Za-z]:' -or
+                $entryName.Contains(':') -or
+                $segments -contains '..' -or
+                $segments -contains '.' -or
+                $unsafeWindowsSegment -or
+                $reservedWindowsName) {
               throw "HIDMaestro archive contains an unsafe entry path: $($entry.FullName)"
+            }
             }
             $unixType = ($entry.ExternalAttributes -shr 16) -band 0xF000
             if ($unixType -eq 0xA000) {
