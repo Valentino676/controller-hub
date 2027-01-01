@@ -607,6 +607,7 @@ internal static class Program
         Console.OutputEncoding = new System.Text.UTF8Encoding(false);
         Console.InputEncoding = new System.Text.UTF8Encoding(false);
         if (args.Length == 2 && args[0] == "--pipe-self-test-client") return RunPipeSelfTestClient(args[1]);
+        if (args.Length == 3 && args[0] == "--file-lock-attack-client") return RunFileLockAttackClient(args[1], args[2]);
         if (args.Length == 1 && args[0] == "--self-test") return RunSelfTests();
         if (args.Length == 2 && args[0] == "--install-driver" && !string.IsNullOrWhiteSpace(args[1]))
             return InstallDriverOnly(args[1]);
@@ -1536,6 +1537,88 @@ internal static class Program
             return true;
         }
         finally { if (!child.HasExited) child.Kill(entireProcessTree: true); }
+    }
+
+    private static int RunFileLockAttackClient(string path, string renamedPath)
+    {
+        var writeBlocked = false;
+        try
+        {
+            using var writer = new FileStream(
+                path, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
+            writer.WriteByte(0x58);
+            writer.Flush();
+        }
+        catch (IOException) { writeBlocked = true; }
+        catch (UnauthorizedAccessException) { writeBlocked = true; }
+
+        var deleteBlocked = false;
+        try { File.Delete(path); }
+        catch (IOException) { deleteBlocked = true; }
+        catch (UnauthorizedAccessException) { deleteBlocked = true; }
+
+        var renameBlocked = false;
+        try { File.Move(path, renamedPath); }
+        catch (IOException) { renameBlocked = true; }
+        catch (UnauthorizedAccessException) { renameBlocked = true; }
+
+        return writeBlocked && deleteBlocked && renameBlocked &&
+            File.Exists(path) && !File.Exists(renamedPath) ? 0 : 1;
+    }
+
+    public static bool SelfTestPinnedHandleBlocksCrossProcessReplacement()
+    {
+        var root = Path.Combine(
+            Path.GetTempPath(),
+            "controller-hub-cross-process-lock-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        var path = Path.Combine(root, "pinned.exe");
+        var renamedPath = Path.Combine(root, "replaced.exe");
+        try
+        {
+            File.Copy(Path.Combine(Environment.SystemDirectory, "cmd.exe"), path);
+            using var handle = CreateFileW(
+                path, 0x80000000, 0x00000001, IntPtr.Zero, 3, 0x00200000, IntPtr.Zero);
+            if (handle.IsInvalid) return false;
+            using var guard = new FileStream(handle, FileAccess.Read, 4096, isAsync: false);
+
+            var executable = Environment.ProcessPath
+                ?? throw new InvalidOperationException("Current process path is unavailable.");
+            using var child = new Process();
+            child.StartInfo = new ProcessStartInfo(executable)
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WorkingDirectory = root
+            };
+            if (string.Equals(
+                    Path.GetFileNameWithoutExtension(executable),
+                    "dotnet",
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                var helperAssembly = Path.Combine(AppContext.BaseDirectory, "ControllerHubInputBridge.dll");
+                if (!File.Exists(helperAssembly)) return false;
+                child.StartInfo.ArgumentList.Add(helperAssembly);
+            }
+            child.StartInfo.ArgumentList.Add("--file-lock-attack-client");
+            child.StartInfo.ArgumentList.Add(path);
+            child.StartInfo.ArgumentList.Add(renamedPath);
+            if (!child.Start()) return false;
+            if (!child.WaitForExit(15000))
+            {
+                try { child.Kill(entireProcessTree: true); } catch { }
+                return false;
+            }
+            return child.ExitCode == 0 && File.Exists(path) && !File.Exists(renamedPath);
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
     }
 
     private static int RunSelfTests()
