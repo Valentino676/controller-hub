@@ -558,9 +558,10 @@ if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))
             # CreateProcessWithLogonW only has to create the standard-user process.
             $startInfo.UseShellExecute = $false
             $startInfo.WorkingDirectory = $env:SystemRoot
-            foreach ($argument in @('-NoProfile', '-NonInteractive', '-EncodedCommand', $encoded)) {
-                [void]$startInfo.ArgumentList.Add($argument)
-            }
+            # CreateProcessWithLogonW receives one command-line string. Using
+            # ProcessStartInfo.Arguments avoids the ArgumentList quoting path,
+            # which is not consistently supported by credential-based launches.
+            $startInfo.Arguments = "-NoProfile -NonInteractive -EncodedCommand $encoded"
             $child = [System.Diagnostics.Process]::Start($startInfo)
             if (-not $child) { throw 'Could not start the standard-user child process.' }
             try {
