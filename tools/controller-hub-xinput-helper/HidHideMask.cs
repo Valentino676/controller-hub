@@ -202,8 +202,8 @@ internal static class HidHideMask
         var root = Path.Combine(Path.GetTempPath(), "controller-hub-recovery-junction-" + Guid.NewGuid().ToString("N"));
         var target = Path.Combine(root, "target");
         var junction = Path.Combine(root, "junction");
-        Directory.CreateDirectory(target);
         Directory.CreateDirectory(root);
+        Directory.CreateDirectory(target);
         try
         {
             using var createJunction = Process.Start(new ProcessStartInfo
