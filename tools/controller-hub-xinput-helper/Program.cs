@@ -1552,6 +1552,8 @@ internal static class Program
             return Fail("HidHide-Recovery-ACL-Prüfung erkennt untrusted Schreibrechte nicht korrekt.");
         if (!HidHideMask.SelfTestReadHandleBlocksWriteDeleteAndRename())
             return Fail("Ein gehaltener Read-Handle blockiert Schreib-, Lösch- und Umbenennungszugriffe nicht zuverlässig.");
+        if (!HidHideMask.SelfTestPinnedExecutableCanStart())
+            return Fail("Ein Programm kann unter einem schreib-/löschgeschützten Datei-Handle nicht zuverlässig gestartet werden.");
         if (!HidHideMask.SelfTestRejectsRecoveryJunction())
             return Fail("HidHide-Recovery akzeptiert ein Junction-Ziel.");
         if (!HidHideMask.SelfTestRejectsOversizedRecoveryState())
