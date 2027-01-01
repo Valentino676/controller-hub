@@ -945,15 +945,17 @@ async fn is_fivem_running() -> Result<bool, String> {
 }
 
 #[tauri::command]
+async fn get_running_applications() -> Result<Vec<games::detection::DetectedApplication>, String> {
+    tauri::async_runtime::spawn_blocking(games::detection::detect_running_applications)
+        .await
+        .map_err(|error| format!("Laufende Anwendungen konnten nicht erfasst werden: {error}"))?
+}
+
+#[tauri::command]
 async fn get_running_compatibility_target(
-    app: tauri::AppHandle,
 ) -> Result<Option<games::compatibility::RunningCompatibilityTarget>, String> {
-    let profiles = get_game_profiles(app).await?;
     tauri::async_runtime::spawn_blocking(move || {
-        games::detection::detect_running_compatibility_target(
-            cfg!(feature = "xinput-compatibility"),
-            &profiles,
-        )
+        games::detection::detect_running_compatibility_target(cfg!(feature = "xinput-compatibility"))
     })
     .await
     .map_err(|error| format!("Automatische Controller-Kompatibilität konnte nicht geprüft werden: {error}"))?
