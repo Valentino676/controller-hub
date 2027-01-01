@@ -979,11 +979,25 @@ if (Test-Path -LiteralPath $stdout) { Remove-Item -LiteralPath $stdout -Force }
 if (Test-Path -LiteralPath $staged) { Remove-Item -LiteralPath $staged -Force }
 Copy-Item -LiteralPath $source -Destination $staged
 Protect-File $staged
-$sourceHash = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
-$stagedHash = (Get-FileHash -LiteralPath $staged -Algorithm SHA256).Hash
-if ($sourceHash -ne $stagedHash) { throw 'Elevated helper staging hash mismatch.' }
+# Keep the staged image pinned against write/delete/replacement from the final
+# hash verification until Windows has created the helper process. The parent
+# runtime directory ACL remains the primary boundary; this closes the remaining
+# staged-file replacement window during process creation.
+$stagedGuard = [System.IO.File]::Open(
+    $staged,
+    [System.IO.FileMode]::Open,
+    [System.IO.FileAccess]::Read,
+    [System.IO.FileShare]::Read)
+try {
+    $sourceHash = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
+    $stagedHash = (Get-FileHash -LiteralPath $staged -Algorithm SHA256).Hash
+    if ($sourceHash -ne $stagedHash) { throw 'Elevated helper staging hash mismatch.' }
 
-$helperProcess = Start-Process -FilePath $staged -ArgumentList @('--pipe', $pipe, '--app-path', ('"' + $app + '"'), '--mask-state', ('"' + $state + '"')) -RedirectStandardError $stderr -RedirectStandardOutput $stdout -WindowStyle Hidden -PassThru
+    $helperProcess = Start-Process -FilePath $staged -ArgumentList @('--pipe', $pipe, '--app-path', ('"' + $app + '"'), '--mask-state', ('"' + $state + '"')) -RedirectStandardError $stderr -RedirectStandardOutput $stdout -WindowStyle Hidden -PassThru
+}
+finally {
+    $stagedGuard.Dispose()
+}
 [System.IO.File]::WriteAllText($pidFile, [string]$helperProcess.Id, [System.Text.Encoding]::ASCII)
 Protect-File $pidFile
 "#;
