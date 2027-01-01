@@ -811,7 +811,7 @@ internal static class Program
                         var request = Encoding.UTF8.GetString(report, 1, report.Length - 1).TrimEnd('\0');
                         if (TryParseOutputProofRequest(request, out var proofGeneration))
                         {
-                            var proof = RunVirtualOutputProof(controller.SubmitState, profile);
+                            var proof = RunVirtualOutputProof(state => controller.SubmitState(state), profile);
                             WritePipeLine(pipe, $"OUTPUT_PROOF:{proofGeneration}:{proof}");
                         }
                         else
@@ -1169,6 +1169,10 @@ internal static class Program
                 if (candidateSlots.Count != 1)
                     return "FAIL:multiple-xinput-slots-matched";
                 return "PASS:" + candidateSlots.Single().ToString(CultureInfo.InvariantCulture);
+            }
+            catch
+            {
+                return "FAIL:challenge-error";
             }
             finally
             {
@@ -1731,6 +1735,15 @@ internal static class Program
             rumbleLeft != 100 || rumbleRight != 200 ||
             TryParseXInputRumble(new byte[] { 0x00, 0x04, 0x64 }, out _, out _))
             return Fail("XInput-Rumble-Rückkanal dekodiert die Motorwerte nicht korrekt.");
+        if (!TryParseOutputProofRequest("VERIFY_OUTPUT:17", out var proofGeneration) ||
+            proofGeneration != 17 ||
+            TryParseOutputProofRequest("VERIFY_OUTPUT:0", out _) ||
+            TryParseOutputProofRequest("VERIFY_OUTPUT:not-a-number", out _) ||
+            TryParseOutputProofRequest("VERIFY_OUTPUT:1:extra", out _))
+            return Fail("Die Generation des virtuellen XInput-Ausgabenachweises wird nicht sicher dekodiert.");
+        if (System.Runtime.InteropServices.Marshal.SizeOf<NativeXInputGamepad>() != 12 ||
+            System.Runtime.InteropServices.Marshal.SizeOf<NativeXInputState>() != 16)
+            return Fail("Windows-XInput-Strukturlayout ist nicht ABI-kompatibel.");
 
         using var context = new HMContext();
         context.LoadDefaultProfiles();
