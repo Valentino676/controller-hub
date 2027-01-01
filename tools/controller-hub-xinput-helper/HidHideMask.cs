@@ -38,6 +38,23 @@ internal static class HidHideMask
     private static bool HasWritePermissions(FileSystemRights rights) =>
         (rights & UntrustedWriteRights) != 0;
 
+    private static bool IsTrustedInstallOwner(SecurityIdentifier owner)
+    {
+        var administrators = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+        var system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+        var trustedInstaller = new SecurityIdentifier("S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464");
+        return owner.Equals(administrators) || owner.Equals(system) || owner.Equals(trustedInstaller);
+    }
+
+    public static bool SelfTestInstallOwnerValidationRejectsUntrustedOwners()
+    {
+        var user = new SecurityIdentifier("S-1-5-21-1-2-3-1001");
+        return !IsTrustedInstallOwner(user) &&
+            IsTrustedInstallOwner(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null)) &&
+            IsTrustedInstallOwner(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null)) &&
+            IsTrustedInstallOwner(new SecurityIdentifier("S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"));
+    }
+
     public static bool SelfTestWritePermissionMaskIgnoresReadOnlyRights() =>
         !HasWritePermissions(FileSystemRights.Read) &&
         !HasWritePermissions(FileSystemRights.ReadAndExecute) &&
@@ -147,7 +164,7 @@ internal static class HidHideMask
             File.WriteAllBytes(path, new byte[] { 0x4d, 0x5a });
             try
             {
-                EnsureControllerHubAppPathIsProtected(path);
+                EnsureProtectedProgramFilesExecutable(path);
                 return false;
             }
             catch (InvalidOperationException)
@@ -217,36 +234,102 @@ internal static class HidHideMask
             !IsPathWithinDirectory(extended, @"C:\Program Files (x86)");
     }
 
+    private static string[] GetProgramFilesInstallRoots() =>
+        new[]
+        {
+            // SpecialFolder values resolve through Windows Known Folders. Never
+            // trust ProgramFiles* environment variables inherited from a caller.
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86)
+        }
+        .Where(path => !string.IsNullOrWhiteSpace(path) && Path.IsPathFullyQualified(path))
+        .Select(path => NormalizeWindowsPath(path))
+        .Where(Directory.Exists)
+        .Distinct(StringComparer.OrdinalIgnoreCase)
+        .ToArray();
+
+    private static bool IsExpectedControllerHubAppPath(
+        string appPath,
+        IEnumerable<string> installRoots)
+    {
+        var normalizedPath = NormalizeWindowsPath(appPath);
+        foreach (var root in installRoots)
+        {
+            foreach (var productDirectory in new[] { "Controller Hub", "Controller Hub Dev" })
+            {
+                var expectedPath = NormalizeWindowsPath(
+                    Path.Combine(root, productDirectory, "Controller Hub.exe"));
+                if (string.Equals(
+                    normalizedPath,
+                    expectedPath,
+                    StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
+    public static bool SelfTestAppInstallIdentityRequiresExactStableOrDevExecutable()
+    {
+        const string programFiles = @"C:\Program Files";
+        return
+            IsExpectedControllerHubAppPath(
+                @"C:\Program Files\Controller Hub\Controller Hub.exe",
+                new[] { programFiles }) &&
+            IsExpectedControllerHubAppPath(
+                @"C:\Program Files\Controller Hub Dev\Controller Hub.exe",
+                new[] { programFiles }) &&
+            !IsExpectedControllerHubAppPath(
+                @"C:\Program Files\Other Product\Controller Hub.exe",
+                new[] { programFiles }) &&
+            !IsExpectedControllerHubAppPath(
+                @"C:\Program Files\Controller Hub\Controller Hub.exe.backup",
+                new[] { programFiles }) &&
+            !IsExpectedControllerHubAppPath(
+                @"C:\Program Files\Controller Hub Dev\Nested\Controller Hub.exe",
+                new[] { programFiles }) &&
+            !IsExpectedControllerHubAppPath(
+                @"C:\Program Files\Controller Hub Dev\Controller Hub Dev.exe",
+                new[] { programFiles });
+    }
+
     public static void EnsureControllerHubAppPathIsProtected(string appPath)
     {
         if (!Path.IsPathFullyQualified(appPath) || !File.Exists(appPath))
             throw new InvalidOperationException("Controller-Hub-Anwendungspfad ist ungültig.");
 
-        var fullPath = NormalizeWindowsPath(appPath);
-        // The helper is elevated and may run with a different process bitness
-        // or environment view than the UI. Include both Windows-known folders
-        // and the canonical machine-wide environment variables.
-        var installRoots = new[]
+        var installRoots = GetProgramFilesInstallRoots();
+        if (!IsExpectedControllerHubAppPath(appPath, installRoots))
         {
-            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
-            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
-            Environment.GetEnvironmentVariable("ProgramW6432"),
-            Environment.GetEnvironmentVariable("ProgramFiles"),
-            Environment.GetEnvironmentVariable("ProgramFiles(x86)")
+            var fullPath = NormalizeWindowsPath(appPath);
+            var roots = installRoots.Length == 0 ? "<keine>" : string.Join("; ", installRoots);
+            throw new InvalidOperationException(
+                "Erhöhte Controller-Hub-Funktionen benötigen exakt 'Controller Hub\\Controller Hub.exe' " +
+                "oder 'Controller Hub Dev\\Controller Hub.exe' direkt unter Program Files. " +
+                $"Diagnose: übergebener Anwendungspfad='{fullPath}'; erkannte Program-Files-Wurzeln='{roots}'.");
         }
-        .Where(path => !string.IsNullOrWhiteSpace(path))
-        .Select(path => NormalizeWindowsPath(path!))
-        .Distinct(StringComparer.OrdinalIgnoreCase)
-        .ToArray();
 
+        // After the exact channel/product identity check, retain the complete
+        // existing ACL, reparse-point and parent-directory validation.
+        EnsureProtectedProgramFilesExecutable(appPath);
+    }
+
+    public static void EnsureProtectedProgramFilesExecutable(string executablePath)
+    {
+        if (!Path.IsPathFullyQualified(executablePath) || !File.Exists(executablePath))
+            throw new InvalidOperationException("Programmdateipfad unter Program Files ist ungültig.");
+
+        var fullPath = NormalizeWindowsPath(executablePath);
+        var installRoots = GetProgramFilesInstallRoots();
         var installRoot = installRoots.FirstOrDefault(root =>
             IsPathWithinDirectory(fullPath, root));
         if (installRoot is null)
         {
             var roots = installRoots.Length == 0 ? "<keine>" : string.Join("; ", installRoots);
             throw new InvalidOperationException(
-                "Erhöhte Controller-Hub-Funktionen benötigen eine Per-Machine-Installation unter Program Files. " +
-                $"Diagnose: übergebener Anwendungspfad='{fullPath}'; erkannte Program-Files-Wurzeln='{roots}'.");
+                "Erhöhte Programmstarts benötigen eine Per-Machine-Installation unter Program Files. " +
+                $"Diagnose: übergebener Programmdateipfad='{fullPath}'; erkannte Program-Files-Wurzeln='{roots}'.");
         }
 
         var trustedWriters = new HashSet<SecurityIdentifier>
@@ -273,9 +356,12 @@ internal static class HidHideMask
         }
 
         if ((File.GetAttributes(fullPath) & FileAttributes.ReparsePoint) != 0)
-            throw new InvalidOperationException("Controller-Hub-Anwendungsdatei darf kein Symlink sein.");
+            throw new InvalidOperationException("Programmdatei darf kein Symlink sein.");
         var fileSecurity = new FileInfo(fullPath)
-            .GetAccessControl(AccessControlSections.Access);
+            .GetAccessControl(AccessControlSections.Access | AccessControlSections.Owner);
+        var fileOwner = fileSecurity.GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
+        if (fileOwner is null || !IsTrustedInstallOwner(fileOwner))
+            throw new InvalidOperationException("Controller-Hub-Programmdatei besitzt keinen vertrauenswürdigen Windows-Eigentümer.");
         RejectUntrustedWriteRules(
             fileSecurity.GetAccessRules(true, true, typeof(SecurityIdentifier)),
             trustedWriters, "Programmdatei");
@@ -285,9 +371,12 @@ internal static class HidHideMask
         {
             if ((currentDirectory.Attributes & FileAttributes.ReparsePoint) != 0)
                 throw new InvalidOperationException(
-                    "Controller-Hub-Installationsverzeichnisse dürfen keine Junctions oder Symlinks enthalten.");
+                    "Installationsverzeichnisse dürfen keine Junctions oder Symlinks enthalten.");
             var directorySecurity = currentDirectory
-                .GetAccessControl(AccessControlSections.Access);
+                .GetAccessControl(AccessControlSections.Access | AccessControlSections.Owner);
+            var directoryOwner = directorySecurity.GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
+            if (directoryOwner is null || !IsTrustedInstallOwner(directoryOwner))
+                throw new InvalidOperationException("Controller-Hub-Installationsverzeichnis besitzt keinen vertrauenswürdigen Windows-Eigentümer.");
             RejectUntrustedWriteRules(
                 directorySecurity.GetAccessRules(true, true, typeof(SecurityIdentifier)),
                 trustedWriters, "Installationsverzeichnis");
