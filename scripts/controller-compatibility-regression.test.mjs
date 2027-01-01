@@ -22,13 +22,15 @@ test("XInput masking requires exactly one supported USB DualSense", async () => 
   assert.match(helper, /validate_single_usb_dualsense\(&controller_state\)\?/);
 });
 
-test("profile and controller query failures cannot bypass compatibility fail-closed routing", async () => {
+test("profile errors remain optional while controller and capability query failures stay fail-closed", async () => {
   const app = await read("src/App.tsx");
   assert.match(app, /get_running_game_profile"\)\.catch\(\(error\) =>/);
   assert.match(app, /get_controller_state"\)\.catch\(\(error\) => \(\{\s*devices: \[\],\s*input: null,/s);
   assert.match(app, /get_running_compatibility_target"[\s\S]*?\.catch\(\(error\) => \{/);
   assert.match(app, /compatibilityTargetQueryFailed = true/);
-  assert.match(app, /if \(profileQueryFailed \|\| compatibilityTargetQueryFailed\) return/);
+  assert.match(app, /applicationQueryFailed = true/);
+  assert.match(app, /if \(compatibilityTargetQueryFailed \|\| applicationQueryFailed\) return/);
+  assert.doesNotMatch(app, /profileQueryFailed/);
 });
 
 test("FiveM telemetry is stopped independently when its process exits", async () => {
@@ -118,7 +120,7 @@ test("profile deletion or corrupt profile storage cannot authorize or disable pr
   const routeCommand = lib.match(/async fn get_running_compatibility_target[\s\S]*?\n}\n/);
   assert.ok(routeCommand);
   assert.doesNotMatch(routeCommand[0], /get_game_profiles|load_game_profiles/);
-  assert.match(app, /optional game profiles/i);
+  assert.match(app, /Profile enthalten nur optionale Einstellungen und Audio-Einwilligungen/);
   assert.doesNotMatch(app, /profileQueryFailed/);
 });
 
