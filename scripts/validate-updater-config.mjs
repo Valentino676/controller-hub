@@ -22,14 +22,16 @@ function loadConfig(path) {
 const base = loadConfig('src-tauri/tauri.conf.json');
 const dev = loadConfig('src-tauri/tauri.dev.conf.json');
 const devValidation = loadConfig('src-tauri/tauri.dev-validation.conf.json');
+const compatibilityTest = loadConfig('src-tauri/tauri.compatibility-test.conf.json');
 const release = loadConfig('src-tauri/tauri.release.conf.json');
 const fivemTest = loadConfig('src-tauri/tauri.fivem-test.conf.json');
-const configs = [base, dev, devValidation, release, fivemTest];
+const configs = [base, dev, devValidation, compatibilityTest, release, fivemTest];
 
 if (
   base.identifier !== 'com.controllerhub.desktop' ||
   dev.identifier !== 'com.controllerhub.desktop.dev' ||
   devValidation.identifier !== dev.identifier ||
+  compatibilityTest.identifier !== dev.identifier ||
   fivemTest.identifier !== dev.identifier
 ) {
   fail('stable and development builds must use distinct, explicitly assigned application identifiers.');
@@ -38,12 +40,16 @@ if (
   base.productName !== 'Controller Hub' ||
   dev.productName !== 'Controller Hub Dev' ||
   devValidation.productName !== dev.productName ||
+  compatibilityTest.productName !== dev.productName ||
   fivemTest.productName !== dev.productName
 ) {
   fail('stable and development builds must use distinct product names.');
 }
 if (devValidation.bundle?.createUpdaterArtifacts !== false) {
   fail('unsigned development validation config must disable updater artifact signing.');
+}
+if (compatibilityTest.bundle?.createUpdaterArtifacts !== false) {
+  fail('unsigned compatibility test config must disable updater artifact signing.');
 }
 
 for (const [index, config] of configs.entries()) {
@@ -114,6 +120,14 @@ if (
   devValidationEndpoints[0] !== devEndpoints[0]
 ) {
   fail('unsigned universal development validation build must use the dedicated dev update endpoint.');
+}
+
+const compatibilityTestEndpoints = compatibilityTest.plugins?.updater?.endpoints ?? [];
+if (
+  compatibilityTestEndpoints.length !== 1 ||
+  compatibilityTestEndpoints[0] !== devEndpoints[0]
+) {
+  fail('unsigned compatibility test build must use the dedicated dev update endpoint.');
 }
 
 const fivemEndpoints = fivemTest.plugins?.updater?.endpoints ?? [];
