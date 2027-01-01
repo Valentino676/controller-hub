@@ -99,18 +99,34 @@ test("automatic XInput requires one explicitly verified running XInput target", 
   assert.match(app, /const shouldRunXInput = universalMode && !targetBlocksXInput && usbDualSenseConnected/);
 });
 
-test("compatibility routing is game-agnostic and process discovery follows validated profiles", async () => {
-  const compatibility = await read("src-tauri/src/games/compatibility.rs");
+test("running application discovery is independent from optional saved profiles", async () => {
   const detection = await read("src-tauri/src/games/detection.rs");
-  const profile = await read("src-tauri/src/games/profile.rs");
+  const processAdapter = await read("src-tauri/src/games/process_lifecycle_adapter.rs");
   const lib = await read("src-tauri/src/lib.rs");
-  assert.match(compatibility, /capability_evidence_for_executable\(_executable: &str\)/);
-  assert.doesNotMatch(compatibility, /GTA|Rockstar/i);
-  assert.match(detection, /pub fn tracked_executable_names/);
-  assert.match(detection, /profiles\.iter\(\)/);
-  assert.doesNotMatch(detection, /GTA|Rockstar/i);
-  assert.doesNotMatch(profile, /GTA|Rockstar/i);
-  assert.match(lib, /games::detection::tracked_executable_names\(&profiles\)/);
+  assert.match(detection, /pub fn detect_running_applications/);
+  assert.match(processAdapter, /snapshot_process_candidates/);
+  assert.match(lib, /async fn get_running_applications/);
+  assert.match(lib, /async fn get_running_compatibility_target\(\s*\)/);
+  assert.doesNotMatch(detection, /profile_fallback_decision|ExplicitXInputConsent/);
+});
+
+test("profile deletion or corrupt profile storage cannot authorize or disable process discovery", async () => {
+  const lib = await read("src-tauri/src/lib.rs");
+  const app = await read("src/App.tsx");
+  const routeCommand = lib.match(/async fn get_running_compatibility_target[\s\S]*?\n}\n/);
+  assert.ok(routeCommand);
+  assert.doesNotMatch(routeCommand[0], /get_game_profiles|load_game_profiles/);
+  assert.match(app, /optional game profiles/i);
+  assert.doesNotMatch(app, /profileQueryFailed/);
+});
+
+test("unknown applications and multiple running applications fail closed without technical evidence", async () => {
+  const detection = await read("src-tauri/src/games/detection.rs");
+  const compatibility = await read("src-tauri/src/games/compatibility.rs");
+  assert.match(detection, /unknown_application_never_gets_automatic_xinput_without_technical_evidence/);
+  assert.match(detection, /multiple_running_applications_fail_closed/);
+  assert.doesNotMatch(compatibility, /ExplicitXInputConsent/);
+  assert.match(compatibility, /CapabilityEvidence::Unknown/);
 });
 
 
