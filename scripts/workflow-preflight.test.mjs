@@ -290,6 +290,14 @@ test('elevated operations require a protected per-machine installation', () => {
   assert.match(helper, /FILE_SHARE_READ|0x00000001/);
   assert.match(helper, /FILE_FLAG_OPEN_REPARSE_POINT|0x00200000/);
   assert.match(helper, /GetFinalPathNameByHandleW/);
+  assert.match(helper, /OpenProtectedDirectoryChain/,
+    'privileged executable guard must pin every directory in the install path');
+  assert.match(helper, /0x02200000/,
+    'directory handles must open the directory itself and reject reparse-point traversal');
+  assert.match(helper, /ProtectedExecutableFileStream/,
+    'directory handles must remain alive for the complete privileged process-start window');
+  assert.match(program, /SelfTestPinnedDirectoryChainBlocksCrossProcessSwap/);
+  assert.match(program, /directory-swap-attack-client/);
   assert.match(virtualOutput, /FileShare\]::Read/);
   assert.match(virtualOutput, /stagedGuard\.Dispose\(\)/);
   const initialStageStart = virtualOutput.indexOf("let elevated_script = r#");
