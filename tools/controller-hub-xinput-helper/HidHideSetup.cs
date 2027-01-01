@@ -12,7 +12,13 @@ internal static class HidHideSetup
         if (!File.Exists(installerPath))
             throw new FileNotFoundException("Der mitgelieferte HidHide-Installer fehlt.", installerPath);
 
-        using var stream = HidHideMask.OpenProtectedProgramFilesExecutable(installerPath);
+        // This command is also used by CI to verify the downloaded vendor
+        // artifact before it is placed in Program Files. Hash verification does
+        // not execute the file and must therefore accept a temporary workspace
+        // path; the privileged Install path below independently enforces the
+        // protected Program Files location and pins the file handle to launch.
+        using var stream = new FileStream(
+            installerPath, FileMode.Open, FileAccess.Read, FileShare.Read);
         VerifyInstaller(stream);
     }
 
