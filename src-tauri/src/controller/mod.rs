@@ -1,5 +1,7 @@
 pub mod model;
 pub mod input_environment;
+#[cfg(windows)]
+mod windows_device_inventory;
 pub mod output;
 mod output_worker;
 pub mod service;

@@ -1,0 +1,299 @@
+//! Read-only Windows inventory for known virtual gamepad evidence.
+use super::input_environment::VirtualDeviceObservation;
+use std::ffi::c_void;
+
+const MAX_RAW_INPUT_DEVICES: usize = 8192;
+const RAW_INPUT_DEVICE_INFO: u32 = 0x2000_000B;
+const RAW_INPUT_TYPE_HID: u32 = 2;
+const VALVE_VIRTUAL_GAMEPAD_VID: u32 = 0x28DE;
+const VALVE_VIRTUAL_GAMEPAD_PID: u32 = 0x11FF;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct RawInputDeviceList {
+    device: *mut c_void,
+    device_type: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct RawInputHidInfo {
+    vendor_id: u32,
+    product_id: u32,
+    version_number: u32,
+    usage_page: u16,
+    usage: u16,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+union RawInputDeviceInfoData {
+    hid: RawInputHidInfo,
+    padding: [u64; 3],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct RawInputDeviceInfo {
+    size: u32,
+    device_type: u32,
+    data: RawInputDeviceInfoData,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct Guid {
+    data1: u32,
+    data2: u16,
+    data3: u16,
+    data4: [u8; 8],
+}
+
+#[repr(C)]
+struct DeviceInfoData {
+    size: u32,
+    class_guid: Guid,
+    dev_inst: u32,
+    reserved: usize,
+}
+
+#[link(name = "user32")]
+extern "system" {
+    fn GetRawInputDeviceList(
+        devices: *mut RawInputDeviceList,
+        device_count: *mut u32,
+        device_list_size: u32,
+    ) -> u32;
+    fn GetRawInputDeviceInfoW(
+        device: *mut c_void,
+        command: u32,
+        data: *mut c_void,
+        data_size: *mut u32,
+    ) -> u32;
+}
+
+#[link(name = "setupapi")]
+extern "system" {
+    fn SetupDiGetClassDevsW(
+        class_guid: *const Guid,
+        enumerator: *const u16,
+        parent: *mut c_void,
+        flags: u32,
+    ) -> *mut c_void;
+    fn SetupDiEnumDeviceInfo(
+        device_info_set: *mut c_void,
+        member_index: u32,
+        device_info_data: *mut DeviceInfoData,
+    ) -> i32;
+    fn SetupDiGetDeviceRegistryPropertyW(
+        device_info_set: *mut c_void,
+        device_info_data: *mut DeviceInfoData,
+        property: u32,
+        property_reg_data_type: *mut u32,
+        property_buffer: *mut u8,
+        property_buffer_size: u32,
+        required_size: *mut u32,
+    ) -> i32;
+    fn SetupDiDestroyDeviceInfoList(device_info_set: *mut c_void) -> i32;
+}
+
+fn raw_input_steam_virtual_gamepad() -> Result<Vec<VirtualDeviceObservation>, String> {
+    let mut count = 0u32;
+    let first = unsafe {
+        GetRawInputDeviceList(
+            std::ptr::null_mut(),
+            &mut count,
+            std::mem::size_of::<RawInputDeviceList>() as u32,
+        )
+    };
+    if first == u32::MAX {
+        return Err(std::io::Error::last_os_error().to_string());
+    }
+    if count as usize > MAX_RAW_INPUT_DEVICES {
+        return Err(format!("Raw-Input-Geräteliste überschreitet das Limit ({count})."));
+    }
+    if count == 0 {
+        return Ok(Vec::new());
+    }
+
+    let mut devices = vec![RawInputDeviceList { device: std::ptr::null_mut(), device_type: 0 }; count as usize];
+    let mut capacity = count;
+    let read = unsafe {
+        GetRawInputDeviceList(
+            devices.as_mut_ptr(),
+            &mut capacity,
+            std::mem::size_of::<RawInputDeviceList>() as u32,
+        )
+    };
+    if read == u32::MAX {
+        return Err(std::io::Error::last_os_error().to_string());
+    }
+    devices.truncate(read as usize);
+
+    let mut found = false;
+    for device in devices.iter().filter(|device| device.device_type == RAW_INPUT_TYPE_HID) {
+        let mut info = RawInputDeviceInfo {
+            size: std::mem::size_of::<RawInputDeviceInfo>() as u32,
+            device_type: 0,
+            data: RawInputDeviceInfoData { padding: [0; 3] },
+        };
+        let mut info_size = std::mem::size_of::<RawInputDeviceInfo>() as u32;
+        let result = unsafe {
+            GetRawInputDeviceInfoW(
+                device.device,
+                RAW_INPUT_DEVICE_INFO,
+                &mut info as *mut _ as *mut c_void,
+                &mut info_size,
+            )
+        };
+        if result == u32::MAX {
+            let error = std::io::Error::last_os_error();
+            // Device removal between list and detail query is a normal hotplug race.
+            if error.raw_os_error() == Some(6) {
+                continue;
+            }
+            return Err(format!("Raw-Input-Geräteinformationen konnten nicht gelesen werden: {error}"));
+        }
+        let hid = unsafe { info.data.hid };
+        if hid.vendor_id == VALVE_VIRTUAL_GAMEPAD_VID && hid.product_id == VALVE_VIRTUAL_GAMEPAD_PID {
+            found = true;
+        }
+    }
+
+    Ok(if found {
+        vec![VirtualDeviceObservation {
+            name: "Steam Virtual Gamepad".into(),
+            evidence: "Virtuelles Steam-Gamepad in der Windows-Raw-Input-Geräteliste vorhanden.".into(),
+            confidence: "Gerätefund bestätigt; Spielzuordnung unbekannt.".into(),
+        }]
+    } else {
+        Vec::new()
+    })
+}
+
+fn setupapi_virtual_bus_observations() -> Result<Vec<VirtualDeviceObservation>, String> {
+    const DIGCF_PRESENT: u32 = 0x0000_0002;
+    const DIGCF_ALLCLASSES: u32 = 0x0000_0004;
+    const SPDRP_HARDWAREID: u32 = 0x0000_0001;
+    const SPDRP_SERVICE: u32 = 0x0000_0004;
+    const SPDRP_FRIENDLYNAME: u32 = 0x0000_000C;
+    const ERROR_NO_MORE_ITEMS: i32 = 259;
+    const MAX_DEVICE_COUNT: u32 = 16_384;
+
+    let set = unsafe {
+        SetupDiGetClassDevsW(std::ptr::null(), std::ptr::null(), std::ptr::null_mut(), DIGCF_PRESENT | DIGCF_ALLCLASSES)
+    };
+    if set as isize == -1 {
+        return Err(std::io::Error::last_os_error().to_string());
+    }
+
+    let mut observations = Vec::new();
+    let mut complete = false;
+    for index in 0..MAX_DEVICE_COUNT {
+        let mut data = DeviceInfoData {
+            size: std::mem::size_of::<DeviceInfoData>() as u32,
+            class_guid: Guid::default(),
+            dev_inst: 0,
+            reserved: 0,
+        };
+        let ok = unsafe { SetupDiEnumDeviceInfo(set, index, &mut data) };
+        if ok == 0 {
+            let error = std::io::Error::last_os_error();
+            if error.raw_os_error() == Some(ERROR_NO_MORE_ITEMS) {
+                complete = true;
+                break;
+            }
+            unsafe { SetupDiDestroyDeviceInfoList(set); }
+            return Err(format!("Windows-Geräteinventar konnte nicht vollständig gelesen werden: {error}"));
+        }
+
+        let service = device_property_strings(set, &mut data, SPDRP_SERVICE).join(" ").to_ascii_lowercase();
+        let hardware_ids = device_property_strings(set, &mut data, SPDRP_HARDWAREID).join(" ").to_ascii_lowercase();
+        let friendly_name = device_property_strings(set, &mut data, SPDRP_FRIENDLYNAME).join(" ");
+
+        let observation = if service.contains("vigembus") || hardware_ids.contains("root\\vigembus") {
+            Some(VirtualDeviceObservation {
+                name: if friendly_name.is_empty() { "ViGEm virtual gamepad bus".into() } else { friendly_name },
+                evidence: "ViGEmBus-Geräteinstanz ist in Windows als vorhanden gelistet.".into(),
+                confidence: "Bus-Präsenz bestätigt; aktive virtuelle Controllerinstanz nicht bestätigt.".into(),
+            })
+        } else if service.contains("rewasd") || hardware_ids.contains("root\\rewasd") {
+            Some(VirtualDeviceObservation {
+                name: if friendly_name.is_empty() { "reWASD virtual device bus".into() } else { friendly_name },
+                evidence: "reWASD-Geräteinstanz ist in Windows als vorhanden gelistet.".into(),
+                confidence: "Geräte-/Bus-Präsenz bestätigt; aktive virtuelle Controllerinstanz nicht bestätigt.".into(),
+            })
+        } else {
+            None
+        };
+        if let Some(item) = observation {
+            observations.push(item);
+        }
+    }
+    unsafe { SetupDiDestroyDeviceInfoList(set); }
+    if !complete {
+        return Err("Windows-Geräteinventar hat das Sicherheitslimit erreicht.".into());
+    }
+    observations.sort_by(|a, b| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()));
+    observations.dedup_by(|a, b| a.name.eq_ignore_ascii_case(&b.name) && a.evidence == b.evidence);
+    Ok(observations)
+}
+
+fn device_property_strings(set: *mut c_void, data: &mut DeviceInfoData, property: u32) -> Vec<String> {
+    let mut buffer = vec![0u16; 4096];
+    let mut required = 0u32;
+    let mut reg_type = 0u32;
+    let ok = unsafe {
+        SetupDiGetDeviceRegistryPropertyW(
+            set,
+            data,
+            property,
+            &mut reg_type,
+            buffer.as_mut_ptr() as *mut u8,
+            (buffer.len() * std::mem::size_of::<u16>()) as u32,
+            &mut required,
+        )
+    };
+    if ok == 0 || required as usize > buffer.len() * 2 {
+        return Vec::new();
+    }
+    let mut values = Vec::new();
+    let mut start = 0usize;
+    for index in 0..buffer.len() {
+        if buffer[index] == 0 {
+            if index > start {
+                values.push(String::from_utf16_lossy(&buffer[start..index]));
+            } else if start == index {
+                break;
+            }
+            start = index + 1;
+        }
+    }
+    values
+}
+
+pub fn scan_virtual_controller_devices() -> Result<Vec<VirtualDeviceObservation>, String> {
+    let mut observations = raw_input_steam_virtual_gamepad()?;
+    observations.extend(setupapi_virtual_bus_observations()?);
+    observations.sort_by(|a, b| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()));
+    observations.dedup_by(|a, b| a.name.eq_ignore_ascii_case(&b.name) && a.evidence == b.evidence);
+    Ok(observations)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn steam_virtual_gamepad_identifier_is_specific() {
+        assert_eq!(VALVE_VIRTUAL_GAMEPAD_VID, 0x28DE);
+        assert_eq!(VALVE_VIRTUAL_GAMEPAD_PID, 0x11FF);
+        assert_ne!(VALVE_VIRTUAL_GAMEPAD_PID, 0x0000);
+    }
+
+    #[test]
+    fn raw_input_struct_layout_matches_windows_pointer_alignment() {
+        assert_eq!(std::mem::size_of::<RawInputDeviceList>(), std::mem::size_of::<usize>() + 4);
+        assert!(std::mem::size_of::<RawInputDeviceInfo>() >= 32);
+    }
+}

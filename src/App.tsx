@@ -181,12 +181,12 @@ export default function App() {
   const [compatibilitySettingsBusy, setCompatibilitySettingsBusy] = useState(false);
   const [compatibilityGame, setCompatibilityGame] = useState<string | null>(null);
   const [compatibilityMessage, setCompatibilityMessage] = useState("");
-  const [inputEnvironment, setInputEnvironment] = useState<{ scanComplete: boolean; observations: { name: string; executable: string; interpretation: string }[]; notice: string } | null>(null);
+  const [inputEnvironment, setInputEnvironment] = useState<{ scanComplete: boolean; observations: { name: string; executable: string; interpretation: string }[]; deviceScanComplete: boolean; deviceObservations: { name: string; evidence: string; confidence: string }[]; notice: string } | null>(null);
   const [inputEnvironmentBusy, setInputEnvironmentBusy] = useState(false);
   const refreshInputEnvironment = async () => {
     if (inputEnvironmentBusy) return;
     setInputEnvironmentBusy(true);
-    try { setInputEnvironment(await invoke<{ scanComplete: boolean; observations: { name: string; executable: string; interpretation: string }[]; notice: string }>("get_input_environment_report")); }
+    try { setInputEnvironment(await invoke<{ scanComplete: boolean; observations: { name: string; executable: string; interpretation: string }[]; deviceScanComplete: boolean; deviceObservations: { name: string; evidence: string; confidence: string }[]; notice: string }>("get_input_environment_report")); }
     catch (error) { setInputEnvironment({ scanComplete: false, observations: [], notice: "Prüfung fehlgeschlagen: " + String(error) }); }
     finally { setInputEnvironmentBusy(false); }
   };
@@ -1234,7 +1234,10 @@ export default function App() {
               <div className="tester-card-heading"><div><div className="console-eyebrow">KONFLIKT-CHECK</div><h2>Weitere Controller-Software</h2></div><button className="test-action" disabled={inputEnvironmentBusy} onClick={() => void refreshInputEnvironment()}>{inputEnvironmentBusy ? "Prüfe …" : "Prüfen"}</button></div>
               <p className="tester-footnote">Erkennt laufende Begleitsoftware. Das ist kein Beweis, dass ein virtueller Controller aktiv ist; es werden keine Treiber oder Geräte verändert.</p>
               {inputEnvironment ? <>
+                <div className="console-eyebrow">LAUFENDE SOFTWARE</div>
                 {inputEnvironment.observations.length ? inputEnvironment.observations.map((item) => <div className="reference-status-line" key={item.executable}><span>{item.name}</span><strong>{item.interpretation}</strong></div>) : <p className="tester-footnote">Keine bekannte Begleitsoftware im Prozess-Snapshot erkannt.</p>}
+                <div className="console-eyebrow" style={{ marginTop: 16 }}>ERKANNTE VIRTUELLE GERÄTE / BUSSE</div>
+                {inputEnvironment.deviceObservations.length ? inputEnvironment.deviceObservations.map((item) => <div className="reference-status-line" key={item.name + item.evidence}><span>{item.name}</span><strong>{item.evidence}</strong></div>) : <p className="tester-footnote">{inputEnvironment.deviceScanComplete ? "Keine bekannten virtuellen Gamepad-Geräte oder -Busse erkannt." : "Geräteprüfung nicht vollständig."}</p>}
                 <p className="tester-footnote">{inputEnvironment.notice}</p>
               </> : <p className="tester-footnote">Noch nicht geprüft. Starte die Prüfung, um bekannte Begleitsoftware zu erkennen.</p>}
             </section>
