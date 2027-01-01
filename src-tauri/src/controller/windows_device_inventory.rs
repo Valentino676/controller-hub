@@ -203,18 +203,6 @@ fn classify_virtual_bus(service: &str, hardware_ids: &str, friendly_name: &str) 
             evidence: "reWASD-Geräteinstanz ist in Windows als vorhanden gelistet.".into(),
             confidence: "Geräte-/Bus-Präsenz bestätigt; aktive virtuelle Controllerinstanz nicht bestätigt.".into(),
         })
-    } else if service.eq_ignore_ascii_case("hidhide") || hardware_ids.contains("root\\hidhide") {
-        Some(VirtualDeviceObservation {
-            name: if friendly_name.is_empty() { "HidHide HID-Filter".into() } else { format!("HidHide – {friendly_name}") },
-            evidence: "HidHide-Geräteinstanz/Kernel-Filter ist in Windows als vorhanden gelistet.".into(),
-            confidence: "Filter-Präsenz bestätigt; Aktivierungsstatus, Cloak-Listen und tatsächliche Sichtbarkeit einzelner Geräte werden hier nicht verändert oder ausgelesen.".into(),
-        })
-    } else if service.eq_ignore_ascii_case("hidmaestrousbipfilter") || hardware_ids.contains("root\\hidmaestro") {
-        Some(VirtualDeviceObservation {
-            name: "HIDMaestro virtual controller backend".into(),
-            evidence: "HIDMaestro-spezifische Geräte-/Filterkennung ist in Windows vorhanden.".into(),
-            confidence: "Backend-Präsenz bestätigt; aktive Controllerinstanz und laufende Input-Reports nicht bestätigt.".into(),
-        })
     } else if service.contains("scpvbus") || hardware_ids.contains("root\\scpvbus") {
         Some(VirtualDeviceObservation {
             name: if friendly_name.is_empty() { "SCP Virtual Bus".into() } else { friendly_name.into() },
@@ -349,10 +337,6 @@ mod tests {
     #[test]
     fn known_virtual_bus_services_are_classified_without_guessing_from_names() {
         assert!(classify_virtual_bus("vigembus", "", "").is_some());
-        assert!(classify_virtual_bus("HidHide", "", "").is_some());
-        assert!(classify_virtual_bus("", "root\\HidHide", "").is_some());
-        assert!(classify_virtual_bus("", "root\\HIDMaestro", "").is_some());
-        assert!(classify_virtual_bus("HIDMaestroUsbipFilter", "", "").is_some());
         assert!(classify_virtual_bus("", "root\\rewasd\\device", "").is_some());
         assert!(classify_virtual_bus("scpvbus", "", "").is_some());
         assert!(classify_virtual_bus("", "root\\scpvbus", "").is_some());
