@@ -1342,6 +1342,7 @@ internal static class HidHideMask
         {
             var start = new ProcessStartInfo(pnputil)
             {
+                WorkingDirectory = Path.GetDirectoryName(pnputil)!,
                 UseShellExecute = false,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
@@ -1581,8 +1582,11 @@ internal static class HidHideMask
         // Files file object through process creation so a path replacement
         // cannot redirect a mask or recovery operation to an untrusted binary.
         using var executableGuard = OpenProtectedProgramFilesExecutable(cli);
+        var cliDirectory = Path.GetDirectoryName(Path.GetFullPath(cli))
+            ?? throw new InvalidOperationException("HidHideCLI-Verzeichnis konnte nicht aufgelöst werden.");
         var start = new ProcessStartInfo(cli)
         {
+            WorkingDirectory = cliDirectory,
             UseShellExecute = false,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
