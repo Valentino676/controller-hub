@@ -364,7 +364,7 @@ test('elevated operations require a protected per-machine installation', () => {
     assert.match(protector, /createdOwner/,
       'newly created directories must have their owner validated before use');
     assert.match(protector, /Assert-NoUntrustedDirectoryWriters \$path[\s\S]*?Set-Acl[\s\S]*?Assert-NoUntrustedDirectoryWriters \$path/,
-      'directory ACL must be revalidated after it is applied');
+      'directory ACL must be checked before and after it is applied');
   }
   assert.equal((virtualOutput.match(/Assert-TrustedDirectoryParent \$root/g) || []).length, 2,
     'both elevated ProgramData paths must validate the parent before creating or protecting the ControllerHub root');
