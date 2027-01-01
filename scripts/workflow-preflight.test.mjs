@@ -307,7 +307,7 @@ test('elevated operations require a protected per-machine installation', () => {
     'the installed executable path must be safely quoted into the elevated source guard');
   assert.equal((virtualOutput.match(/\$sourceGuard\.CopyTo\(\$stagedWriter\)/g) || []).length, 2,
     'both elevated helper staging paths must copy from the pinned source handle');
-  assert.equal((virtualOutput.match(/\$sourceGuard\.Dispose\(\)/g) || []).length, 2,
+  assert.equal((virtualOutput.match(/finally\s*\{\s*\$stagedGuard\.Dispose\(\)\s*\$sourceGuard\.Dispose\(\)\s*\}/g) || []).length, 2,
     'both elevated helper staging paths must release the source handle after process creation');
   assert.match(virtualOutput, /GetFolderPath\(\[Environment\+SpecialFolder\]::ProgramFiles\)/,
     'source trust must use the Windows Known Folder API, not caller-controlled ProgramFiles environment variables');
