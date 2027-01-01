@@ -10,13 +10,6 @@ pub enum InputStrategy {
     Unsupported,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NativeSupport {
-    VerifiedDualSense,
-    VerifiedGenericOnly,
-    Unknown,
-}
-
 
 /// Provenance of a controller-capability decision. Process names are never a
 /// capability source. A future runtime probe may report native support only
@@ -76,51 +69,13 @@ pub struct RunningCompatibilityTarget {
     pub reason: String,
 }
 
-/// Choose only from trusted capability evidence. A native DualSense route
-/// always suppresses the virtual controller. XInput is selected only when a
-/// generic gamepad capability is verified or the user explicitly consents in
-/// the matching profile. Unknown games are not guessed: process names cannot reveal
-/// whether a game opens the physical HID device, and blindly adding XInput
-/// could create duplicate input in a native game.
-pub fn decide(
-    native_support: NativeSupport,
-    compatibility_backend_available: bool,
-) -> CompatibilityDecision {
-    match native_support {
-        NativeSupport::VerifiedDualSense => CompatibilityDecision {
-            strategy: InputStrategy::NativeDualSense,
-            reason: "Native DualSense support is verified; virtual XInput output is suppressed.".into(),
-            may_show_playstation_glyphs: true,
-        },
-        NativeSupport::VerifiedGenericOnly if compatibility_backend_available => CompatibilityDecision {
-            strategy: InputStrategy::XInputCompatibility,
-            reason: "The game is verified to use a generic gamepad; universal XInput compatibility is selected.".into(),
-            may_show_playstation_glyphs: false,
-        },
-        NativeSupport::VerifiedGenericOnly => CompatibilityDecision {
-            strategy: InputStrategy::Unsupported,
-            reason: "The game needs XInput compatibility, but the backend is unavailable.".into(),
-            may_show_playstation_glyphs: false,
-        },
-        NativeSupport::Unknown => CompatibilityDecision {
-            strategy: InputStrategy::Unsupported,
-            reason: "Controller capability is not verified; no virtual device is started to avoid duplicate input.".into(),
-            may_show_playstation_glyphs: false,
-        },
-    }
-}
-
 /// Resolve a verified executable into an automatic routing decision.
 pub fn decision_for_executable(
     executable: &str,
     compatibility_backend_available: bool,
 ) -> CompatibilityDecision {
     decide_from_evidence(
-        match native_support_for_executable(executable) {
-            NativeSupport::VerifiedDualSense => CapabilityEvidence::VerifiedNativeDualSense,
-            NativeSupport::VerifiedGenericOnly => CapabilityEvidence::VerifiedGenericGamepad,
-            NativeSupport::Unknown => CapabilityEvidence::Unknown,
-        },
+        capability_evidence_for_executable(executable),
         compatibility_backend_available,
     )
 }
@@ -128,44 +83,27 @@ pub fn decision_for_executable(
 /// Executable names alone never prove controller capabilities.
 /// Native support needs explicit capability evidence; generic compatibility
 /// is configured through validated per-game profiles.
-pub fn native_support_for_executable(_executable: &str) -> NativeSupport {
-    NativeSupport::Unknown
+pub fn capability_evidence_for_executable(_executable: &str) -> CapabilityEvidence {
+    // Windows process enumeration proves identity and lifetime, not which
+    // controller API a separate process actually opens or consumes.
+    CapabilityEvidence::Unknown
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{decide, decide_from_evidence, native_support_for_executable, CapabilityEvidence, InputStrategy, NativeSupport};
-
-    #[test]
-    fn verified_native_dualsense_suppresses_virtual_output() {
-        let decision = decide(NativeSupport::VerifiedDualSense, true);
-        assert_eq!(decision.strategy, InputStrategy::NativeDualSense);
-        assert!(decision.may_show_playstation_glyphs);
-    }
-
-    #[test]
-    fn verified_generic_game_uses_xinput_without_user_profile() {
-        let decision = decide(NativeSupport::VerifiedGenericOnly, true);
-        assert_eq!(decision.strategy, InputStrategy::XInputCompatibility);
-    }
-
-    #[test]
-    fn unknown_game_is_not_guessed() {
-        let decision = decide(NativeSupport::Unknown, true);
-        assert_eq!(decision.strategy, InputStrategy::Unsupported);
-    }
-
-    #[test]
-    fn missing_backend_is_reported() {
-        let decision = decide(NativeSupport::VerifiedGenericOnly, false);
-        assert_eq!(decision.strategy, InputStrategy::Unsupported);
-    }
+    use super::{capability_evidence_for_executable, decide_from_evidence, decision_for_executable, CapabilityEvidence, InputStrategy};
 
     #[test]
     fn explicit_profile_consent_is_the_only_current_generic_xinput_evidence() {
         let decision = decide_from_evidence(CapabilityEvidence::ExplicitXInputConsent, true);
         assert_eq!(decision.strategy, InputStrategy::XInputCompatibility);
         assert!(decision.reason.contains("explicitly permits"));
+    }
+
+    #[test]
+    fn verified_generic_capability_can_select_xinput() {
+        let decision = decide_from_evidence(CapabilityEvidence::VerifiedGenericGamepad, true);
+        assert_eq!(decision.strategy, InputStrategy::XInputCompatibility);
     }
 
     #[test]
@@ -184,18 +122,15 @@ mod tests {
 
     #[test]
     fn executable_names_alone_never_authorize_a_controller_route() {
-        assert_eq!(native_support_for_executable("any-game.exe"), NativeSupport::Unknown);
-        assert_eq!(native_support_for_executable("another-game.exe"), NativeSupport::Unknown);
+        assert_eq!(capability_evidence_for_executable("any-game.exe"), CapabilityEvidence::Unknown);
+        assert_eq!(capability_evidence_for_executable("another-game.exe"), CapabilityEvidence::Unknown);
+        assert_eq!(decision_for_executable("unlisted-game.exe", true).strategy, InputStrategy::Unsupported);
     }
 
     #[test]
-    fn executable_decision_keeps_unsupported_games_inactive() {
-        let decision = super::decision_for_executable("unlisted-game.exe", true);
+    fn missing_backend_blocks_explicit_xinput_consent() {
+        let decision = decide_from_evidence(CapabilityEvidence::ExplicitXInputConsent, false);
         assert_eq!(decision.strategy, InputStrategy::Unsupported);
-    }
-
-    #[test]
-    fn unknown_executable_is_not_assumed_native_or_xinput() {
-        assert_eq!(native_support_for_executable("unlisted-game.exe"), NativeSupport::Unknown);
+        assert!(decision.reason.contains("backend is unavailable"));
     }
 }

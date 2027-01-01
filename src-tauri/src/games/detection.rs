@@ -72,11 +72,11 @@ fn resolve_compatibility_target_for_processes(
 ) -> Option<super::compatibility::RunningCompatibilityTarget> {
     let mut matched = Vec::new();
     for executable in executables {
-        let support = super::compatibility::native_support_for_executable(executable);
-        if support != super::compatibility::NativeSupport::Unknown {
+        let evidence = super::compatibility::capability_evidence_for_executable(executable);
+        if evidence != super::compatibility::CapabilityEvidence::Unknown {
             matched.push((
                 executable.clone(),
-                super::compatibility::decide(support, backend_available),
+                super::compatibility::decide_from_evidence(evidence, backend_available),
             ));
             continue;
         }
