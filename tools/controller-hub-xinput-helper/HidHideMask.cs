@@ -67,6 +67,64 @@ internal static class HidHideMask
             !HasUntrustedWriteAce(new[] { userRead, adminWrite });
     }
 
+    public static bool SelfTestRecoveryDirectoryAclUsesRealWindowsAcl()
+    {
+        var directory = Path.Combine(
+            Path.GetTempPath(),
+            "controller-hub-real-recovery-acl-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            var administrators = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+            var system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+            var users = new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null);
+            var security = new DirectorySecurity();
+            security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+            security.SetOwner(administrators);
+            security.AddAccessRule(new FileSystemAccessRule(
+                administrators, FileSystemRights.FullControl,
+                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+                PropagationFlags.None, AccessControlType.Allow));
+            security.AddAccessRule(new FileSystemAccessRule(
+                system, FileSystemRights.FullControl,
+                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+                PropagationFlags.None, AccessControlType.Allow));
+            security.AddAccessRule(new FileSystemAccessRule(
+                users, FileSystemRights.WriteData, AccessControlType.Allow));
+            new DirectoryInfo(directory).SetAccessControl(security);
+
+            var rejectedUntrustedWriter = false;
+            try
+            {
+                EnsureRecoveryDirectoryIsProtected(directory);
+            }
+            catch (InvalidOperationException)
+            {
+                rejectedUntrustedWriter = true;
+            }
+            if (!rejectedUntrustedWriter) return false;
+
+            security.RemoveAccessRuleAll(new FileSystemAccessRule(
+                users, FileSystemRights.WriteData, AccessControlType.Allow));
+            security.AddAccessRule(new FileSystemAccessRule(
+                users, FileSystemRights.ReadAndExecute, AccessControlType.Allow));
+            new DirectoryInfo(directory).SetAccessControl(security);
+
+            EnsureRecoveryDirectoryIsProtected(directory);
+            return true;
+        }
+        catch
+        {
+            // A runner that cannot create and read back a real protected ACL
+            // must fail this integration test rather than silently skip it.
+            return false;
+        }
+        finally
+        {
+            try { Directory.Delete(directory, recursive: true); } catch { }
+        }
+    }
+
     private static bool IsTrustedInstallOwner(SecurityIdentifier owner)
     {
         var administrators = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
