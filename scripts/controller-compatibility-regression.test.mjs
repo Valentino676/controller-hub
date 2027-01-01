@@ -130,18 +130,18 @@ test("unknown applications and multiple running applications fail closed without
 });
 
 
-test("compatibility decisions distinguish verified API evidence from explicit user consent", async () => {
+test("profiles contain optional tuning and audio consent, never automatic XInput authorization", async () => {
   const compatibility = await read("src-tauri/src/games/compatibility.rs");
   const detection = await read("src-tauri/src/games/detection.rs");
   const app = await read("src/App.tsx");
   assert.match(compatibility, /pub enum CapabilityEvidence/);
-  assert.match(compatibility, /ExplicitXInputConsent/);
+  assert.doesNotMatch(compatibility, /ExplicitXInputConsent/);
   assert.match(compatibility, /VerifiedNativeDualSense/);
   assert.match(compatibility, /VerifiedGenericGamepad/);
   assert.match(compatibility, /process identity alone cannot prove/);
-  assert.match(detection, /CapabilityEvidence::ExplicitXInputConsent/);
-  assert.match(app, /Virtuelle XInput-Kompatibilität erlauben/);
-  assert.doesNotMatch(app, /profile\.id === "gta-v"/);
+  assert.doesNotMatch(detection, /profile_fallback_decision|ExplicitXInputConsent/);
+  assert.match(app, /Eine Profileinstellung ist kein technischer Kompatibilitätsnachweis/);
+  assert.match(app, /Audio-Analyse für dieses Spiel erlauben/);
 });
 
 
