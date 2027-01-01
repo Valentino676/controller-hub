@@ -16,7 +16,18 @@ pub struct InputEnvironmentReport {
     pub observations: Vec<InputSoftwareObservation>,
     pub device_scan_complete: bool,
     pub device_observations: Vec<VirtualDeviceObservation>,
+    pub steam_games: Vec<SteamGameObservation>,
+    pub steam_scan_complete: bool,
     pub notice: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SteamGameObservation {
+    pub executable: String,
+    pub steam_parent_chain: bool,
+    pub evidence: String,
+    pub confidence: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -37,7 +48,7 @@ const KNOWN_PROCESSES: &[(&str, &str, &str)] = &[
     ("JoyToKey", "joytokey.exe", "JoyToKey läuft; eine aktive virtuelle Ausgabe ist damit nicht bestätigt."),
 ];
 
-pub fn scan_process_advisories() -> Result<InputEnvironmentReport, String> {
+pub fn scan_process_advisories(tracked_executables: Vec<String>) -> Result<InputEnvironmentReport, String> {
     #[cfg(windows)]
     {
         let names = KNOWN_PROCESSES.iter().map(|(_, executable, _)| (*executable).to_string());
@@ -61,16 +72,24 @@ pub fn scan_process_advisories() -> Result<InputEnvironmentReport, String> {
                 Ok(devices) => (devices, true, String::new()),
                 Err(error) => (Vec::new(), false, format!("Geräteprüfung unvollständig: {error}")),
             };
+        let (steam_games, steam_scan_complete, steam_notice) =
+            match super::windows_steam_session::scan_steam_launches(&tracked_executables) {
+                Ok(games) => (games, true, String::new()),
+                Err(error) => (Vec::new(), false, format!("Steam-Spielzuordnung unvollständig: {error}")),
+            };
         let notice = [
             "Prozess-Erkennung ist nur ein Hinweis; ein Prozessname beweist keine aktive Ausgabe.".to_string(),
             "Gerätefunde belegen die Präsenz eines virtuellen Geräts oder Busses, aber nicht dessen Zuordnung zu einem bestimmten Spiel.".to_string(),
             device_notice,
+            steam_notice,
         ].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ");
         return Ok(InputEnvironmentReport {
             scan_complete: true,
             observations,
             device_scan_complete,
             device_observations,
+            steam_games,
+            steam_scan_complete,
             notice,
         });
     }
@@ -81,6 +100,8 @@ pub fn scan_process_advisories() -> Result<InputEnvironmentReport, String> {
             observations: Vec::new(),
             device_scan_complete: false,
             device_observations: Vec::new(),
+            steam_games: Vec::new(),
+            steam_scan_complete: false,
             notice: "Die Controller-Softwareprüfung ist nur unter Windows verfügbar.".into(),
         })
     }
@@ -106,6 +127,8 @@ mod tests {
             scan_complete: true,
             device_scan_complete: true,
             device_observations: Vec::new(),
+            steam_games: Vec::new(),
+            steam_scan_complete: false,
             observations: vec![InputSoftwareObservation {
                 name: "Steam".into(),
                 executable: "steam.exe".into(),
@@ -116,5 +139,6 @@ mod tests {
         let value = serde_json::to_value(report).unwrap();
         assert_eq!(value["scanComplete"], true);
         assert_eq!(value["observations"][0]["executable"], "steam.exe");
+        assert_eq!(value["steamScanComplete"], false);
     }
 }
