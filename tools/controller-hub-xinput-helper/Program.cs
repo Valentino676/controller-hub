@@ -1550,6 +1550,8 @@ internal static class Program
             return Fail("HidHide-Recovery akzeptiert ein ungeschütztes Verzeichnis.");
         if (!HidHideMask.SelfTestRecoveryAclRejectsUntrustedWriters())
             return Fail("HidHide-Recovery-ACL-Prüfung erkennt untrusted Schreibrechte nicht korrekt.");
+        if (!HidHideMask.SelfTestRecoveryDirectoryAclUsesRealWindowsAcl())
+            return Fail("Echte Windows-Recovery-ACL lehnt untrusted Schreibrechte nicht ab oder akzeptiert zulässige Leserechte nicht.");
         if (!HidHideMask.SelfTestReadHandleBlocksWriteDeleteAndRename())
             return Fail("Ein gehaltener Read-Handle blockiert Schreib-, Lösch- und Umbenennungszugriffe nicht zuverlässig.");
         if (!HidHideMask.SelfTestPinnedExecutableCanStart())
