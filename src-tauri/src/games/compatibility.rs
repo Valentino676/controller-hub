@@ -14,7 +14,8 @@ pub enum InputStrategy {
 /// Provenance of a controller-capability decision. Process names are never a
 /// capability source. A future runtime probe may report native support only
 /// after it has evidence that the game actually consumes the physical device.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
 pub enum CapabilityEvidence {
     /// A future runtime provider positively verified native DualSense input.
     VerifiedNativeDualSense,
