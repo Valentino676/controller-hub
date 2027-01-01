@@ -1639,6 +1639,8 @@ internal static class Program
             return Fail("Ein gehaltener Read-Handle blockiert Schreib-, Lösch- und Umbenennungszugriffe nicht zuverlässig.");
         if (!HidHideMask.SelfTestPinnedExecutableCanStart())
             return Fail("Ein Programm kann unter einem schreib-/löschgeschützten Datei-Handle nicht zuverlässig gestartet werden.");
+        if (!SelfTestPinnedHandleBlocksCrossProcessReplacement())
+            return Fail("Ein zweiter Prozess konnte eine gepinnte Programmdatei schreiben, löschen oder umbenennen.");
         if (!HidHideMask.SelfTestRejectsRecoveryJunction())
             return Fail("HidHide-Recovery akzeptiert ein Junction-Ziel.");
         if (!HidHideMask.SelfTestRejectsOversizedRecoveryState())
