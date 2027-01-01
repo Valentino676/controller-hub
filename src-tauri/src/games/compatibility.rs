@@ -76,6 +76,13 @@ pub fn decision_for_executable(
     )
 }
 
+/// Executables in the reviewed built-in catalogue. This list is also used by
+/// process discovery, so a catalogue entry cannot silently exist without being
+/// observed by the lifecycle monitor. Keep unknown games out of this list.
+pub const fn built_in_executable_names() -> &'static [&'static str] {
+    &["GTAIV.exe", "GTAIV_EFLC.exe", "GTA5.exe", "GTA5_Enhanced.exe"]
+}
+
 /// Built-in compatibility catalogue. It is intentionally independent from
 /// user-created profiles. Add entries only after checking the game's input
 /// API; unknown executables remain unknown rather than being guessed.

@@ -90,3 +90,22 @@ test("signed updater checks for updates on startup without installing automatica
   assert.match(app, /await availableUpdate\.downloadAndInstall/);
   assert.match(app, /await relaunch\(\)/);
 });
+
+
+test("automatic XInput requires one explicitly verified running XInput target", async () => {
+  const app = await read("src/App.tsx");
+  assert.match(app, /const targetBlocksXInput = compatibilityTarget === null \|\|/);
+  assert.match(app, /compatibilityTarget\.strategy !== "xinput_compatibility"/);
+  assert.match(app, /const shouldRunXInput = universalMode && !targetBlocksXInput && usbDualSenseConnected/);
+});
+
+test("built-in compatibility executables are included in process discovery", async () => {
+  const compatibility = await read("src-tauri/src/games/compatibility.rs");
+  const detection = await read("src-tauri/src/games/detection.rs");
+  const lib = await read("src-tauri/src/lib.rs");
+  assert.match(compatibility, /pub const fn built_in_executable_names/);
+  assert.match(compatibility, /"GTAIV\.exe", "GTAIV_EFLC\.exe", "GTA5\.exe", "GTA5_Enhanced\.exe"/);
+  assert.match(detection, /pub fn tracked_executable_names/);
+  assert.match(detection, /built_in_executable_names\(\)/);
+  assert.match(lib, /games::detection::tracked_executable_names\(&profiles\)/);
+});

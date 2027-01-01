@@ -1,10 +1,21 @@
 use super::profile::GameProfile;
 
+/// Merge the reviewed built-in catalogue with user profile executable names.
+/// Both routing queries and the lifecycle monitor must use this exact list.
+pub fn tracked_executable_names(profiles: &[GameProfile]) -> Vec<String> {
+    let mut names = super::compatibility::built_in_executable_names()
+        .iter()
+        .map(|name| (*name).to_string())
+        .chain(profiles.iter().flat_map(|profile| profile.executable_names.iter().cloned()))
+        .collect::<Vec<_>>();
+    names.sort_by_key(|name| name.to_ascii_lowercase());
+    names.dedup_by(|left, right| left.eq_ignore_ascii_case(right));
+    names
+}
+
 #[cfg(target_os = "windows")]
 pub fn detect_running_profile(profiles: &[GameProfile]) -> Result<Option<GameProfile>, String> {
-    let executable_names = profiles.iter()
-        .flat_map(|profile| profile.executable_names.iter().cloned())
-        .collect::<Vec<_>>();
+    let executable_names = tracked_executable_names(profiles);
     let processes = super::process_lifecycle_adapter::enumerate_running_processes(executable_names)?;
     let names = processes.into_iter()
         .map(|process| process.executable.to_ascii_lowercase())
@@ -18,9 +29,7 @@ pub fn detect_running_compatibility_target(
     backend_available: bool,
     profiles: &[GameProfile],
 ) -> Result<Option<super::compatibility::RunningCompatibilityTarget>, String> {
-    let executable_names = profiles.iter()
-        .flat_map(|profile| profile.executable_names.iter().cloned())
-        .collect::<Vec<_>>();
+    let executable_names = tracked_executable_names(profiles);
     let processes = super::process_lifecycle_adapter::enumerate_running_processes(executable_names)?;
     let mut executables = processes.into_iter()
         .map(|process| process.executable.to_ascii_lowercase())

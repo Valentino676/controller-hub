@@ -650,7 +650,10 @@ export default function App() {
         // Never start system-wide XInput when multiple physical sources exist.
         const usbDualSenseConnected = usbDualSenseCount === 1;
         const nativeDualSenseGame = compatibilityTarget?.strategy === "native_dualsense";
-        const targetBlocksXInput = compatibilityTarget !== null &&
+        // No verified running game is not permission to expose a system-wide virtual
+        // controller. Only an explicit XInput route from the compatibility engine
+        // may start the helper; unknown, native and ambiguous targets fail closed.
+        const targetBlocksXInput = compatibilityTarget === null ||
           compatibilityTarget.strategy !== "xinput_compatibility";
         const shouldRunXInput = universalMode && !targetBlocksXInput && usbDualSenseConnected;
         if (compatibilitySettingsLoadedRef.current && shouldRunXInput) {
@@ -719,7 +722,7 @@ export default function App() {
           autoStartBlockedRef.current = false;
           autoStartedSessionRef.current = false;
           if (targetBlocksXInput && mounted) {
-            const detail = compatibilityTarget?.reason || "Die erkannte Spielkonfiguration ist nicht eindeutig.";
+            const detail = compatibilityTarget?.reason || "Kein unterstütztes Spiel eindeutig erkannt. Der virtuelle XInput-Controller bleibt deaktiviert.";
             setCompatibilityMessage(
               (nativeDualSenseGame
                 ? "Native DualSense-Unterstützung erkannt (" + compatibilityTarget?.executable + "). "

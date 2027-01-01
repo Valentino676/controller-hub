@@ -1011,7 +1011,7 @@ async fn save_game_profile(
     #[cfg(target_os = "windows")]
     if let Some(monitor) = app.try_state::<games::process_lifecycle_adapter::ProcessLifecycleMonitor>() {
         monitor.update_executable_names(
-            profiles.iter().flat_map(|profile| profile.executable_names.iter().cloned()),
+            games::detection::tracked_executable_names(&profiles),
         );
     }
 
@@ -1045,7 +1045,7 @@ async fn delete_game_profile(
     #[cfg(target_os = "windows")]
     if let Some(monitor) = app.try_state::<games::process_lifecycle_adapter::ProcessLifecycleMonitor>() {
         monitor.update_executable_names(
-            profiles.iter().flat_map(|profile| profile.executable_names.iter().cloned()),
+            games::detection::tracked_executable_names(&profiles),
         );
     }
 
@@ -1268,9 +1268,7 @@ pub fn run() {
             // Derive process-monitor targets from the same validated profile set
             // given to the session coordinator. An empty set deliberately keeps
             // automatic matching disabled when persistent configuration is rejected.
-            let executable_names = profiles.iter()
-                .flat_map(|profile| profile.executable_names.iter().cloned())
-                .collect::<Vec<_>>();
+            let executable_names = games::detection::tracked_executable_names(&profiles);
             let runtime = app.state::<std::sync::Arc<controller::game_event_runtime::GameEventRuntime>>()
                 .inner().clone();
 
