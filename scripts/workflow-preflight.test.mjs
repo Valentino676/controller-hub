@@ -585,8 +585,8 @@ public static class ControllerHubAclFixtureIdentity
         using (token) {
             var startup = new STARTUPINFO();
             startup.cb = Marshal.SizeOf<STARTUPINFO>();
-            var command = new StringBuilder("\"" + Environment.ExpandEnvironmentVariables("%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe") +
-                "\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " + encodedCommand);
+            var command = new StringBuilder(((char)34) + Environment.ExpandEnvironmentVariables("%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe") +
+                ((char)34) + " -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " + encodedCommand);
             if (!CreateProcessWithTokenW(token, 0, null, command, 0x08000000,
                     IntPtr.Zero, Environment.SystemDirectory, ref startup, out PROCESS_INFORMATION pi))
                 throw new Win32Exception(Marshal.GetLastWin32Error(), "Could not launch separate standard-user process.");
