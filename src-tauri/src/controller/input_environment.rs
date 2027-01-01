@@ -74,7 +74,15 @@ pub fn scan_process_advisories(tracked_executables: Vec<String>) -> Result<Input
             };
         let (steam_games, steam_scan_complete, steam_notice) =
             match super::windows_steam_session::scan_steam_launches(&tracked_executables) {
-                Ok(games) => (games, true, String::new()),
+                Ok(games) => {
+                    let games = games.into_iter().map(|game| SteamGameObservation {
+                        executable: game.executable,
+                        steam_parent_chain: game.steam_parent_chain,
+                        evidence: game.evidence,
+                        confidence: game.confidence,
+                    }).collect();
+                    (games, true, String::new())
+                }
                 Err(error) => (Vec::new(), false, format!("Steam-Spielzuordnung unvollständig: {error}")),
             };
         let notice = [
