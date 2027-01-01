@@ -335,6 +335,70 @@ internal static class HidHideMask
         }
     }
 
+    public static bool SelfTestPinnedDirectoryChainBlocksCrossProcessSwap()
+    {
+        var root = Path.Combine(
+            Path.GetTempPath(), "controller-hub-directory-chain-" + Guid.NewGuid().ToString("N"));
+        var installDirectory = Path.Combine(root, "install");
+        var movedDirectory = Path.Combine(root, "moved-install");
+        var attackerDirectory = Path.Combine(root, "attacker");
+        var executable = Path.Combine(installDirectory, "pinned.exe");
+        Directory.CreateDirectory(installDirectory);
+        Directory.CreateDirectory(attackerDirectory);
+        File.Copy(Path.Combine(Environment.SystemDirectory, "cmd.exe"), executable);
+        File.WriteAllText(Path.Combine(attackerDirectory, "attacker.txt"), "replacement-target");
+
+        var directoryHandles = new List<Microsoft.Win32.SafeHandles.SafeFileHandle>();
+        try
+        {
+            directoryHandles = OpenProtectedDirectoryChain(installDirectory, root);
+            var currentExecutable = Environment.ProcessPath
+                ?? throw new InvalidOperationException("Current process path is unavailable.");
+            using var child = new Process();
+            child.StartInfo = new ProcessStartInfo(currentExecutable)
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WorkingDirectory = root
+            };
+            if (string.Equals(
+                    Path.GetFileNameWithoutExtension(currentExecutable),
+                    "dotnet",
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                var helperAssembly = Path.Combine(AppContext.BaseDirectory, "ControllerHubInputBridge.dll");
+                if (!File.Exists(helperAssembly)) return false;
+                child.StartInfo.ArgumentList.Add(helperAssembly);
+            }
+            child.StartInfo.ArgumentList.Add("--directory-swap-attack-client");
+            child.StartInfo.ArgumentList.Add(installDirectory);
+            child.StartInfo.ArgumentList.Add(movedDirectory);
+            child.StartInfo.ArgumentList.Add(attackerDirectory);
+            if (!child.Start()) return false;
+            if (!child.WaitForExit(15000))
+            {
+                try { child.Kill(entireProcessTree: true); } catch { }
+                return false;
+            }
+
+            return child.ExitCode == 0 &&
+                Directory.Exists(installDirectory) &&
+                !Directory.Exists(movedDirectory) &&
+                File.Exists(executable) &&
+                File.Exists(Path.Combine(attackerDirectory, "attacker.txt"));
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            foreach (var directoryHandle in directoryHandles)
+                directoryHandle.Dispose();
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
+    }
+
     public static bool SelfTestRejectsRecoveryJunction()
     {
         var root = Path.Combine(Path.GetTempPath(), "controller-hub-recovery-junction-" + Guid.NewGuid().ToString("N"));
