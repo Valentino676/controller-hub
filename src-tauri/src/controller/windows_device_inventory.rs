@@ -7,6 +7,9 @@ const RAW_INPUT_DEVICE_INFO: u32 = 0x2000_000B;
 const RAW_INPUT_TYPE_HID: u32 = 2;
 const VALVE_VIRTUAL_GAMEPAD_VID: u32 = 0x28DE;
 const VALVE_VIRTUAL_GAMEPAD_PID: u32 = 0x11FF;
+const HID_USAGE_PAGE_GENERIC_DESKTOP: u16 = 0x01;
+const HID_USAGE_JOYSTICK: u16 = 0x04;
+const HID_USAGE_GAMEPAD: u16 = 0x05;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -97,6 +100,11 @@ extern "system" {
     fn SetupDiDestroyDeviceInfoList(device_info_set: *mut c_void) -> i32;
 }
 
+fn is_hid_game_controller(info: &RawInputHidInfo) -> bool {
+    info.usage_page == HID_USAGE_PAGE_GENERIC_DESKTOP
+        && (info.usage == HID_USAGE_JOYSTICK || info.usage == HID_USAGE_GAMEPAD)
+}
+
 fn raw_input_steam_virtual_gamepad() -> Result<Vec<VirtualDeviceObservation>, String> {
     let mut count = 0u32;
     let first = unsafe {
@@ -131,6 +139,7 @@ fn raw_input_steam_virtual_gamepad() -> Result<Vec<VirtualDeviceObservation>, St
     devices.truncate(read as usize);
 
     let mut found = false;
+    let mut game_controller_count = 0usize;
     for device in devices.iter().filter(|device| device.device_type == RAW_INPUT_TYPE_HID) {
         let mut info = RawInputDeviceInfo {
             size: std::mem::size_of::<RawInputDeviceInfo>() as u32,
@@ -155,20 +164,30 @@ fn raw_input_steam_virtual_gamepad() -> Result<Vec<VirtualDeviceObservation>, St
             return Err(format!("Raw-Input-Geräteinformationen konnten nicht gelesen werden: {error}"));
         }
         let hid = unsafe { info.data.hid };
+        if is_hid_game_controller(&hid) {
+            game_controller_count = game_controller_count.saturating_add(1);
+        }
         if hid.vendor_id == VALVE_VIRTUAL_GAMEPAD_VID && hid.product_id == VALVE_VIRTUAL_GAMEPAD_PID {
             found = true;
         }
     }
 
-    Ok(if found {
-        vec![VirtualDeviceObservation {
+    let mut observations = Vec::new();
+    if found {
+        observations.push(VirtualDeviceObservation {
             name: "Steam Virtual Gamepad".into(),
             evidence: "Virtuelles Steam-Gamepad in der Windows-Raw-Input-Geräteliste vorhanden.".into(),
             confidence: "Gerätefund bestätigt; Spielzuordnung unbekannt.".into(),
-        }]
-    } else {
-        Vec::new()
-    })
+        });
+    }
+    if game_controller_count > 0 {
+        observations.push(VirtualDeviceObservation {
+            name: "HID-Gamecontroller (nicht klassifiziert)".into(),
+            evidence: format!("{game_controller_count} HID-Gerät(e) mit Generic-Desktop-Joystick/Gamepad-Usage sichtbar."),
+            confidence: "Gerätepräsenz bestätigt; physisch/virtuell und aktive Eingabe nicht unterscheidbar.".into(),
+        });
+    }
+    Ok(observations)
 }
 
 fn classify_virtual_bus(service: &str, hardware_ids: &str, friendly_name: &str) -> Option<VirtualDeviceObservation> {
@@ -183,6 +202,18 @@ fn classify_virtual_bus(service: &str, hardware_ids: &str, friendly_name: &str) 
             name: if friendly_name.is_empty() { "reWASD virtual device bus".into() } else { friendly_name.into() },
             evidence: "reWASD-Geräteinstanz ist in Windows als vorhanden gelistet.".into(),
             confidence: "Geräte-/Bus-Präsenz bestätigt; aktive virtuelle Controllerinstanz nicht bestätigt.".into(),
+        })
+    } else if service.contains("scpvbus") || hardware_ids.contains("root\\\\scpvbus") {
+        Some(VirtualDeviceObservation {
+            name: if friendly_name.is_empty() { "SCP Virtual Bus".into() } else { friendly_name.into() },
+            evidence: "SCP Virtual Bus-Geräteinstanz ist in Windows als vorhanden gelistet.".into(),
+            confidence: "Bus-Präsenz bestätigt; aktive virtuelle Controllerinstanz nicht bestätigt.".into(),
+        })
+    } else if service == "vjoy" || hardware_ids.contains("root\\\\vjoy") {
+        Some(VirtualDeviceObservation {
+            name: if friendly_name.is_empty() { "vJoy virtual joystick".into() } else { friendly_name.into() },
+            evidence: "vJoy-Geräteinstanz ist in Windows als vorhanden gelistet.".into(),
+            confidence: "Virtuelle Joystick-Gerätepräsenz bestätigt; Spielzuordnung und aktive Reports unbekannt.".into(),
         })
     } else {
         None
@@ -301,6 +332,16 @@ mod tests {
         assert!(classify_virtual_bus("", "root\\rewasd\\device", "").is_some());
         assert!(classify_virtual_bus("hidusb", "usb\\vid_054c&pid_0ce6", "DualSense").is_none());
         assert!(classify_virtual_bus("steam", "", "Steam Client").is_none());
+    }
+
+    #[test]
+    fn generic_desktop_joystick_and_gamepad_usages_are_detected_without_calling_them_virtual() {
+        let joystick = RawInputHidInfo { vendor_id: 1, product_id: 2, version_number: 0, usage_page: 0x01, usage: 0x04 };
+        let gamepad = RawInputHidInfo { usage: 0x05, ..joystick };
+        let keyboard = RawInputHidInfo { usage: 0x06, ..joystick };
+        assert!(is_hid_game_controller(&joystick));
+        assert!(is_hid_game_controller(&gamepad));
+        assert!(!is_hid_game_controller(&keyboard));
     }
 
     #[test]
