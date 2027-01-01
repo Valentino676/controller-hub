@@ -335,6 +335,136 @@ internal static class HidHideMask
         }
     }
 
+    public static bool SelfTestUnprivilegedTokenCannotSwapProtectedInstallDirectory()
+    {
+        var programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        if (string.IsNullOrWhiteSpace(programFiles) || !Directory.Exists(programFiles))
+            return false;
+
+        var root = Path.Combine(
+            programFiles, "ControllerHub-SecuritySelfTest-" + Guid.NewGuid().ToString("N"));
+        var installDirectory = Path.Combine(root, "install");
+        var movedDirectory = Path.Combine(root, "moved-install");
+        var attackerDirectory = Path.Combine(root, "attacker");
+        var executable = Path.Combine(installDirectory, "pinned.exe");
+        try
+        {
+            Directory.CreateDirectory(installDirectory);
+            Directory.CreateDirectory(attackerDirectory);
+            File.Copy(Path.Combine(Environment.SystemDirectory, "cmd.exe"), executable);
+
+            var administrators = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+            var system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+            var users = new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null);
+            var inherit = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
+
+            void ProtectDirectoryForSelfTest(string path)
+            {
+                var security = new DirectorySecurity();
+                security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+                security.SetOwner(administrators);
+                security.AddAccessRule(new FileSystemAccessRule(
+                    administrators, FileSystemRights.FullControl, inherit,
+                    PropagationFlags.None, AccessControlType.Allow));
+                security.AddAccessRule(new FileSystemAccessRule(
+                    system, FileSystemRights.FullControl, inherit,
+                    PropagationFlags.None, AccessControlType.Allow));
+                security.AddAccessRule(new FileSystemAccessRule(
+                    users, FileSystemRights.ReadAndExecute, inherit,
+                    PropagationFlags.None, AccessControlType.Allow));
+                new DirectoryInfo(path).SetAccessControl(security);
+            }
+
+            ProtectDirectoryForSelfTest(root);
+            ProtectDirectoryForSelfTest(installDirectory);
+            ProtectDirectoryForSelfTest(attackerDirectory);
+
+            var fileSecurity = new FileSecurity();
+            fileSecurity.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+            fileSecurity.SetOwner(administrators);
+            fileSecurity.AddAccessRule(new FileSystemAccessRule(
+                administrators, FileSystemRights.FullControl, AccessControlType.Allow));
+            fileSecurity.AddAccessRule(new FileSystemAccessRule(
+                system, FileSystemRights.FullControl, AccessControlType.Allow));
+            fileSecurity.AddAccessRule(new FileSystemAccessRule(
+                users, FileSystemRights.Read, AccessControlType.Allow));
+            new FileInfo(executable).SetAccessControl(fileSecurity);
+
+            // Hold the same protected executable guard used by privileged
+            // installer/helper launches while impersonating a token whose
+            // Administrators SID is disabled.
+            using var executableGuard = OpenProtectedProgramFilesExecutable(executable);
+            if (!OpenProcessToken(
+                    GetCurrentProcess(), 0x0000000E, out var currentToken))
+                throw new System.ComponentModel.Win32Exception(
+                    System.Runtime.InteropServices.Marshal.GetLastWin32Error(),
+                    "Current process token could not be opened for the restricted-token test.");
+            using (currentToken)
+            {
+                var administratorsBytes = new byte[administrators.BinaryLength];
+                administrators.GetBinaryForm(administratorsBytes, 0);
+                var sidPointer = System.Runtime.InteropServices.Marshal.AllocHGlobal(administratorsBytes.Length);
+                var sidArrayPointer = System.Runtime.InteropServices.Marshal.AllocHGlobal(
+                    System.Runtime.InteropServices.Marshal.SizeOf<SidAndAttributes>());
+                try
+                {
+                    System.Runtime.InteropServices.Marshal.Copy(
+                        administratorsBytes, 0, sidPointer, administratorsBytes.Length);
+                    System.Runtime.InteropServices.Marshal.StructureToPtr(
+                        new SidAndAttributes { Sid = sidPointer, Attributes = 0 },
+                        sidArrayPointer, fDeleteOld: false);
+                    if (!CreateRestrictedToken(
+                            currentToken.DangerousGetHandle(), 0,
+                            1, sidArrayPointer, 0, IntPtr.Zero, 0, IntPtr.Zero,
+                            out var restrictedToken))
+                        throw new System.ComponentModel.Win32Exception(
+                            System.Runtime.InteropServices.Marshal.GetLastWin32Error(),
+                            "Restricted standard-user token could not be created.");
+                    using (restrictedToken)
+                    {
+                        var renameBlocked = WindowsIdentity.RunImpersonated(restrictedToken, () =>
+                        {
+                            try
+                            {
+                                Directory.Move(installDirectory, movedDirectory);
+                                return false;
+                            }
+                            catch (UnauthorizedAccessException)
+                            {
+                                return true;
+                            }
+                            catch (IOException error) when ((error.HResult & 0xFFFF) == 5)
+                            {
+                                return true;
+                            }
+                        });
+
+                        return renameBlocked &&
+                            Directory.Exists(installDirectory) &&
+                            !Directory.Exists(movedDirectory) &&
+                            File.Exists(executable);
+                    }
+                }
+                finally
+                {
+                    System.Runtime.InteropServices.Marshal.FreeHGlobal(sidArrayPointer);
+                    System.Runtime.InteropServices.Marshal.FreeHGlobal(sidPointer);
+                }
+            }
+        }
+        catch (Exception error)
+        {
+            Console.Error.WriteLine(
+                "UNPRIVILEGED_DIRECTORY_SWAP_TEST exception: " +
+                error.GetType().Name + ": " + error.Message);
+            return false;
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
+    }
+
     public static bool SelfTestRejectsRecoveryJunction()
     {
         var root = Path.Combine(Path.GetTempPath(), "controller-hub-recovery-junction-" + Guid.NewGuid().ToString("N"));
@@ -601,6 +731,32 @@ internal static class HidHideMask
     private static extern uint GetFinalPathNameByHandleW(
         Microsoft.Win32.SafeHandles.SafeFileHandle file, System.Text.StringBuilder filePath,
         uint filePathLength, uint flags);
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct SidAndAttributes
+    {
+        public IntPtr Sid;
+        public uint Attributes;
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    private static extern IntPtr GetCurrentProcess();
+
+    [System.Runtime.InteropServices.DllImport("advapi32.dll", SetLastError = true)]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool OpenProcessToken(
+        IntPtr processHandle, uint desiredAccess,
+        out Microsoft.Win32.SafeHandles.SafeAccessTokenHandle tokenHandle);
+
+    [System.Runtime.InteropServices.DllImport("advapi32.dll", SetLastError = true)]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool CreateRestrictedToken(
+        IntPtr existingTokenHandle, uint flags,
+        uint disableSidCount, IntPtr sidsToDisable,
+        uint deletePrivilegeCount, IntPtr privilegesToDelete,
+        uint restrictedSidCount, IntPtr sidsToRestrict,
+        out Microsoft.Win32.SafeHandles.SafeAccessTokenHandle newTokenHandle);
+
 
     public static void EnsureProtectedProgramFilesExecutable(string executablePath)
     {
