@@ -338,6 +338,7 @@ test('elevated operations require a protected per-machine installation', () => {
   // may normalize the embedded Rust raw-string source to CRLF.
   const programDataAclGuards = virtualOutput.slice(directoryGuardStart, protectDirectoryStart);
   const aclIntegrationScript = `$ErrorActionPreference = 'Stop'
+Import-Module Microsoft.PowerShell.Security -ErrorAction Stop
 ${programDataAclGuards}
 $testDirectory = Join-Path $env:TEMP ('controller-hub-programdata-acl-' + [Guid]::NewGuid().ToString('N'))
 [System.IO.Directory]::CreateDirectory($testDirectory) | Out-Null
@@ -380,7 +381,7 @@ finally {
     Remove-Item -LiteralPath $testDirectory -Force -Recurse -ErrorAction SilentlyContinue
 }`;
   if (process.platform === 'win32') {
-    const aclResult = spawnSync('powershell.exe', [
+    const aclResult = spawnSync('pwsh.exe', [
       '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', aclIntegrationScript,
     ], { encoding: 'utf8', timeout: 30000 });
     assert.equal(aclResult.status, 0,
