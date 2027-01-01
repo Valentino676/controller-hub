@@ -2,6 +2,13 @@
 
 #[cfg(windows)]
 fn relaunch_from_machine_install() -> Result<bool, String> {
+    // Source/debug launches are used by local development and must remain
+    // runnable without a pre-existing Program Files installation. Elevated
+    // helper entry points independently enforce the protected install identity.
+    if cfg!(debug_assertions) {
+        return Ok(false);
+    }
+
     use std::os::windows::process::CommandExt;
     use std::process::Command;
 
