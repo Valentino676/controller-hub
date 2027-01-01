@@ -460,14 +460,14 @@ try {
             $raceAcl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new(
                 $users, [System.Security.AccessControl.FileSystemRights]::FullControl,
                 [System.Security.AccessControl.AccessControlType]::Allow)) | Out-Null
-            Microsoft.PowerShell.Security\Set-Acl -LiteralPath $LiteralPath -AclObject $raceAcl
+            Microsoft.PowerShell.Security\\Set-Acl -LiteralPath $LiteralPath -AclObject $raceAcl
             return $false
         }
-        Microsoft.PowerShell.Management\Test-Path -LiteralPath $LiteralPath
+        Microsoft.PowerShell.Management\\Test-Path -LiteralPath $LiteralPath
     }
     $rejected = $false
     try { Protect-Directory $racePath } catch { $rejected = $true }
-    Remove-Item Function:\Test-Path -ErrorAction SilentlyContinue
+    Remove-Item Function:\\Test-Path -ErrorAction SilentlyContinue
     if (-not $script:programDataRaceInjected -or -not $rejected) {
         throw 'A directory created between the existence check and CreateDirectory was not rejected.'
     }
