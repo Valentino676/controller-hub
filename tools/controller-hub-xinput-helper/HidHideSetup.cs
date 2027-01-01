@@ -109,8 +109,11 @@ internal static class HidHideSetup
         // directory immediately before Process.Start; Program Files location alone
         // is not a trust decision.
         using var executableGuard = HidHideMask.OpenProtectedProgramFilesExecutable(executable);
+        var executableDirectory = Path.GetDirectoryName(Path.GetFullPath(executable))
+            ?? throw new InvalidOperationException("HidHideCLI-Verzeichnis konnte nicht aufgelöst werden.");
         var start = new ProcessStartInfo(executable)
         {
+            WorkingDirectory = executableDirectory,
             UseShellExecute = false,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
