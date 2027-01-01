@@ -50,8 +50,11 @@ internal static class HidHideSetup
         using var installerGuard = HidHideMask.OpenProtectedProgramFilesExecutable(installerPath);
         VerifyInstaller(installerGuard);
 
+        var installerDirectory = Path.GetDirectoryName(Path.GetFullPath(installerPath))
+            ?? throw new InvalidOperationException("HidHide-Installer-Verzeichnis konnte nicht aufgelöst werden.");
         var start = new ProcessStartInfo(installerPath)
         {
+            WorkingDirectory = installerDirectory,
             UseShellExecute = false,
             CreateNoWindow = true
         };
