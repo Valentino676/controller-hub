@@ -87,6 +87,10 @@ internal static class HidHideSetup
 
     private static void Run(string executable, params string[] arguments)
     {
+        // HidHideCLI is started elevated. Validate the executable and every parent
+        // directory immediately before Process.Start; Program Files location alone
+        // is not a trust decision.
+        HidHideMask.EnsureProtectedProgramFilesExecutable(executable);
         var start = new ProcessStartInfo(executable)
         {
             UseShellExecute = false,
