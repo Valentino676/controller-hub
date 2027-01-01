@@ -1067,6 +1067,17 @@ function Assert-NotReparseFile([string]$path) {
     }
 }
 
+function Normalize-WindowsPath([string]$path) {
+    $fullPath = [System.IO.Path]::GetFullPath($path)
+    if ($fullPath.StartsWith('\\?\UNC\', [System.StringComparison]::OrdinalIgnoreCase)) {
+        return '\\' + $fullPath.Substring(8)
+    }
+    if ($fullPath.StartsWith('\\?\', [System.StringComparison]::OrdinalIgnoreCase)) {
+        return $fullPath.Substring(4)
+    }
+    return $fullPath
+}
+
 function Open-TrustedSourcePath([string]$path, [string]$appPath) {
     $fullPath = Normalize-WindowsPath $path
     $fullAppPath = Normalize-WindowsPath $appPath
