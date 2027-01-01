@@ -1,7 +1,7 @@
 use serde::Serialize;
 
 /// The selected output route for a running game. Routing policy is separate
-/// from editable user profiles and is matched automatically by executable.
+/// from editable user profiles and resolved from explicit capability evidence.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum InputStrategy {
