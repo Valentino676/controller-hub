@@ -32,9 +32,7 @@ runs:
           foreach ($entry in $zip.Entries) {
             $entryName = $entry.FullName.Replace('\', '/')
             $segments = $entryName.Split('/')
-            $reservedWindowsName = $segments | Where-Object {
-              $_ -match '^(?i:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\..*)?$'
-            } | Select-Object -First 1
+            $reservedWindowsName = @($segments | Where-Object { $_ -match '^(?i:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\\..*)?$' } | Select-Object -First 1)
             $unsafeWindowsSegment = $segments | Where-Object { $_.EndsWith('.') -or $_.EndsWith(' ') } | Select-Object -First 1
             if ([string]::IsNullOrWhiteSpace($entryName) -or
                 $entryName.StartsWith('/') -or
