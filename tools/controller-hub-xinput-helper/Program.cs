@@ -9,6 +9,38 @@ using HIDMaestro;
 internal static class Program
 {
     private const int ReportLength = 64;
+    private const uint LoadLibrarySearchSystem32 = 0x00000800;
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct NativeXInputGamepad
+    {
+        public ushort Buttons;
+        public byte LeftTrigger;
+        public byte RightTrigger;
+        public short ThumbLX;
+        public short ThumbLY;
+        public short ThumbRX;
+        public short ThumbRY;
+    }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct NativeXInputState
+    {
+        public uint PacketNumber;
+        public NativeXInputGamepad Gamepad;
+    }
+
+    [System.Runtime.InteropServices.UnmanagedFunctionPointer(System.Runtime.InteropServices.CallingConvention.Winapi)]
+    private delegate uint XInputGetStateDelegate(uint userIndex, out NativeXInputState state);
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", EntryPoint = "LoadLibraryExW", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr LoadLibraryExW(string fileName, IntPtr file, uint flags);
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", EntryPoint = "GetProcAddress", CharSet = System.Runtime.InteropServices.CharSet.Ansi, SetLastError = true)]
+    private static extern IntPtr GetProcAddress(IntPtr module, string procedureName);
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", EntryPoint = "FreeLibrary", SetLastError = true)]
+    private static extern bool FreeLibrary(IntPtr module);
 
     private static string BuildPipePath(string pipeName) => @"\\.\pipe\" + pipeName;
 
@@ -768,10 +800,24 @@ internal static class Program
                     // fixed 64-byte size preserves framing on the bidirectional pipe.
                     if (report[0] == 0x7f)
                     {
-                        var configuration = Encoding.UTF8.GetString(report, 1, report.Length - 1).TrimEnd('\0');
+                        var configuration = Encoding.UTF8.GetString(report, 1, report.Length - 1).TrimEnd('\\0');
                         mapping = ParseMappingConfiguration(configuration, out var generation);
                         if (generation.HasValue)
                             WritePipeLine(pipe, $"CONFIG_APPLIED:{generation.Value}");
+                        continue;
+                    }
+                    if (report[0] == 0x7e)
+                    {
+                        var request = Encoding.UTF8.GetString(report, 1, report.Length - 1).TrimEnd('\\0');
+                        if (TryParseOutputProofRequest(request, out var proofGeneration))
+                        {
+                            var proof = RunVirtualOutputProof(controller.SubmitState, profile);
+                            WritePipeLine(pipe, $"OUTPUT_PROOF:{proofGeneration}:{proof}");
+                        }
+                        else
+                        {
+                            WritePipeLine(pipe, "ERROR:InvalidOutputProofRequest");
+                        }
                         continue;
                     }
 
@@ -1050,6 +1096,91 @@ internal static class Program
         Buttons = HMButton.None,
         Hat = HMHat.None
     };
+
+    private static bool TryParseOutputProofRequest(string request, out ulong generation)
+    {
+        generation = 0;
+        var parts = request.Split(':');
+        return parts.Length == 2 &&
+            parts[0] == "VERIFY_OUTPUT" &&
+            ulong.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out generation) &&
+            generation > 0;
+    }
+
+    // A manually requested challenge submits a short A/B/X sequence through
+    // this exact HIDMaestro controller instance and looks for the same sequence
+    // through Windows XInput. It never runs during ordinary startup or routing.
+    // The caller must only invoke it from a safe menu because the virtual pad
+    // briefly emits synthetic button presses.
+    private static string RunVirtualOutputProof(Action<HMGamepadState> submitState, HMProfile profile)
+    {
+        var module = LoadLibraryExW("xinput1_4.dll", IntPtr.Zero, LoadLibrarySearchSystem32);
+        if (module == IntPtr.Zero)
+            return "FAIL:xinput-api-unavailable";
+        try
+        {
+            var symbol = GetProcAddress(module, "XInputGetState");
+            if (symbol == IntPtr.Zero)
+                return "FAIL:xinput-api-unavailable";
+            var getState = System.Runtime.InteropServices.Marshal.GetDelegateForFunctionPointer<XInputGetStateDelegate>(symbol);
+            var candidateSlots = new HashSet<uint> { 0, 1, 2, 3 };
+            var challenge = new (byte FaceMask, ushort XInputButtons)[]
+            {
+                (0x20, 0x1000), // DualSense Cross -> XInput A
+                (0x40, 0x2000), // DualSense Circle -> XInput B
+                (0x10, 0x4000)  // DualSense Square -> XInput X
+            };
+            var mapping = new MappingConfiguration(0.08f, 0.08f, false, false);
+
+            try
+            {
+                submitState(NeutralState(profile));
+                System.Threading.Thread.Sleep(60);
+                foreach (var phase in challenge)
+                {
+                    var report = new byte[ReportLength];
+                    report[0] = 0x01;
+                    report[1] = report[2] = report[3] = report[4] = 128;
+                    report[8] = (byte)(0x08 | phase.FaceMask);
+                    var mapped = MapDualSenseReport(report, profile, mapping);
+                    if (!mapped.HasValue)
+                        return "FAIL:challenge-state-invalid";
+                    submitState(mapped.Value);
+
+                    var matchingSlots = new HashSet<uint>();
+                    var deadline = System.Diagnostics.Stopwatch.StartNew();
+                    while (deadline.ElapsedMilliseconds < 600)
+                    {
+                        for (uint slot = 0; slot < 4; slot++)
+                        {
+                            var result = getState(slot, out var state);
+                            if (result == 0 && state.Gamepad.Buttons == phase.XInputButtons &&
+                                state.Gamepad.LeftTrigger == 0 && state.Gamepad.RightTrigger == 0)
+                                matchingSlots.Add(slot);
+                        }
+                        if (matchingSlots.Count > 0) break;
+                        System.Threading.Thread.Sleep(10);
+                    }
+                    candidateSlots.IntersectWith(matchingSlots);
+                    if (candidateSlots.Count == 0)
+                        return "FAIL:challenge-not-observed";
+                }
+
+                if (candidateSlots.Count != 1)
+                    return "FAIL:multiple-xinput-slots-matched";
+                return "PASS:" + candidateSlots.Single().ToString(CultureInfo.InvariantCulture);
+            }
+            finally
+            {
+                // Always return the virtual pad to neutral, including timeout/error paths.
+                submitState(NeutralState(profile));
+            }
+        }
+        finally
+        {
+            FreeLibrary(module);
+        }
+    }
 
     private static bool TryParseXInputRumble(ReadOnlySpan<byte> payload, out byte leftMotor, out byte rightMotor)
     {
