@@ -197,6 +197,52 @@ internal static class HidHideMask
         }
     }
 
+    public static bool SelfTestReadHandleBlocksWriteDeleteAndRename()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "controller-hub-file-share-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        var path = Path.Combine(root, "guarded.bin");
+        var renamed = Path.Combine(root, "renamed.bin");
+        try
+        {
+            File.WriteAllBytes(path, new byte[] { 0x43, 0x48, 0x55, 0x42 });
+            using (var handle = CreateFileW(
+                path, 0x80000000, 0x00000001, IntPtr.Zero, 3, 0x00200000, IntPtr.Zero))
+            {
+                if (handle.IsInvalid) return false;
+                using var guard = new FileStream(handle, FileAccess.Read, 4096, isAsync: false);
+
+                var writeBlocked = false;
+                try
+                {
+                    using var writer = new FileStream(path, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
+                }
+                catch (IOException) { writeBlocked = true; }
+                catch (UnauthorizedAccessException) { writeBlocked = true; }
+
+                var deleteBlocked = false;
+                try { File.Delete(path); }
+                catch (IOException) { deleteBlocked = true; }
+                catch (UnauthorizedAccessException) { deleteBlocked = true; }
+
+                var renameBlocked = false;
+                try { File.Move(path, renamed); }
+                catch (IOException) { renameBlocked = true; }
+                catch (UnauthorizedAccessException) { renameBlocked = true; }
+
+                if (!writeBlocked || !deleteBlocked || !renameBlocked || !File.Exists(path) || File.Exists(renamed))
+                    return false;
+            }
+
+            File.Move(path, renamed);
+            return File.Exists(renamed);
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
+    }
+
     public static bool SelfTestRejectsRecoveryJunction()
     {
         var root = Path.Combine(Path.GetTempPath(), "controller-hub-recovery-junction-" + Guid.NewGuid().ToString("N"));
