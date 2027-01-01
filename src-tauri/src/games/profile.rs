@@ -193,13 +193,13 @@ mod tests {
     #[test]
     fn rejects_padded_profile_ids_and_executable_patterns() {
         let mut profile = sample();
-        profile.id = " gta-v".into();
+        profile.id = " sample-game".into();
         assert!(profile.validate().is_err());
 
         profile = sample();
-        profile.executable_names = vec![" GTA5.exe".into()];
+        profile.executable_names = vec![" sample-game.exe".into()];
         assert!(profile.validate().is_err());
-        profile.executable_names = vec!["GTA5.exe ".into()];
+        profile.executable_names = vec!["sample-game.exe ".into()];
         assert!(profile.validate().is_err());
     }
 

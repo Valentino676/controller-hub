@@ -1,6 +1,6 @@
 use serde::Serialize;
 
-/// The selected output route for a running game. This catalogue is separate
+/// The selected output route for a running game. Routing policy is separate
 /// from editable user profiles and is matched automatically by executable.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]

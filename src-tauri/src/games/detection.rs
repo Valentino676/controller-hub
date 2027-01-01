@@ -200,7 +200,7 @@ mod tests {
     #[test]
     fn matches_exact_executable_names_case_insensitively() {
         assert!(executable_matches("SAMPLE.exe", "sample.EXE"));
-        assert!(!executable_matches("GTA5.exe", "sample.EXE"));
+        assert!(!executable_matches("other-title.exe", "sample.EXE"));
     }
 
     #[test]
