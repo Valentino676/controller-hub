@@ -376,6 +376,12 @@ fn update_xinput_profile(
 
 #[cfg(feature = "xinput-compatibility")]
 #[tauri::command]
+fn verify_xinput_output(output: State<'_, VirtualOutputState>) -> Result<String, String> {
+    output.verify_output()
+}
+
+#[cfg(feature = "xinput-compatibility")]
+#[tauri::command]
 fn get_xinput_compatibility_status(output: State<'_, VirtualOutputState>) -> bool {
     output.is_running()
 }
@@ -1373,6 +1379,7 @@ pub fn run() {
         start_xinput_compatibility,
         stop_xinput_compatibility,
         get_xinput_compatibility_status,
+        verify_xinput_output,
         update_xinput_profile,
         get_hidhide_recovery_status,
         recover_hidhide_now,
