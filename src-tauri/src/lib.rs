@@ -225,10 +225,16 @@ async fn get_runtime_status(
 
 
 #[tauri::command]
-async fn get_input_environment_report() -> Result<controller::input_environment::InputEnvironmentReport, String> {
-    tauri::async_runtime::spawn_blocking(controller::input_environment::scan_process_advisories)
-        .await
-        .map_err(|error| format!("Input-Umgebungsprüfung fehlgeschlagen: {error}"))?
+async fn get_input_environment_report(
+    app: tauri::AppHandle,
+) -> Result<controller::input_environment::InputEnvironmentReport, String> {
+    let profiles = load_game_profiles(app).await?;
+    let tracked_executables = games::detection::tracked_executable_names(&profiles);
+    tauri::async_runtime::spawn_blocking(move || {
+        controller::input_environment::scan_process_advisories(tracked_executables)
+    })
+    .await
+    .map_err(|error| format!("Input-Umgebungsprüfung fehlgeschlagen: {error}"))?
 }
 
 #[tauri::command]
