@@ -866,11 +866,10 @@ function Protect-Directory([string]$path) {
             throw "Existing protected directory has an untrusted owner or ACL: $path"
         }
         Assert-NoUntrustedDirectoryWriters $path
-        # The path is already verified as admin-owned, non-reparse, and protected
-        # from inherited ACLs. Normalize stale explicit ACEs below instead of
-        # aborting recovery forever; the resulting ACL grants standard users
-        # read/execute only. Recovery files are independently owner/ACL checked
-        # before any state is trusted or modified.
+        # Existing directories with any untrusted write-capable ACE are rejected
+        # before ACL changes. We do not normalize a potentially attacker-writable
+        # directory in place because a concurrent writer could race that change.
+        # Recovery files are independently owner/ACL checked before use.
     } else {
         [System.IO.Directory]::CreateDirectory($path) | Out-Null
         $created = Get-Item -LiteralPath $path -Force
@@ -1409,11 +1408,10 @@ function Protect-Directory([string]$path) {
         if ($existingOwner -ne 'S-1-5-32-544' -or -not $existingAcl.AreAccessRulesProtected) {
             throw "Existing protected directory has an untrusted owner or ACL: $path"
         }
-        # The path is already verified as admin-owned, non-reparse, and protected
-        # from inherited ACLs. Normalize stale explicit ACEs below instead of
-        # aborting recovery forever; the resulting ACL grants standard users
-        # read/execute only. Recovery files are independently owner/ACL checked
-        # before any state is trusted or modified.
+        # Existing directories with any untrusted write-capable ACE are rejected
+        # before ACL changes. We do not normalize a potentially attacker-writable
+        # directory in place because a concurrent writer could race that change.
+        # Recovery files are independently owner/ACL checked before use.
     } else {
         [System.IO.Directory]::CreateDirectory($path) | Out-Null
         $created = Get-Item -LiteralPath $path -Force
@@ -1472,6 +1470,7 @@ function Protect-File([string]$path) {
 }
 
 $root = Split-Path -Parent $runtime
+Assert-TrustedDirectoryParent $root
 Protect-Directory $root
 Protect-Directory $runtime
 Protect-Directory $recovery
