@@ -370,3 +370,14 @@ test('startup relaunch selects only the exact matching stable or development ins
   assert.doesNotMatch(main, /starts_with\(/);
   assert.doesNotMatch(main, /expected_install_dir\.join\(file_name\)/);
 });
+
+
+test('HIDMaestro archive extraction rejects traversal, links, duplicates, and oversized payloads', () => {
+  const action = readFileSync(resolve('.github/actions/build-xinput-helper/action.yml'), 'utf8');
+  assert.match(action, /System\.IO\.Compression\.ZipFile\]::OpenRead/);
+  assert.match(action, /Split\('\/'\) -contains '\.\.'/);
+  assert.match(action, /unixType -eq 0xA000/);
+  assert.match(action, /HashSet\[string\]/);
+  assert.match(action, /totalUncompressedBytes -gt 200MB/);
+  assert.match(action, /Expand-Archive -Path \$archive -DestinationPath \$extract/);
+});
