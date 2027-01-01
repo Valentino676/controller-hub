@@ -279,10 +279,11 @@ test('elevated operations require a protected per-machine installation', () => {
   const verifyEnd = hidhideSetup.indexOf('private static void VerifyInstaller(Stream stream)', verifyStart);
   assert.ok(verifyStart >= 0 && verifyEnd > verifyStart, 'hash-only installer verification method must exist');
   const hashOnlyVerifier = hidhideSetup.slice(verifyStart, verifyEnd);
-  assert.match(hashOnlyVerifier, /new FileStream[\\s\\S]*FileShare\\.Read/);
-  assert.doesNotMatch(hashOnlyVerifier, /OpenProtectedProgramFilesExecutable/,
-    'hash-only CI verification must accept the temporary workspace; it does not launch the installer');
-  assert.match(hidhideSetup, /using var installerGuard = HidHideMask\\.OpenProtectedProgramFilesExecutable\\(installerPath\\)/,
+  assert.ok(hashOnlyVerifier.includes('new FileStream(') && hashOnlyVerifier.includes('FileShare.Read'),
+    'hash-only CI verification must read the staged artifact without requiring Program Files');
+  assert.ok(!hashOnlyVerifier.includes('OpenProtectedProgramFilesExecutable'),
+    'hash-only CI verification does not execute the installer');
+  assert.ok(hidhideSetup.includes('using var installerGuard = HidHideMask.OpenProtectedProgramFilesExecutable(installerPath)'),
     'the privileged installer launch must still pin a protected Program Files file handle');
   assert.match(hidhideSetup, /private static void Run\(string executable[\s\S]*?OpenProtectedProgramFilesExecutable\(executable\)/);
   assert.match(helper, /OpenProtectedProgramFilesExecutable/);
