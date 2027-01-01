@@ -301,6 +301,10 @@ test('elevated operations require a protected per-machine installation', () => {
     'both elevated helper staging paths must define the same trusted-source validation');
   assert.equal((virtualOutput.match(/\$sourceGuard = Open-TrustedSourcePath \$source \$app/g) || []).length, 2,
     'both elevated helper staging paths must validate and pin the source before staging');
+  assert.match(virtualOutput, /\$app = __APP__/,
+    'the second elevated command path must pass the installed executable path into source validation');
+  assert.match(virtualOutput, /\.replace\("__APP__", &escaped_app\)/,
+    'the installed executable path must be safely quoted into the elevated source guard');
   assert.equal((virtualOutput.match(/\$sourceGuard\.CopyTo\(\$stagedWriter\)/g) || []).length, 2,
     'both elevated helper staging paths must copy from the pinned source handle');
   assert.equal((virtualOutput.match(/\$sourceGuard\.Dispose\(\)/g) || []).length, 2,
