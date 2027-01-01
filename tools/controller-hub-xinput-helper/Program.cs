@@ -1642,6 +1642,8 @@ internal static class Program
             return Fail("Ein Programm kann unter einem schreib-/löschgeschützten Datei-Handle nicht zuverlässig gestartet werden.");
         if (!SelfTestPinnedHandleBlocksCrossProcessReplacement())
             return Fail("Ein zweiter Prozess konnte eine gepinnte Programmdatei schreiben, löschen oder umbenennen.");
+        if (!HidHideMask.SelfTestUnprivilegedTokenCannotSwapProtectedInstallDirectory())
+            return Fail("Ein nicht privilegierter Benutzer konnte das geschützte Installationsverzeichnis trotz gehaltenem Programmdatei-Handle ersetzen.");
         if (!HidHideMask.SelfTestRejectsRecoveryJunction())
             return Fail("HidHide-Recovery akzeptiert ein Junction-Ziel.");
         if (!HidHideMask.SelfTestRejectsOversizedRecoveryState())
