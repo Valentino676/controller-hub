@@ -381,22 +381,28 @@ try {
     try { Assert-NoUntrustedDirectoryWriters $testDirectory } catch { $rejected = $true }
     if (-not $rejected) { throw 'CreateDirectories was allowed without the explicit parent-only exception.' }
 
-    $acl.RemoveAccessRuleAll([System.Security.AccessControl.FileSystemAccessRule]::new(
-        $users, [System.Security.AccessControl.FileSystemRights]::FullControl,
-        [System.Security.AccessControl.AccessControlType]::Allow))
-    $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new(
+    # Build a fresh protected ACL rather than mutating the earlier adversarial
+    # fixture. RemoveAccessRuleAll can leave rights that were merged by Windows
+    # ACL canonicalization; a new descriptor makes this parent fixture exact.
+    $parentAcl = New-Object System.Security.AccessControl.DirectorySecurity
+    $parentAcl.SetAccessRuleProtection($true, $false)
+    $parentAcl.SetOwner($admins)
+    $parentAcl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new(
+        $admins, [System.Security.AccessControl.FileSystemRights]::FullControl,
+        [System.Security.AccessControl.AccessControlType]::Allow)) | Out-Null
+    $parentAcl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new(
         $users, [System.Security.AccessControl.FileSystemRights]::ReadAndExecute,
         [System.Security.AccessControl.AccessControlType]::Allow)) | Out-Null
-    $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new(
+    $parentAcl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new(
         $users, [System.Security.AccessControl.FileSystemRights]::CreateDirectories,
         [System.Security.AccessControl.AccessControlType]::Allow)) | Out-Null
-    $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new(
+    $parentAcl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new(
         $creatorOwner, [System.Security.AccessControl.FileSystemRights]::FullControl,
         [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit,
         [System.Security.AccessControl.PropagationFlags]::InheritOnly,
         [System.Security.AccessControl.AccessControlType]::Allow)) | Out-Null
-    Set-Acl -LiteralPath $testDirectory -AclObject $acl
-    Assert-NoUntrustedDirectoryWriters $testDirectory
+    Set-Acl -LiteralPath $testDirectory -AclObject $parentAcl
+    Assert-NoUntrustedDirectoryWriters $testDirectory -AllowCreateDirectories
     Assert-TrustedDirectoryParent (Join-Path $testDirectory 'ControllerHub')
     Write-Output 'PROGRAMDATA_PARENT_GUARD_FIXTURE_PASS'
 }
