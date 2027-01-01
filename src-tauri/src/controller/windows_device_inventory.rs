@@ -256,9 +256,17 @@ fn setupapi_virtual_bus_observations() -> Result<Vec<VirtualDeviceObservation>, 
             return Err(format!("Windows-Geräteinventar konnte nicht vollständig gelesen werden: {error}"));
         }
 
-        let service = device_property_strings(set, &mut data, SPDRP_SERVICE).join(" ").to_ascii_lowercase();
-        let hardware_ids = device_property_strings(set, &mut data, SPDRP_HARDWAREID).join(" ").to_ascii_lowercase();
-        let friendly_name = device_property_strings(set, &mut data, SPDRP_FRIENDLYNAME).join(" ");
+        let service = device_property_strings(set, &mut data, SPDRP_SERVICE)
+            .map_err(|error| format!("Gerätedienst für Instanz {index} konnte nicht gelesen werden: {error}"))?
+            .join(" ")
+            .to_ascii_lowercase();
+        let hardware_ids = device_property_strings(set, &mut data, SPDRP_HARDWAREID)
+            .map_err(|error| format!("Hardware-IDs für Instanz {index} konnten nicht gelesen werden: {error}"))?
+            .join(" ")
+            .to_ascii_lowercase();
+        let friendly_name = device_property_strings(set, &mut data, SPDRP_FRIENDLYNAME)
+            .map_err(|error| format!("Gerätename für Instanz {index} konnte nicht gelesen werden: {error}"))?
+            .join(" ");
 
         let observation = classify_virtual_bus(&service, &hardware_ids, &friendly_name);
         if let Some(item) = observation {
@@ -282,11 +290,19 @@ fn setupapi_virtual_bus_observations() -> Result<Vec<VirtualDeviceObservation>, 
     Ok(observations)
 }
 
-fn device_property_strings(set: *mut c_void, data: &mut DeviceInfoData, property: u32) -> Vec<String> {
+fn device_property_strings(
+    set: *mut c_void,
+    data: &mut DeviceInfoData,
+    property: u32,
+) -> Result<Vec<String>, String> {
+    const ERROR_INVALID_DATA: i32 = 13;
+    const ERROR_INSUFFICIENT_BUFFER: i32 = 122;
+    const MAX_PROPERTY_BYTES: usize = 64 * 1024;
+
     let mut buffer = vec![0u16; 4096];
     let mut required = 0u32;
     let mut reg_type = 0u32;
-    let ok = unsafe {
+    let mut ok = unsafe {
         SetupDiGetDeviceRegistryPropertyW(
             set,
             data,
@@ -297,12 +313,50 @@ fn device_property_strings(set: *mut c_void, data: &mut DeviceInfoData, property
             &mut required,
         )
     };
-    if ok == 0 || required as usize > buffer.len() * 2 {
-        return Vec::new();
+
+    if ok == 0 {
+        let error = std::io::Error::last_os_error();
+        // Missing optional registry properties are normal for many PnP nodes.
+        if error.raw_os_error() == Some(ERROR_INVALID_DATA) {
+            return Ok(Vec::new());
+        }
+        if error.raw_os_error() != Some(ERROR_INSUFFICIENT_BUFFER) {
+            return Err(error.to_string());
+        }
+        let required_bytes = required as usize;
+        if required_bytes == 0 || required_bytes > MAX_PROPERTY_BYTES {
+            return Err(format!("Geräteigenschaft überschreitet das Größenlimit ({required_bytes} Bytes)."));
+        }
+        buffer.resize((required_bytes + 1) / 2, 0);
+        required = 0;
+        reg_type = 0;
+        ok = unsafe {
+            SetupDiGetDeviceRegistryPropertyW(
+                set,
+                data,
+                property,
+                &mut reg_type,
+                buffer.as_mut_ptr() as *mut u8,
+                (buffer.len() * std::mem::size_of::<u16>()) as u32,
+                &mut required,
+            )
+        };
+        if ok == 0 {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
     }
+
+    if required as usize > buffer.len() * std::mem::size_of::<u16>() {
+        return Err("Windows lieferte eine inkonsistente Geräteigenschaftsgröße.".into());
+    }
+    if reg_type != 1 && reg_type != 7 {
+        return Err(format!("Unerwarteter Registry-Datentyp {reg_type} für Geräteigenschaft."));
+    }
+
+    let units = (required as usize / std::mem::size_of::<u16>()).min(buffer.len());
     let mut values = Vec::new();
     let mut start = 0usize;
-    for index in 0..buffer.len() {
+    for index in 0..units {
         if buffer[index] == 0 {
             if index > start {
                 values.push(String::from_utf16_lossy(&buffer[start..index]));
@@ -312,7 +366,7 @@ fn device_property_strings(set: *mut c_void, data: &mut DeviceInfoData, property
             start = index + 1;
         }
     }
-    values
+    Ok(values)
 }
 
 pub fn scan_virtual_controller_devices() -> Result<Vec<VirtualDeviceObservation>, String> {
