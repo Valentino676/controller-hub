@@ -3,7 +3,7 @@ name: Windows 11 validation
 on:
   workflow_dispatch:
   push:
-    branches: [dev, main, feature/universal-learning-engine, feature/learning-host-lifecycle, feature/hid-output-completion, feature/fivem-audio-telemetry-prototype, feature/fivem-enhanced-telemetry-haptics, feature/gta-legacy-vehicle-reference, feature/universal-controller-compatibility]
+    branches: [dev, main, feature/universal-learning-engine, feature/learning-host-lifecycle, feature/hid-output-completion, feature/fivem-audio-telemetry-prototype, feature/fivem-enhanced-telemetry-haptics, feature/gta-legacy-vehicle-reference, feature/universal-controller-compatibility, feature/universal-compatibility-engine-v2]
   pull_request:
     branches: [dev, main, feature/universal-learning-engine, feature/learning-host-lifecycle, feature/hid-output-completion, feature/fivem-enhanced-telemetry-haptics, feature/gta-legacy-vehicle-reference]
 
@@ -28,7 +28,7 @@ jobs:
           dotnet-version: 10.0.x
 
       - name: Build and verify the universal XInput helper
-        if: github.ref_name == 'dev' || github.base_ref == 'dev' || github.ref_name == 'feature/universal-controller-compatibility' || github.head_ref == 'feature/universal-controller-compatibility' || github.ref_name == 'feature/fivem-enhanced-telemetry-haptics' || github.base_ref == 'feature/fivem-enhanced-telemetry-haptics' || github.ref_name == 'feature/fivem-audio-telemetry-prototype' || github.ref_name == 'feature/gta-legacy-vehicle-reference'
+        if: github.ref_name == 'dev' || github.base_ref == 'dev' || github.ref_name == 'feature/universal-controller-compatibility' || github.head_ref == 'feature/universal-controller-compatibility' || github.ref_name == 'feature/universal-compatibility-engine-v2' || github.head_ref == 'feature/universal-compatibility-engine-v2' || github.ref_name == 'feature/fivem-enhanced-telemetry-haptics' || github.base_ref == 'feature/fivem-enhanced-telemetry-haptics' || github.ref_name == 'feature/fivem-audio-telemetry-prototype' || github.ref_name == 'feature/gta-legacy-vehicle-reference'
         uses: ./.github/actions/build-xinput-helper
 
       - uses: dtolnay/rust-toolchain@stable
@@ -54,7 +54,7 @@ jobs:
         run: npm run build
         env:
           VITE_FIVEM_ENABLED: ${{ (github.ref_name == 'feature/fivem-enhanced-telemetry-haptics' || github.base_ref == 'feature/fivem-enhanced-telemetry-haptics' || github.ref_name == 'feature/fivem-audio-telemetry-prototype' || github.ref_name == 'feature/gta-legacy-vehicle-reference') && 'true' || 'false' }}
-          VITE_XINPUT_ENABLED: ${{ (github.ref_name == 'dev' || github.base_ref == 'dev' || github.ref_name == 'feature/universal-controller-compatibility' || github.head_ref == 'feature/universal-controller-compatibility' || github.base_ref == 'feature/fivem-enhanced-telemetry-haptics' || github.ref_name == 'feature/fivem-audio-telemetry-prototype' || github.ref_name == 'feature/gta-legacy-vehicle-reference') && 'true' || 'false' }}
+          VITE_XINPUT_ENABLED: ${{ (github.ref_name == 'dev' || github.base_ref == 'dev' || github.ref_name == 'feature/universal-controller-compatibility' || github.head_ref == 'feature/universal-controller-compatibility' || github.ref_name == 'feature/universal-compatibility-engine-v2' || github.head_ref == 'feature/universal-compatibility-engine-v2' || github.base_ref == 'feature/fivem-enhanced-telemetry-haptics' || github.ref_name == 'feature/fivem-audio-telemetry-prototype' || github.ref_name == 'feature/gta-legacy-vehicle-reference') && 'true' || 'false' }}
 
       - name: Run Rust tests for all supported feature sets
         run: |
@@ -68,14 +68,14 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build universal controller compatibility Windows installer
-        if: github.head_ref == 'feature/universal-controller-compatibility' || github.ref_name == 'feature/universal-controller-compatibility'
+        if: github.head_ref == 'feature/universal-controller-compatibility' || github.ref_name == 'feature/universal-controller-compatibility' || github.head_ref == 'feature/universal-compatibility-engine-v2' || github.ref_name == 'feature/universal-compatibility-engine-v2'
         run: npm run tauri build -- --config src-tauri/tauri.compatibility-test.conf.json --features xinput-compatibility --bundles nsis
         env:
           VITE_XINPUT_ENABLED: "true"
           VITE_FIVEM_ENABLED: "false"
 
       - name: Upload universal controller compatibility installer
-        if: github.head_ref == 'feature/universal-controller-compatibility' || github.ref_name == 'feature/universal-controller-compatibility'
+        if: github.head_ref == 'feature/universal-controller-compatibility' || github.ref_name == 'feature/universal-controller-compatibility' || github.head_ref == 'feature/universal-compatibility-engine-v2' || github.ref_name == 'feature/universal-compatibility-engine-v2'
         uses: actions/upload-artifact@v4
         with:
           name: controller-hub-universal-compatibility-windows-x64

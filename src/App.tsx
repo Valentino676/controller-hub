@@ -50,6 +50,7 @@ type HidLatencyMetrics = {
   averagePipeWriteUs: number | null;
   maximumPipeWriteUs: number | null;
 };
+type DetectedApplication = { processId: number; executable: string; classification: "unknown_application"; controllerCapability: "unknown" };
 type GameProfile = {
   id: string; displayName: string; executableNames: string[];
   preferredStrategy: string; deadzoneLeft: number; deadzoneRight: number;
@@ -172,6 +173,7 @@ export default function App() {
   const [input, setInput] = useState<ControllerInput | null>(null);
   const [profiles, setProfiles] = useState<GameProfile[]>([]);
   const [activeGameProfile, setActiveGameProfile] = useState<GameProfile | null>(null);
+  const [detectedApplications, setDetectedApplications] = useState<DetectedApplication[]>([]);
   const [editingProfile, setEditingProfile] = useState<GameProfile | null>(null);
   const [runtimeError, setRuntimeError] = useState("");
   const [hardwareMessage, setHardwareMessage] = useState("");
@@ -181,6 +183,34 @@ export default function App() {
   const [compatibilitySettingsBusy, setCompatibilitySettingsBusy] = useState(false);
   const [compatibilityGame, setCompatibilityGame] = useState<string | null>(null);
   const [compatibilityMessage, setCompatibilityMessage] = useState("");
+  const [inputEnvironment, setInputEnvironment] = useState<{ scanComplete: boolean; observations: { name: string; executable: string; interpretation: string }[]; deviceScanComplete: boolean; deviceObservations: { name: string; evidence: string; confidence: string }[]; steamScanComplete: boolean; steamGames: { executable: string; steamParentChain: boolean; evidence: string; confidence: string }[]; notice: string } | null>(null);
+  const [inputEnvironmentBusy, setInputEnvironmentBusy] = useState(false);
+  const [outputProofBusy, setOutputProofBusy] = useState(false);
+  const [outputProofMessage, setOutputProofMessage] = useState("");
+  const verifyVirtualOutput = async () => {
+    if (!compatibilityRunning || outputProofBusy) return;
+    const accepted = window.confirm(
+      "Controller Hub sendet für weniger als zwei Sekunden eine kurze A/B/X-Testsequenz an den virtuellen Controller und prüft, ob dieselbe Sequenz über Windows XInput sichtbar wird. Bitte nur in einem sicheren Menü und nicht während aktiven Gameplays ausführen. Fortfahren?"
+    );
+    if (!accepted) return;
+    setOutputProofBusy(true);
+    setOutputProofMessage("Prüfe die OS-sichtbare virtuelle XInput-Ausgabe …");
+    try {
+      const result = await invoke<string>("verify_xinput_output");
+      setOutputProofMessage(result);
+    } catch (error) {
+      setOutputProofMessage("Virtuelle Ausgabe nicht bestätigt: " + String(error));
+    } finally {
+      setOutputProofBusy(false);
+    }
+  };
+  const refreshInputEnvironment = async () => {
+    if (inputEnvironmentBusy) return;
+    setInputEnvironmentBusy(true);
+    try { setInputEnvironment(await invoke<{ scanComplete: boolean; observations: { name: string; executable: string; interpretation: string }[]; deviceScanComplete: boolean; deviceObservations: { name: string; evidence: string; confidence: string }[]; steamScanComplete: boolean; steamGames: { executable: string; steamParentChain: boolean; evidence: string; confidence: string }[]; notice: string }>("get_input_environment_report")); }
+    catch (error) { setInputEnvironment({ scanComplete: false, observations: [], deviceScanComplete: false, deviceObservations: [], steamScanComplete: false, steamGames: [], notice: "Prüfung fehlgeschlagen: " + String(error) }); }
+    finally { setInputEnvironmentBusy(false); }
+  };
   const universalXInputEnabledRef = useRef(universalXInputEnabled);
   universalXInputEnabledRef.current = universalXInputEnabled;
   const compatibilitySettingsLoadedRef = useRef(false);
@@ -581,15 +611,14 @@ export default function App() {
     const refreshActiveGame = async () => {
       if (!compatibilitySettingsLoadedRef.current || gameDetectionBusy) return;
       gameDetectionBusy = true;
-      let profileQueryFailed = false;
       let compatibilityTargetQueryFailed = false;
+      let applicationQueryFailed = false;
       try {
-        const [profile, fiveMProcessId, controllerState, helperAlive, compatibilityTarget] = await Promise.all([
+        const [profile, fiveMProcessId, controllerState, helperAlive, compatibilityTarget, applications] = await Promise.all([
           // A profile-store or process-query failure must not abort the routing
           // decision. The independent compatibility query fails closed below.
           invoke<GameProfile | null>("get_running_game_profile").catch((error) => {
-            profileQueryFailed = true;
-            if (mounted) setProfileError("Spielprofil konnte nicht erkannt werden: " + String(error));
+            if (mounted) setProfileError("Optionales Spielprofil nicht verfügbar: " + String(error));
             return null;
           }),
           // FiveM telemetry is optional. A transient process-list failure must
@@ -609,6 +638,11 @@ export default function App() {
               if (mounted) setProfileError("Spielkontext konnte nicht zuverlässig geprüft werden: " + String(error));
               return null;
             }),
+          invoke<DetectedApplication[]>("get_running_applications").catch((error) => {
+            applicationQueryFailed = true;
+            if (mounted) setProfileError("Prozessübersicht konnte nicht zuverlässig gelesen werden: " + String(error));
+            return [];
+          }),
         ]);
         if (mounted) {
           const previouslyManaged = autoManagedSessionRef.current;
@@ -633,14 +667,14 @@ export default function App() {
           }
         }
         if (!mounted) return;
-        // A failed process/profile snapshot is not evidence that the game exited.
-        // Preserve the last confirmed profile and helper route until a complete
-        // snapshot is available; never publish a default/stale profile on error.
-        if (profileQueryFailed || compatibilityTargetQueryFailed) return;
+        // Profiles are optional settings and consent metadata only. Their
+        // absence/corruption cannot disable independent process discovery.
+        if (compatibilityTargetQueryFailed || applicationQueryFailed) return;
         setActiveGameProfile(profile);
+        setDetectedApplications(applications);
 
-        // Universal mode is system-wide and deliberately independent of a
-        // curated executable list. It stays ready for any XInput-capable game.
+        // Application discovery is profile-independent; controller capability
+        // is evaluated separately and unknown applications remain fail-closed.
         const universalMode = XINPUT_ENABLED && universalXInputEnabledRef.current;
         const usbDualSenseCount = controllerState.devices.filter((device) =>
           device.vendorId === 0x054c && (device.productId === 0x0ce6 || device.productId === 0x0df2)
@@ -650,7 +684,9 @@ export default function App() {
         // Never start system-wide XInput when multiple physical sources exist.
         const usbDualSenseConnected = usbDualSenseCount === 1;
         const nativeDualSenseGame = compatibilityTarget?.strategy === "native_dualsense";
-        const targetBlocksXInput = compatibilityTarget !== null &&
+        // Only positive runtime capability evidence can authorize automatic
+        // XInput. Saved profile preferences are not technical evidence.
+        const targetBlocksXInput = compatibilityTarget === null ||
           compatibilityTarget.strategy !== "xinput_compatibility";
         const shouldRunXInput = universalMode && !targetBlocksXInput && usbDualSenseConnected;
         if (compatibilitySettingsLoadedRef.current && shouldRunXInput) {
@@ -719,7 +755,7 @@ export default function App() {
           autoStartBlockedRef.current = false;
           autoStartedSessionRef.current = false;
           if (targetBlocksXInput && mounted) {
-            const detail = compatibilityTarget?.reason || "Die erkannte Spielkonfiguration ist nicht eindeutig.";
+            const detail = compatibilityTarget?.reason || "Kein unterstütztes Spiel eindeutig erkannt. Der virtuelle XInput-Controller bleibt deaktiviert.";
             setCompatibilityMessage(
               (nativeDualSenseGame
                 ? "Native DualSense-Unterstützung erkannt (" + compatibilityTarget?.executable + "). "
@@ -912,7 +948,7 @@ export default function App() {
   };
 
   const deleteProfile = async (profile: GameProfile) => {
-    if (profile.id === "gta-v" || profile.id === "steam") return;
+    if (profile.id === "steam") return;
     if (!window.confirm("Spielprofil „" + profile.displayName + "“ wirklich dauerhaft löschen?")) return;
     try {
       await invoke("delete_game_profile", { profileId: profile.id });
@@ -1218,6 +1254,22 @@ export default function App() {
               <div className="summary-meta"><span>AKKUSTAND</span><strong>{input?.batteryPercent != null ? input.batteryPercent + "%" : "—"}</strong></div>
               <div className={"summary-state " + (connected ? "online" : "")}><i />{connected ? "Aktiv" : "Wartet"}</div>
             </section>
+            <section className="tester-card" style={{ marginBottom: 22 }}>
+              <div className="tester-card-heading"><div><div className="console-eyebrow">KONFLIKT-CHECK</div><h2>Weitere Controller-Software</h2></div><div style={{ display: "flex", gap: 8 }}><button className="test-action" disabled={inputEnvironmentBusy} onClick={() => void refreshInputEnvironment()}>{inputEnvironmentBusy ? "Prüfe …" : "Prüfen"}</button><button className="test-action" disabled={!compatibilityRunning || outputProofBusy} onClick={() => void verifyVirtualOutput()}>{outputProofBusy ? "Teste …" : "Virtuelle Ausgabe testen"}</button></div></div>
+              <p className="tester-footnote">Erkennt laufende Begleitsoftware. Der manuelle Ausgabetest sendet kurz eine synthetische A/B/X-Sequenz und prüft deren Sichtbarkeit über Windows XInput. Nicht während aktiven Gameplays ausführen.</p>
+              {outputProofMessage ? <p className="tester-footnote">{outputProofMessage}</p> : null}
+              {inputEnvironment ? <>
+                <div className="console-eyebrow">LAUFENDE SOFTWARE</div>
+                {inputEnvironment.observations.length ? inputEnvironment.observations.map((item) => <div className="reference-status-line" key={item.executable}><span>{item.name}</span><strong>{item.interpretation}</strong></div>) : <p className="tester-footnote">Keine bekannte Begleitsoftware im Prozess-Snapshot erkannt.</p>}
+                <div className="console-eyebrow" style={{ marginTop: 16 }}>GERÄTE- UND XINPUT-API-HINWEISE</div>
+                {inputEnvironment.deviceObservations.length ? inputEnvironment.deviceObservations.map((item) => <div className="reference-status-line" key={item.name + item.evidence}><span>{item.name}</span><strong>{item.evidence} {item.confidence}</strong></div>) : <p className="tester-footnote">{inputEnvironment.deviceScanComplete ? "Keine bekannten virtuellen Gamepad-Geräte oder -Busse erkannt." : "Geräteprüfung nicht vollständig."}</p>}
+                <div className="console-eyebrow" style={{ marginTop: 16 }}>STEAM-SPIELZUORDNUNG</div>
+                {inputEnvironment.steamGames.length ? inputEnvironment.steamGames.map((game) => <div className="reference-status-line" key={game.executable}><span>{game.executable}</span><strong>{game.evidence} {game.confidence}</strong></div>) : <p className="tester-footnote">{inputEnvironment.steamScanComplete ? "Kein laufender Prozess aus deinen Spielprofilen konnte aktuell einem Steam-Prozess-Vorfahren zugeordnet werden." : "Steam-Prozesszuordnung nicht vollständig geprüft."}</p>}
+                <p className="tester-footnote">Steam-Startnachweis ist kein Nachweis für aktiviertes Steam Input. Controller Hub ändert deshalb nicht automatisch die XInput-Ausgabe.</p>
+                <p className="tester-footnote">{inputEnvironment.notice}</p>
+              </> : <p className="tester-footnote">Noch nicht geprüft. Starte die Prüfung, um bekannte Begleitsoftware zu erkennen.</p>}
+            </section>
+
             <div className="controller-tester-intro">
               <div><div className="console-eyebrow">LIVE-DIAGNOSE</div><h2>Controller-Tester</h2></div>
               <span className={"live-state " + (input ? "online" : "")}><i />{input ? "Signal empfangen" : "Warte auf Eingaben"}</span>
@@ -1524,12 +1576,10 @@ export default function App() {
                 <label className="profile-field">Spielprozesse (.exe, durch Komma getrennt)
                   <input value={editingProfile.executableNames.join(", ")} onChange={(event) => setEditingProfile({ ...editingProfile, executableNames: event.target.value.split(",").map((name) => name.trim()).filter(Boolean) })} />
                 </label>
-                <label className="profile-field">Bevorzugte Eingabestrategie
-                  <select value={editingProfile.preferredStrategy} onChange={(event) => setEditingProfile({ ...editingProfile, preferredStrategy: event.target.value })}>
-                    <option value="native_first">Native Unterstützung bevorzugen</option>
-                    <option value="compatibility">Kompatibilitätsmodus bevorzugen</option>
-                  </select>
-                </label>
+                <div className="profile-field">
+                  <strong>Optionale Profileinstellungen</strong>
+                  <span>Deadzone und Stick-Invertierung dienen der individuellen Abstimmung. Eine Profileinstellung ist kein technischer Kompatibilitätsnachweis und aktiviert niemals automatisch XInput.</span>
+                </div>
                 <div className="profile-editor-grid">
                   <label className="profile-field">Linke Deadzone
                     <input type="number" min="0" max="0.95" step="0.01" value={editingProfile.deadzoneLeft} onChange={(event) => setEditingProfile({ ...editingProfile, deadzoneLeft: Number(event.target.value) })} />
@@ -1565,9 +1615,9 @@ export default function App() {
                   <div className="profile-avatar"><Gamepad2 size={22} /></div>
                   <div className="profile-main"><strong>{profile.displayName}</strong><span>{profile.executableNames.join(" · ")}</span></div>
                   <div className="profile-meta"><span>DEADZONE</span><strong>{Math.round(profile.deadzoneLeft * 100)}%</strong></div>
-                  <span className="profile-native">{activeGameProfile?.id === profile.id ? "AKTIV" : profile.preferredStrategy === "native_first" ? "NATIVE FIRST" : "KOMPATIBILITÄT"}</span>
+                  <span className="profile-native">{activeGameProfile?.id === profile.id ? "AKTIV" : "OPTIONAL"}</span>
                   <button className="profile-edit-button" onClick={() => setEditingProfile({ ...profile, executableNames: [...profile.executableNames] })}>Bearbeiten</button>
-                  <button className="profile-edit-button" disabled={profile.id === "gta-v" || profile.id === "steam"} title={profile.id === "gta-v" || profile.id === "steam" ? "Integriertes Standardprofil" : "Profil löschen"} onClick={() => void deleteProfile(profile)}>Löschen</button>
+                  <button className="profile-edit-button" disabled={profile.id === "steam"} title={profile.id === "steam" ? "Integriertes Standardprofil" : "Profil löschen"} onClick={() => void deleteProfile(profile)}>Löschen</button>
                 </article>
               ))}
             </div>
@@ -1575,11 +1625,20 @@ export default function App() {
           </div>
         ) : active === "games" ? (
           <div className="console-page">
-            <div className="console-page-heading"><div className="console-eyebrow">CONTROLLER HUB / SPIELE</div><h1>Spiele</h1><p>Controller Hub überwacht laufende Prozesse und wählt das passende gespeicherte Profil.</p></div>
+            <div className="console-page-heading"><div className="console-eyebrow">CONTROLLER HUB / SPIELE</div><h1>Spiele</h1><p>Laufende Anwendungen werden unabhängig von gespeicherten Profilen erkannt. Profile enthalten nur optionale Einstellungen und Audio-Einwilligungen.</p></div>
             <div className="games-feature-card">
               <div className="games-feature-icon"><Gamepad2 size={42}/></div>
-              <div><div className="console-eyebrow">AUTOMATISCHE SPIELERKENNUNG</div><h2>{activeGameProfile ? activeGameProfile.displayName : "Kein unterstütztes Spiel erkannt"}</h2><p>{activeGameProfile ? "Aktives Profil · " + activeGameProfile.executableNames.join(", ") : "Sobald ein Spiel aus deinen Profilen gestartet wird, erscheint es hier automatisch."}</p></div>
-              <span className={activeGameProfile ? "channel-state" : "coming-label"}>{activeGameProfile ? "AKTIV" : "BEREIT"}</span>
+              <div><div className="console-eyebrow">PROFILUNABHÄNGIGE PROZESSERKENNUNG</div><h2>{detectedApplications.length > 0 ? detectedApplications.length + " laufende Anwendung(en) erkannt" : "Keine Anwendung im Prozess-Snapshot erkannt"}</h2><p>{activeGameProfile ? "Optionales Profil: " + activeGameProfile.displayName : "Controller-Fähigkeit wird separat bewertet; ohne technischen Nachweis bleibt XInput deaktiviert."}</p></div>
+              <span className={detectedApplications.length > 0 ? "channel-state" : "coming-label"}>{detectedApplications.length > 0 ? "ERKANNT" : "BEREIT"}</span>
+            </div>
+            <div className="profile-list">
+              {detectedApplications.slice(0, 40).map((application) => (
+                <article className="profile-row" key={application.processId}>
+                  <div className="profile-avatar"><Gamepad2 size={22}/></div>
+                  <div className="profile-main"><strong>{application.executable}</strong><span>PID {application.processId} · Prozess erkannt</span></div>
+                  <span className="profile-native">APP UNBEKANNT · INPUT UNBEKANNT</span>
+                </article>
+              ))}
             </div>
           </div>
         ) : active === "updates" ? (

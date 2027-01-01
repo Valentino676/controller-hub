@@ -223,6 +223,20 @@ async fn get_runtime_status(
     Ok(runtime_status_for_device_count(device_count))
 }
 
+
+#[tauri::command]
+async fn get_input_environment_report(
+    app: tauri::AppHandle,
+) -> Result<controller::input_environment::InputEnvironmentReport, String> {
+    let profiles = load_game_profiles(app).await?;
+    let tracked_executables = games::detection::tracked_executable_names(&profiles);
+    tauri::async_runtime::spawn_blocking(move || {
+        controller::input_environment::scan_process_advisories(tracked_executables)
+    })
+    .await
+    .map_err(|error| format!("Input-Umgebungsprüfung fehlgeschlagen: {error}"))?
+}
+
 #[tauri::command]
 async fn get_controller_state(
     service: State<'_, controller::ControllerService>,
@@ -358,6 +372,12 @@ fn update_xinput_profile(
     let profile = profile.unwrap_or_else(|| games::profile::default_profiles().remove(0));
     profile.validate().map_err(str::to_string)?;
     output.update_profile(&profile)
+}
+
+#[cfg(feature = "xinput-compatibility")]
+#[tauri::command]
+fn verify_xinput_output(output: State<'_, VirtualOutputState>) -> Result<String, String> {
+    output.verify_output()
 }
 
 #[cfg(feature = "xinput-compatibility")]
@@ -925,15 +945,17 @@ async fn is_fivem_running() -> Result<bool, String> {
 }
 
 #[tauri::command]
+async fn get_running_applications() -> Result<Vec<games::detection::DetectedApplication>, String> {
+    tauri::async_runtime::spawn_blocking(games::detection::detect_running_applications)
+        .await
+        .map_err(|error| format!("Laufende Anwendungen konnten nicht erfasst werden: {error}"))?
+}
+
+#[tauri::command]
 async fn get_running_compatibility_target(
-    app: tauri::AppHandle,
 ) -> Result<Option<games::compatibility::RunningCompatibilityTarget>, String> {
-    let profiles = get_game_profiles(app).await?;
     tauri::async_runtime::spawn_blocking(move || {
-        games::detection::detect_running_compatibility_target(
-            cfg!(feature = "xinput-compatibility"),
-            &profiles,
-        )
+        games::detection::detect_running_compatibility_target(cfg!(feature = "xinput-compatibility"))
     })
     .await
     .map_err(|error| format!("Automatische Controller-Kompatibilität konnte nicht geprüft werden: {error}"))?
@@ -1011,7 +1033,7 @@ async fn save_game_profile(
     #[cfg(target_os = "windows")]
     if let Some(monitor) = app.try_state::<games::process_lifecycle_adapter::ProcessLifecycleMonitor>() {
         monitor.update_executable_names(
-            profiles.iter().flat_map(|profile| profile.executable_names.iter().cloned()),
+            games::detection::tracked_executable_names(&profiles),
         );
     }
 
@@ -1045,7 +1067,7 @@ async fn delete_game_profile(
     #[cfg(target_os = "windows")]
     if let Some(monitor) = app.try_state::<games::process_lifecycle_adapter::ProcessLifecycleMonitor>() {
         monitor.update_executable_names(
-            profiles.iter().flat_map(|profile| profile.executable_names.iter().cloned()),
+            games::detection::tracked_executable_names(&profiles),
         );
     }
 
@@ -1265,12 +1287,10 @@ pub fn run() {
                     Vec::new()
                 }
             };
-            // Derive process-monitor targets from the same validated profile set
-            // given to the session coordinator. An empty set deliberately keeps
-            // automatic matching disabled when persistent configuration is rejected.
-            let executable_names = profiles.iter()
-                .flat_map(|profile| profile.executable_names.iter().cloned())
-                .collect::<Vec<_>>();
+            // Derive process-monitor targets exclusively from the validated profile
+            // set. Rejected user profiles disable automatic matching; no implicit
+            // title-specific executable mapping is activated as a fallback.
+            let executable_names = games::detection::tracked_executable_names(&profiles);
             let runtime = app.state::<std::sync::Arc<controller::game_event_runtime::GameEventRuntime>>()
                 .inner().clone();
 
@@ -1350,6 +1370,7 @@ pub fn run() {
         save_controller_compatibility_settings,
         get_runtime_status,
         get_controller_state,
+        get_input_environment_report,
         get_hid_latency_metrics,
         reset_hid_latency_metrics,
         get_controller_snapshot,
@@ -1360,6 +1381,7 @@ pub fn run() {
         start_xinput_compatibility,
         stop_xinput_compatibility,
         get_xinput_compatibility_status,
+        verify_xinput_output,
         update_xinput_profile,
         get_hidhide_recovery_status,
         recover_hidhide_now,
@@ -1371,6 +1393,7 @@ pub fn run() {
         delete_game_profile,
         set_game_audio_capture_consent,
         get_running_game_profile,
+        get_running_applications,
         get_running_compatibility_target,
         #[cfg(feature = "fivem-telemetry")]
         is_fivem_running,
@@ -1405,6 +1428,7 @@ pub fn run() {
         save_controller_compatibility_settings,
         get_runtime_status,
         get_controller_state,
+        get_input_environment_report,
         get_hid_latency_metrics,
         reset_hid_latency_metrics,
         get_controller_snapshot,
@@ -1416,6 +1440,7 @@ pub fn run() {
         delete_game_profile,
         set_game_audio_capture_consent,
         get_running_game_profile,
+        get_running_applications,
         get_running_compatibility_target,
         save_game_profile
     ]);

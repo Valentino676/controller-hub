@@ -22,13 +22,15 @@ test("XInput masking requires exactly one supported USB DualSense", async () => 
   assert.match(helper, /validate_single_usb_dualsense\(&controller_state\)\?/);
 });
 
-test("profile and controller query failures cannot bypass compatibility fail-closed routing", async () => {
+test("profile errors remain optional while controller and capability query failures stay fail-closed", async () => {
   const app = await read("src/App.tsx");
   assert.match(app, /get_running_game_profile"\)\.catch\(\(error\) =>/);
   assert.match(app, /get_controller_state"\)\.catch\(\(error\) => \(\{\s*devices: \[\],\s*input: null,/s);
   assert.match(app, /get_running_compatibility_target"[\s\S]*?\.catch\(\(error\) => \{/);
   assert.match(app, /compatibilityTargetQueryFailed = true/);
-  assert.match(app, /if \(profileQueryFailed \|\| compatibilityTargetQueryFailed\) return/);
+  assert.match(app, /applicationQueryFailed = true/);
+  assert.match(app, /if \(compatibilityTargetQueryFailed \|\| applicationQueryFailed\) return/);
+  assert.doesNotMatch(app, /profileQueryFailed/);
 });
 
 test("FiveM telemetry is stopped independently when its process exits", async () => {
@@ -89,4 +91,77 @@ test("signed updater checks for updates on startup without installing automatica
   assert.doesNotMatch(startupCheck[0], /installAvailableUpdate|downloadAndInstall/);
   assert.match(app, /await availableUpdate\.downloadAndInstall/);
   assert.match(app, /await relaunch\(\)/);
+});
+
+
+test("automatic XInput requires one explicitly verified running XInput target", async () => {
+  const app = await read("src/App.tsx");
+  assert.match(app, /const targetBlocksXInput = compatibilityTarget === null \|\|/);
+  assert.match(app, /compatibilityTarget\.strategy !== "xinput_compatibility"/);
+  assert.match(app, /const shouldRunXInput = universalMode && !targetBlocksXInput && usbDualSenseConnected/);
+});
+
+test("running application discovery is independent from optional saved profiles", async () => {
+  const detection = await read("src-tauri/src/games/detection.rs");
+  const processAdapter = await read("src-tauri/src/games/process_lifecycle_adapter.rs");
+  const lib = await read("src-tauri/src/lib.rs");
+  assert.match(detection, /pub fn detect_running_applications/);
+  assert.match(detection, /ApplicationClassification::UnknownApplication/);
+  assert.match(detection, /controller_capability: super::compatibility::CapabilityEvidence::Unknown/);
+  assert.match(processAdapter, /snapshot_process_candidates/);
+  assert.match(lib, /async fn get_running_applications/);
+  assert.match(lib, /async fn get_running_compatibility_target\(\s*\)/);
+  assert.doesNotMatch(detection, /profile_fallback_decision|ExplicitXInputConsent/);
+});
+
+test("profile deletion or corrupt profile storage cannot authorize or disable process discovery", async () => {
+  const lib = await read("src-tauri/src/lib.rs");
+  const app = await read("src/App.tsx");
+  const routeCommandStart = lib.indexOf("async fn get_running_compatibility_target");
+  assert.notEqual(routeCommandStart, -1, "profile-independent compatibility routing command must exist");
+  const nextCommandStart = lib.indexOf("#[tauri::command]", routeCommandStart + 1);
+  const routeCommand = lib.slice(
+    routeCommandStart,
+    nextCommandStart === -1 ? lib.length : nextCommandStart,
+  );
+  assert.match(routeCommand, /detect_running_compatibility_target/);
+  assert.doesNotMatch(routeCommand, /get_game_profiles|load_game_profiles/);
+  assert.match(app, /Profile enthalten nur optionale Einstellungen und Audio-Einwilligungen/);
+  assert.doesNotMatch(app, /profileQueryFailed/);
+});
+
+test("unknown applications and multiple running applications fail closed without technical evidence", async () => {
+  const detection = await read("src-tauri/src/games/detection.rs");
+  const compatibility = await read("src-tauri/src/games/compatibility.rs");
+  assert.match(detection, /unknown_application_never_gets_automatic_xinput_without_technical_evidence/);
+  assert.match(detection, /multiple_running_applications_fail_closed/);
+  assert.doesNotMatch(compatibility, /ExplicitXInputConsent/);
+  assert.match(compatibility, /CapabilityEvidence::Unknown/);
+});
+
+
+test("profiles contain optional tuning and audio consent, never automatic XInput authorization", async () => {
+  const compatibility = await read("src-tauri/src/games/compatibility.rs");
+  const detection = await read("src-tauri/src/games/detection.rs");
+  const app = await read("src/App.tsx");
+  assert.match(compatibility, /pub enum CapabilityEvidence/);
+  assert.doesNotMatch(compatibility, /ExplicitXInputConsent/);
+  assert.match(compatibility, /VerifiedNativeDualSense/);
+  assert.match(compatibility, /VerifiedGenericGamepad/);
+  assert.match(compatibility, /process identity alone cannot prove/);
+  assert.doesNotMatch(detection, /profile_fallback_decision|ExplicitXInputConsent/);
+  assert.match(app, /Eine Profileinstellung ist kein technischer Kompatibilitätsnachweis/);
+  assert.match(app, /Audio-Analyse für dieses Spiel erlauben/);
+});
+
+
+test("compatibility validation installer stays on the signed dev channel without producing updater artifacts", async () => {
+  const validator = await read("scripts/validate-updater-config.mjs");
+  const compatibilityConfig = JSON.parse(await read("src-tauri/tauri.compatibility-test.conf.json"));
+  assert.match(validator, /tauri\.compatibility-test\.conf\.json/);
+  assert.match(validator, /compatibilityTest\.bundle\?\.createUpdaterArtifacts !== false/);
+  assert.match(validator, /compatibilityTestEndpoints\[0\] !== devEndpoints\[0\]/);
+  assert.equal(compatibilityConfig.bundle.createUpdaterArtifacts, false);
+  assert.equal(compatibilityConfig.plugins.updater.requireSignedVersion, true);
+  assert.equal(compatibilityConfig.plugins.updater.endpoints[0], "https://github.com/Valentino676/controller-hub/releases/download/dev/latest.json");
 });
