@@ -1393,6 +1393,7 @@ pub fn run() {
         delete_game_profile,
         set_game_audio_capture_consent,
         get_running_game_profile,
+        get_running_applications,
         get_running_compatibility_target,
         #[cfg(feature = "fivem-telemetry")]
         is_fivem_running,
