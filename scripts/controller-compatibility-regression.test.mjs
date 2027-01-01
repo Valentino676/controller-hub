@@ -127,3 +127,15 @@ test("compatibility decisions distinguish verified API evidence from explicit us
   assert.match(app, /Virtuelle XInput-Kompatibilität erlauben/);
   assert.doesNotMatch(app, /profile\.id === "gta-v"/);
 });
+
+
+test("compatibility validation installer stays on the signed dev channel without producing updater artifacts", async () => {
+  const validator = await read("scripts/validate-updater-config.mjs");
+  const compatibilityConfig = JSON.parse(await read("src-tauri/tauri.compatibility-test.conf.json"));
+  assert.match(validator, /tauri\.compatibility-test\.conf\.json/);
+  assert.match(validator, /compatibilityTest\.bundle\?\.createUpdaterArtifacts !== false/);
+  assert.match(validator, /compatibilityTestEndpoints\[0\] !== devEndpoints\[0\]/);
+  assert.equal(compatibilityConfig.bundle.createUpdaterArtifacts, false);
+  assert.equal(compatibilityConfig.plugins.updater.requireSignedVersion, true);
+  assert.equal(compatibilityConfig.plugins.updater.endpoints[0], "https://github.com/Valentino676/controller-hub/releases/download/dev/latest.json");
+});
