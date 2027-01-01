@@ -554,7 +554,8 @@ if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))
             $startInfo.UserName = $testUser
             $startInfo.Domain = $env:COMPUTERNAME
             $startInfo.Password = $credential.Password
-            $startInfo.LoadUserProfile = $true
+            # The fixture does not need a profile hive. Avoid LOGON_WITH_PROFILE so
+            # CreateProcessWithLogonW only has to create the standard-user process.
             $startInfo.UseShellExecute = $false
             $startInfo.WorkingDirectory = $env:SystemRoot
             foreach ($argument in @('-NoProfile', '-NonInteractive', '-EncodedCommand', $encoded)) {
