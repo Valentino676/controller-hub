@@ -346,7 +346,7 @@ test('elevated operations require a protected per-machine installation', () => {
     protectDirectoryStart > parentGuardStart,
     'production ProgramData ACL guard function declarations must be present in order');
   const protectDirectoryEnd = virtualOutput.indexOf(
-    'function Normalize-WindowsPath([string]$path) {', protectDirectoryStart);
+    '$root = Split-Path -Parent $runtime', protectDirectoryStart);
   assert.ok(protectDirectoryEnd > protectDirectoryStart,
     'initial staging Protect-Directory function must be present');
   // Include Protect-Directory itself: the integration fixture calls the
