@@ -838,8 +838,22 @@ function Protect-Directory([string]$path) {
     Set-Acl -LiteralPath $path -AclObject $acl
 
     $verified = Get-Item -LiteralPath $path -Force
-    if (($verified.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
-        throw "Protected directory changed into a reparse point: $path"
+    $verifiedAcl = Get-Acl -LiteralPath $path
+    $verifiedOwner = $verifiedAcl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+    if (($verified.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0 -or
+        $verifiedOwner -ne 'S-1-5-32-544' -or
+        -not $verifiedAcl.AreAccessRulesProtected) {
+        throw "Protected directory failed its post-ACL owner/reparse validation: $path"
+    }
+    foreach ($rule in $verifiedAcl.Access) {
+        $sid = $rule.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value
+        if ($rule.AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Allow -and
+            $sid -notin @('S-1-5-32-544', 'S-1-5-18', 'S-1-5-32-545') -and
+            ($rule.FileSystemRights -band [System.Security.AccessControl.FileSystemRights]::Write -or
+             $rule.FileSystemRights -band [System.Security.AccessControl.FileSystemRights]::Modify -or
+             $rule.FileSystemRights -band [System.Security.AccessControl.FileSystemRights]::FullControl)) {
+            throw "Protected directory retains an untrusted write ACE: $path"
+        }
     }
 }
 
@@ -1391,11 +1405,24 @@ foreach ($path in @($resultFile, $stdoutFile, $stderrFile, $staged)) {
 
 Copy-Item -LiteralPath $source -Destination $staged
 Protect-File $staged
-$sourceHash = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
-$stagedHash = (Get-FileHash -LiteralPath $staged -Algorithm SHA256).Hash
-if ($sourceHash -ne $stagedHash) { throw 'Elevated helper staging hash mismatch.' }
+# Hold a read-only, no-write/no-delete handle from the final hash check through
+# process creation. The protected runtime ACL is the primary boundary; this
+# handle closes the remaining staged-image replacement window.
+$stagedGuard = [System.IO.File]::Open(
+    $staged,
+    [System.IO.FileMode]::Open,
+    [System.IO.FileAccess]::Read,
+    [System.IO.FileShare]::Read)
+try {
+    $sourceHash = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
+    $stagedHash = (Get-FileHash -LiteralPath $staged -Algorithm SHA256).Hash
+    if ($sourceHash -ne $stagedHash) { throw 'Elevated helper staging hash mismatch.' }
 
-$helperProcess = Start-Process -FilePath $staged -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput $stdoutFile -RedirectStandardError $stderrFile
+    $helperProcess = Start-Process -FilePath $staged -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput $stdoutFile -RedirectStandardError $stderrFile
+}
+finally {
+    $stagedGuard.Dispose()
+}
 $utf8Strict = [System.Text.UTF8Encoding]::new($false, $true)
 $helperStdout = if (Test-Path -LiteralPath $stdoutFile) { [System.IO.File]::ReadAllText($stdoutFile, $utf8Strict) } else { '' }
 $helperStderr = if (Test-Path -LiteralPath $stderrFile) { [System.IO.File]::ReadAllText($stderrFile, $utf8Strict) } else { '' }
