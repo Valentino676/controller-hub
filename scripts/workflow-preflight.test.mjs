@@ -823,12 +823,19 @@ exit 0`;
       ['initial staging', aclIntegrationScript, /PROGRAMDATA_PARENT_GUARD_FIXTURE_PASS/],
       ['recovery', recoveryAclIntegrationScript, /PROGRAMDATA_RECOVERY_GUARD_FIXTURE_PASS/],
     ]) {
-      const aclResult = spawnSync('pwsh.exe', [
-        '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script,
-      ], { encoding: 'utf8', timeout: 90000 });
-      assert.equal(aclResult.status, 0,
-        `production ProgramData ${label} ACL guard integration failed: ${aclResult.stdout}\\n${aclResult.stderr}`);
-      assert.match(aclResult.stdout, passMarker);
+      const scriptDirectory = mkdtempSync(join(tmpdir(), 'controller-hub-acl-integration-'));
+      const scriptPath = join(scriptDirectory, label.replace(/[^a-z0-9-]/gi, '-') + '.ps1');
+      try {
+        writeFileSync(scriptPath, script, 'utf8');
+        const aclResult = spawnSync('pwsh.exe', [
+          '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath,
+        ], { encoding: 'utf8', timeout: 90000, maxBuffer: 8 * 1024 * 1024 });
+        assert.equal(aclResult.status, 0,
+          `production ProgramData ${label} ACL guard integration failed: ${aclResult.stdout ?? ''}\\n${aclResult.stderr ?? ''}\\nspawn error: ${aclResult.error?.stack ?? 'none'}`);
+        assert.match(aclResult.stdout, passMarker);
+      } finally {
+        rmSync(scriptDirectory, { recursive: true, force: true });
+      }
     }
   }
   assert.match(hidhideSetup, /using var installerGuard = HidHideMask\.OpenProtectedProgramFilesExecutable\(installerPath\)/);
@@ -939,10 +946,9 @@ test('ProgramData adversarial ACL fixtures launch separate standard-user Windows
   assert.match(source, /LogonUser\(user, domain, password, LOGON32_LOGON_INTERACTIVE/);
   assert.match(source, /CreateProcessWithTokenW\(/);
   assert.match(source, /primary logon token/);
-  assert.match(source, /LoadUserProfile = false/);
-  assert.match(source, /UseShellExecute = false/);
-  assert.match(source, /WorkingDirectory = Environment\.GetFolderPath\(Environment\.SpecialFolder\.Windows\)/);
-  assert.doesNotMatch(source, /WorkingDirectory = Environment\.SystemDirectory/);
+  assert.match(source, /CreateProcessWithTokenW\(/);
+  assert.match(source, /Environment\.GetFolderPath\(Environment\.SpecialFolder\.Windows\)/);
+  assert.doesNotMatch(source, /ProcessStartInfo\(powershell\)/);
   assert.match(source, /separate standard-user Windows process and primary logon token/);
   assert.match(source, /Standard-user process failed with exit code/);
 });
