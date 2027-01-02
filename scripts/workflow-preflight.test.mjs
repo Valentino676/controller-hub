@@ -534,22 +534,17 @@ try {
         $netExitCode = $LASTEXITCODE
         if ($netExitCode -ne 0) { throw "Could not create the temporary standard-user account (exit $netExitCode): $($netOutput -join ' ')" }
         $userCreated = $true
-        $credential = [System.Management.Automation.PSCredential]::new("$env:COMPUTERNAME\$testUser", (ConvertTo-SecureString $testPassword -AsPlainText -Force))
-        # Launch real PowerShell child processes with a primary token for the
-        # temporary local standard account. This is intentionally not thread
-        # impersonation: ACL decisions are made by a separate Windows process.
-        # Use Task Scheduler's password logon instead of Process.Start(user/password).
-        # GitHub-hosted Windows runners reject both ProcessStartInfo and native
-        # CreateProcessWithLogonW for this local-account fixture with ERROR_INVALID_PARAMETER.
+        # Run every adversarial operation as a separate Windows scheduled task.
+        # Register-ScheduledTask's -User/-Password parameter set creates a real
+        # password-logon token; -Principal cannot be combined with -Password.
         $script:standardUserTaskPrefix = 'ControllerHubAcl-' + [Guid]::NewGuid().ToString('N')
         function Start-StandardUserProcess([string]$encodedCommand) {
             $taskName = $script:standardUserTaskPrefix + '-' + [Guid]::NewGuid().ToString('N')
             $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
             $action = New-ScheduledTaskAction -Execute $powershell -Argument (
                 '-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand ' + $encodedCommand)
-            $principal = New-ScheduledTaskPrincipal -UserId "$env:COMPUTERNAME\$testUser" -LogonType Password -RunLevel Limited
             $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 2) -MultipleInstances IgnoreNew
-            Register-ScheduledTask -TaskName $taskName -Action $action -Principal $principal -Settings $settings -Password $testPassword -Force | Out-Null
+            Register-ScheduledTask -TaskName $taskName -Action $action -User "$env:COMPUTERNAME\$testUser" -Password $testPassword -RunLevel Limited -Settings $settings -Force | Out-Null
             Start-ScheduledTask -TaskName $taskName
             return $taskName
         }
@@ -584,16 +579,16 @@ try {
         function Start-StandardUserDirectoryCreate([string]$targetPath) {
             $safePath = $targetPath.Replace("'", "''")
             $encoded = New-StandardUserCommand "try { [IO.Directory]::CreateDirectory('$safePath') | Out-Null; exit 0 } catch { exit 5 }"
-            return [ControllerHubAclFixtureIdentity]::Start($testUser, $env:COMPUTERNAME, $testPassword, $encoded)
+            return Start-StandardUserProcess $encoded
         }
-        function Wait-StandardUserDirectoryCreate([string]$process) {
-            return [ControllerHubAclFixtureIdentity]::Wait($process)
+        function Wait-StandardUserDirectoryCreate([string]$taskName) {
+            return Wait-StandardUserProcess $taskName
         }
         function Test-StandardUserCanCreateChild([string]$targetPath) {
             $safePath = $targetPath.Replace("'", "''")
             $encoded = New-StandardUserCommand "try { [IO.Directory]::CreateDirectory('$safePath') | Out-Null; exit 0 } catch { exit 5 }"
-            $process = [ControllerHubAclFixtureIdentity]::Start($testUser, $env:COMPUTERNAME, $testPassword, $encoded)
-            return ([ControllerHubAclFixtureIdentity]::Wait($process) -eq 0)
+            $taskName = Start-StandardUserProcess $encoded
+            return ((Wait-StandardUserProcess $taskName) -eq 0)
         }
         Assert-TrustedDirectoryParent $programDataTarget
         Invoke-StandardUserDirectoryCreate $programDataTarget
@@ -840,11 +835,11 @@ test('startup relaunch selects only the exact matching stable or development ins
 
 test('ProgramData adversarial ACL fixtures launch separate standard-user scheduled tasks', () => {
   const source = readFileSync(resolve('scripts/workflow-preflight.test.mjs'), 'utf8');
-  assert.match(source, /Register-ScheduledTask[\s\S]*?-Password \$testPassword/);
-  assert.match(source, /New-ScheduledTaskPrincipal[\s\S]*?-LogonType Password[\s\S]*?-RunLevel Limited/);
+  assert.match(source, /Register-ScheduledTask[\s\S]*?-User "\$env:COMPUTERNAME\\\$testUser"[\s\S]*?-Password \$testPassword[\s\S]*?-RunLevel Limited/);
+  assert.doesNotMatch(source, /New-ScheduledTaskPrincipal/);
   assert.match(source, /Start-ScheduledTask/);
   assert.match(source, /Get-ScheduledTaskInfo/);
-  assert.doesNotMatch(source, /ProcessStartInfo\(powershell\)|CreateProcessWithLogonW/);
+  assert.doesNotMatch(source, /ControllerHubAclFixtureIdentity|ProcessStartInfo\(powershell\)/);
   assert.match(source, /separate standard-user scheduled tasks/);
   assert.match(source, /Standard-user scheduled task did not finish/);
 });
