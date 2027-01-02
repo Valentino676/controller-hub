@@ -41,41 +41,70 @@ Write-Output "INSTALLED_APP=$app"
 Write-Output "INSTALLED_HELPER=$installedHelper"
 Write-Output "HELPER_SHA256=$installedHash"
 
-$adminsSid = 'S-1-5-32-544'
-$untrustedSids = @('S-1-5-32-545', 'S-1-5-11', 'S-1-1-0')
+$trustedWriterSids = @(
+    'S-1-5-32-544', # BUILTIN\Administrators
+    'S-1-5-18',     # NT AUTHORITY\SYSTEM
+    'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464' # TrustedInstaller
+)
 $writeMask = [int64](
     [System.Security.AccessControl.FileSystemRights]::WriteData -bor
     [System.Security.AccessControl.FileSystemRights]::AppendData -bor
     [System.Security.AccessControl.FileSystemRights]::WriteAttributes -bor
     [System.Security.AccessControl.FileSystemRights]::WriteExtendedAttributes -bor
+    [System.Security.AccessControl.FileSystemRights]::CreateFiles -bor
+    [System.Security.AccessControl.FileSystemRights]::CreateDirectories -bor
     [System.Security.AccessControl.FileSystemRights]::ChangePermissions -bor
     [System.Security.AccessControl.FileSystemRights]::TakeOwnership -bor
     [System.Security.AccessControl.FileSystemRights]::Delete -bor
     [System.Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles
 )
-foreach ($path in @($installRoot, $app, $installedHelper)) {
+$pathsToVerify = @($programFiles, $installRoot, $app, $installedHelper)
+$resourceDirectory = Join-Path $installRoot 'resources'
+if (Test-Path -LiteralPath $resourceDirectory -PathType Container) {
+    $pathsToVerify += $resourceDirectory
+}
+foreach ($path in $pathsToVerify | Select-Object -Unique) {
+    $item = Get-Item -LiteralPath $path -Force
+    if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+        throw "Installed path unexpectedly resolves to a junction or symbolic link: $path"
+    }
     $acl = Get-Acl -LiteralPath $path
     $owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
-    if ($owner -notin @($adminsSid, 'S-1-5-18')) {
+    if ($owner -notin $trustedWriterSids) {
         throw "Installed path has an untrusted owner ($owner): $path"
     }
     $writers = $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) |
         Where-Object {
             $_.AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Allow -and
-            $_.IdentityReference.Value -in $untrustedSids -and
+            $_.IdentityReference.Value -notin $trustedWriterSids -and
             (([int64]$_.FileSystemRights -band $writeMask) -ne 0)
         }
-    if ($writers) { throw "Untrusted principal has a write-capable ACE on installed path: $path" }
+    if ($writers) {
+        $identities = ($writers | ForEach-Object { $_.IdentityReference.Value } | Sort-Object -Unique) -join ', '
+        throw "Untrusted principal has a write-capable ACE ($identities) on installed path: $path"
+    }
 }
 Write-Output 'INSTALLED_ACL_CHECK_PASS'
 
 $process = Start-Process -FilePath $app -PassThru
-Start-Sleep -Seconds 12
-$process.Refresh()
-if ($process.HasExited) {
-    throw "Installed Controller Hub exited during startup with code $($process.ExitCode)."
+$startupDeadline = [DateTime]::UtcNow.AddSeconds(30)
+$windowReady = $false
+do {
+    Start-Sleep -Milliseconds 500
+    $process.Refresh()
+    if ($process.HasExited) {
+        throw "Installed Controller Hub exited during startup with code $($process.ExitCode)."
+    }
+    if ($process.MainWindowHandle -ne [IntPtr]::Zero -and
+        $process.MainWindowTitle -eq 'Controller Hub') {
+        $windowReady = $true
+        break
+    }
+} while ([DateTime]::UtcNow -lt $startupDeadline)
+if (-not $windowReady) {
+    throw "Installed Controller Hub process remained alive but did not expose its expected main window. PID=$($process.Id); title='$($process.MainWindowTitle)'; handle=$($process.MainWindowHandle)"
 }
-Write-Output "INSTALLED_APP_START_PASS PID=$($process.Id)"
+Write-Output "INSTALLED_APP_START_PASS PID=$($process.Id) TITLE=$($process.MainWindowTitle)"
 if (-not $process.CloseMainWindow()) {
     Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
 } elseif (-not $process.WaitForExit(10000)) {
