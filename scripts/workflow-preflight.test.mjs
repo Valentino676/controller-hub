@@ -535,8 +535,8 @@ try {
         if ($netExitCode -ne 0) { throw "Could not create the temporary standard-user account (exit $netExitCode): $($netOutput -join ' ')" }
         $userCreated = $true
         # Run every adversarial operation as a separate Windows scheduled task.
-        # Register-ScheduledTask's -User/-Password parameter set creates a real
-        # password-logon token; the principal-object parameter set is incompatible with -Password.
+        # The credential parameter set creates a real password-logon token; the
+        # principal-object parameter set cannot be combined with a password.
         $script:standardUserTaskPrefix = 'ControllerHubAcl-' + [Guid]::NewGuid().ToString('N')
         function Start-StandardUserProcess([string]$encodedCommand) {
             $taskName = $script:standardUserTaskPrefix + '-' + [Guid]::NewGuid().ToString('N')
@@ -556,13 +556,23 @@ try {
                 $info = Get-ScheduledTaskInfo -TaskName $taskName -ErrorAction Stop
                 if ($task.State -ne 'Running' -and $info.LastRunTime -gt [DateTime]::MinValue) {
                     $result = [int]$info.LastTaskResult
-                    Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
-                    return $result
+                    # Task Scheduler uses 0x41303 while a newly registered task
+                    # has not actually started. Do not mistake that scheduler
+                    # status for the standard-user process exit code.
+                    if ($result -ne 267011) {
+                        Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
+                        return $result
+                    }
                 }
             } while ([DateTime]::UtcNow -lt $deadline)
+            $task = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+            $info = Get-ScheduledTaskInfo -TaskName $taskName -ErrorAction SilentlyContinue
+            $state = if ($task) { $task.State } else { 'missing' }
+            $lastRun = if ($info) { $info.LastRunTime.ToString('o') } else { 'unavailable' }
+            $lastResult = if ($info) { [int]$info.LastTaskResult } else { -1 }
             Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
             Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
-            throw "Standard-user scheduled task did not finish: $taskName"
+            throw "Standard-user scheduled task did not finish: $taskName (state=$state, lastRun=$lastRun, lastResult=$lastResult)"
         }
         function New-StandardUserCommand([string]$body) {
             $script = '$identity = [Security.Principal.WindowsIdentity]::GetCurrent(); $principal = [Security.Principal.WindowsPrincipal]::new($identity); if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { exit 90 }; ' + $body
