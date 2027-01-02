@@ -633,8 +633,11 @@ public static class ControllerHubAclFixtureIdentity
                     user, domain, password, 0, powershell, commandLine,
                     CREATE_UNICODE_ENVIRONMENT, IntPtr.Zero, workingDirectory,
                     ref startup, out processInfo))
+            {
+                var error = Marshal.GetLastWin32Error();
                 throw new System.ComponentModel.Win32Exception(
-                    Marshal.GetLastWin32Error(), "CreateProcessWithLogonW failed for the temporary local standard account.");
+                    error, "CreateProcessWithLogonW failed for the temporary local standard account (Win32 " + error + ").");
+            }
 
             CloseHandle(processInfo.hThread);
             lock (ProcessHandles) ProcessHandles.Add(processInfo.dwProcessId, processInfo.hProcess);
@@ -945,9 +948,9 @@ test('startup relaunch selects only the exact matching stable or development ins
 test('ProgramData adversarial ACL fixtures launch separate standard-user Windows processes', () => {
   const source = readFileSync(resolve('scripts/workflow-preflight.test.mjs'), 'utf8');
   assert.match(source, /LogonUser\(user, domain, password, LOGON32_LOGON_INTERACTIVE/);
-  assert.match(source, /CreateProcessWithTokenW\(/);
-  assert.match(source, /primary logon token/);
-  assert.match(source, /CreateProcessWithTokenW\(/);
+  assert.match(source, /CreateProcessWithLogonW\(/);
+  assert.match(source, /separate standard-user Windows process/);
+  assert.match(source, /CreateProcessWithLogonW\(/);
   assert.match(source, /Environment\.GetFolderPath\(Environment\.SpecialFolder\.Windows\)/);
   assert.doesNotMatch(source, /ProcessStartInfo\(powershell\)/);
   assert.match(source, /separate standard-user Windows process and primary logon token/);
