@@ -592,8 +592,8 @@ public static class ControllerHubAclFixtureIdentity
         int dwLogonType, int dwLogonProvider, out SafeAccessTokenHandle phToken);
 
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern bool CreateProcessWithTokenW(
-        SafeAccessTokenHandle hToken, uint dwLogonFlags,
+    private static extern bool CreateProcessWithLogonW(
+        string user, string domain, string password, uint dwLogonFlags,
         string lpApplicationName, StringBuilder lpCommandLine,
         uint dwCreationFlags, IntPtr lpEnvironment, string lpCurrentDirectory,
         ref STARTUPINFO lpStartupInfo, out PROCESS_INFORMATION lpProcessInformation);
@@ -629,11 +629,12 @@ public static class ControllerHubAclFixtureIdentity
                 "\"" + powershell + "\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " + encodedCommand);
             var workingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
 
-            if (!CreateProcessWithTokenW(
-                    token, 0, powershell, commandLine, CREATE_UNICODE_ENVIRONMENT,
-                    IntPtr.Zero, workingDirectory, ref startup, out processInfo))
+            if (!CreateProcessWithLogonW(
+                    user, domain, password, 0, powershell, commandLine,
+                    CREATE_UNICODE_ENVIRONMENT, IntPtr.Zero, workingDirectory,
+                    ref startup, out processInfo))
                 throw new System.ComponentModel.Win32Exception(
-                    Marshal.GetLastWin32Error(), "CreateProcessWithTokenW failed for the temporary local standard account.");
+                    Marshal.GetLastWin32Error(), "CreateProcessWithLogonW failed for the temporary local standard account.");
 
             CloseHandle(processInfo.hThread);
             lock (ProcessHandles) ProcessHandles.Add(processInfo.dwProcessId, processInfo.hProcess);
