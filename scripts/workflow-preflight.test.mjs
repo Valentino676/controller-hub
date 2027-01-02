@@ -542,7 +542,7 @@ try {
             "$env:COMPUTERNAME\$testUser", $secureTestPassword)
         function Start-StandardUserProcess([string]$encodedCommand) {
             $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-            return Start-Process -FilePath $powershell -Credential $script:standardUserCredential -LoadUserProfile -ArgumentList @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', $encodedCommand) -PassThru;
+            return Start-Process -FilePath $powershell -Credential $script:standardUserCredential -ArgumentList @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', $encodedCommand) -PassThru;
         }
         function Wait-StandardUserProcess([System.Diagnostics.Process]$process) {
             if (-not $process.WaitForExit(90000)) {
@@ -834,7 +834,8 @@ test('ProgramData adversarial ACL fixtures launch separate standard-user Windows
   const launcher = source.slice(launcherStart, waiterStart);
   const waiter = source.slice(waiterStart, commandStart);
   assert.match(launcher, /Start-Process -FilePath \$powershell -Credential \$script:standardUserCredential/);
-  assert.match(launcher, /-LoadUserProfile[\s\S]*?-PassThru/);
+  assert.match(launcher, /-Credential \$script:standardUserCredential[\s\S]*?-PassThru/);
+  assert.doesNotMatch(launcher, /-LoadUserProfile/);
   assert.doesNotMatch(launcher, /-Verb\s+RunAs|Register-ScheduledTask/);
   assert.match(waiter, /WaitForExit\(90000\)/);
   assert.match(waiter, /Kill\(\$true\)/);
