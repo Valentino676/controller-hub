@@ -607,6 +607,7 @@ internal static class Program
         Console.OutputEncoding = new System.Text.UTF8Encoding(false);
         Console.InputEncoding = new System.Text.UTF8Encoding(false);
         if (args.Length == 2 && args[0] == "--pipe-self-test-client") return RunPipeSelfTestClient(args[1]);
+        if (args.Length == 3 && args[0] == "--file-lock-attack-client") return RunFileLockAttackClient(args[1], args[2]);
         if (args.Length == 1 && args[0] == "--self-test") return RunSelfTests();
         if (args.Length == 2 && args[0] == "--install-driver" && !string.IsNullOrWhiteSpace(args[1]))
             return InstallDriverOnly(args[1]);
@@ -890,7 +891,7 @@ internal static class Program
             // location and every parent ACL/reparse boundary before hashing
             // and launching it; a caller-supplied path must not cross the UAC
             // boundary from a user-writable directory.
-            HidHideMask.EnsureControllerHubAppPathIsProtected(installerPath);
+            HidHideMask.EnsureProtectedProgramFilesExecutable(installerPath);
             var result = HidHideSetup.Install(installerPath);
             Console.WriteLine(result);
             return result.Contains("Neustart", StringComparison.OrdinalIgnoreCase) ? 3010 : 0;
@@ -923,7 +924,7 @@ internal static class Program
             var fullUninstallerPath = Path.GetFullPath(uninstallerPath);
             if (!fullUninstallerPath.StartsWith(resourceRoot, StringComparison.OrdinalIgnoreCase))
                 throw new UnauthorizedAccessException("HIDMaestro-Uninstaller muss aus dem geschützten Controller-Hub-Ressourcenordner stammen.");
-            HidHideMask.EnsureControllerHubAppPathIsProtected(fullUninstallerPath);
+            HidHideMask.EnsureProtectedProgramFilesExecutable(fullUninstallerPath);
 
             var installerDirectory = Path.GetDirectoryName(fullUninstallerPath)
                 ?? throw new InvalidOperationException("Uninstaller-Verzeichnis ist ungültig.");
@@ -933,6 +934,9 @@ internal static class Program
                 (File.GetAttributes(expected) & FileAttributes.ReparsePoint) != 0)
                 throw new InvalidOperationException("HIDMaestro-Uninstaller ist ungültig oder nicht vertrauenswürdig.");
 
+            // Pin the validated uninstaller file object against write/delete
+            // replacement until Windows has created the child process.
+            using var uninstallerGuard = HidHideMask.OpenProtectedProgramFilesExecutable(expected);
             using var process = Process.Start(new ProcessStartInfo
             {
                 FileName = expected,
@@ -1535,6 +1539,89 @@ internal static class Program
         finally { if (!child.HasExited) child.Kill(entireProcessTree: true); }
     }
 
+    private static int RunFileLockAttackClient(string path, string renamedPath)
+    {
+        var writeBlocked = false;
+        try
+        {
+            using var writer = new FileStream(
+                path, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
+            writer.WriteByte(0x58);
+            writer.Flush();
+        }
+        catch (IOException) { writeBlocked = true; }
+        catch (UnauthorizedAccessException) { writeBlocked = true; }
+
+        var deleteBlocked = false;
+        try { File.Delete(path); }
+        catch (IOException) { deleteBlocked = true; }
+        catch (UnauthorizedAccessException) { deleteBlocked = true; }
+
+        var renameBlocked = false;
+        try { File.Move(path, renamedPath); }
+        catch (IOException) { renameBlocked = true; }
+        catch (UnauthorizedAccessException) { renameBlocked = true; }
+
+        return writeBlocked && deleteBlocked && renameBlocked &&
+            File.Exists(path) && !File.Exists(renamedPath) ? 0 : 1;
+    }
+
+    public static bool SelfTestPinnedHandleBlocksCrossProcessReplacement()
+    {
+        var root = Path.Combine(
+            Path.GetTempPath(),
+            "controller-hub-cross-process-lock-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        var path = Path.Combine(root, "pinned.exe");
+        var renamedPath = Path.Combine(root, "replaced.exe");
+        try
+        {
+            File.Copy(Path.Combine(Environment.SystemDirectory, "cmd.exe"), path);
+            // FileShare.Read denies write and delete sharing from every process
+            // while this guard is held. The production launch path additionally
+            // uses CreateFileW with FILE_FLAG_OPEN_REPARSE_POINT in HidHideMask.
+            using var guard = new FileStream(
+                path, FileMode.Open, FileAccess.Read, FileShare.Read);
+
+            var executable = Environment.ProcessPath
+                ?? throw new InvalidOperationException("Current process path is unavailable.");
+            using var child = new Process();
+            child.StartInfo = new ProcessStartInfo(executable)
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WorkingDirectory = root
+            };
+            if (string.Equals(
+                    Path.GetFileNameWithoutExtension(executable),
+                    "dotnet",
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                var helperAssembly = Path.Combine(AppContext.BaseDirectory, "ControllerHubInputBridge.dll");
+                if (!File.Exists(helperAssembly)) return false;
+                child.StartInfo.ArgumentList.Add(helperAssembly);
+            }
+            child.StartInfo.ArgumentList.Add("--file-lock-attack-client");
+            child.StartInfo.ArgumentList.Add(path);
+            child.StartInfo.ArgumentList.Add(renamedPath);
+            if (!child.Start()) return false;
+            if (!child.WaitForExit(15000))
+            {
+                try { child.Kill(entireProcessTree: true); } catch { }
+                return false;
+            }
+            return child.ExitCode == 0 && File.Exists(path) && !File.Exists(renamedPath);
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
+    }
+
     private static int RunSelfTests()
     {
         if (!HidHideMask.SelfTestCorruptRecoveryState())
@@ -1545,6 +1632,20 @@ internal static class Program
             return Fail("HidHide-ACL-Prüfung klassifiziert reine Lese-/Ausführungsrechte fälschlich als Schreibzugriff.");
         if (!HidHideMask.SelfTestRejectsUnprotectedRecoveryDirectory())
             return Fail("HidHide-Recovery akzeptiert ein ungeschütztes Verzeichnis.");
+        if (!HidHideMask.SelfTestRecoveryAclRejectsUntrustedWriters())
+            return Fail("HidHide-Recovery-ACL-Prüfung erkennt untrusted Schreibrechte nicht korrekt.");
+        if (!HidHideMask.SelfTestRecoveryDirectoryAclUsesRealWindowsAcl())
+            return Fail("Echte Windows-Recovery-ACL lehnt untrusted Schreibrechte nicht ab oder akzeptiert zulässige Leserechte nicht.");
+        if (!HidHideMask.SelfTestReadHandleBlocksWriteDeleteAndRename())
+            return Fail("Ein gehaltener Read-Handle blockiert Schreib-, Lösch- und Umbenennungszugriffe nicht zuverlässig.");
+        if (!HidHideMask.SelfTestPinnedExecutableCanStart())
+            return Fail("Ein Programm kann unter einem schreib-/löschgeschützten Datei-Handle nicht zuverlässig gestartet werden.");
+        if (!SelfTestPinnedHandleBlocksCrossProcessReplacement())
+            return Fail("Ein zweiter Prozess konnte eine gepinnte Programmdatei schreiben, löschen oder umbenennen.");
+        if (!HidHideMask.SelfTestUnprivilegedTokenCannotSwapProtectedInstallDirectory())
+            return Fail("Ein nicht privilegierter Benutzer konnte das geschützte Installationsverzeichnis trotz gehaltenem Programmdatei-Handle ersetzen.");
+        if (!HidHideMask.SelfTestRejectsRecoveryJunction())
+            return Fail("HidHide-Recovery akzeptiert ein Junction-Ziel.");
         if (!HidHideMask.SelfTestRejectsOversizedRecoveryState())
             return Fail("HidHide-Recovery akzeptiert einen übergroßen Datensatz.");
         if (!HidHideMask.SelfTestRejectsUnprotectedAppPath())

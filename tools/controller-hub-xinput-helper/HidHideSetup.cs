@@ -12,7 +12,19 @@ internal static class HidHideSetup
         if (!File.Exists(installerPath))
             throw new FileNotFoundException("Der mitgelieferte HidHide-Installer fehlt.", installerPath);
 
-        using var stream = File.OpenRead(installerPath);
+        // This command is also used by CI to verify the downloaded vendor
+        // artifact before it is placed in Program Files. Hash verification does
+        // not execute the file and must therefore accept a temporary workspace
+        // path; the privileged Install path below independently enforces the
+        // protected Program Files location and pins the file handle to launch.
+        using var stream = new FileStream(
+            installerPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+        VerifyInstaller(stream);
+    }
+
+    private static void VerifyInstaller(Stream stream)
+    {
+        stream.Position = 0;
         var actual = Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();
         if (!CryptographicOperations.FixedTimeEquals(
                 Convert.FromHexString(actual), Convert.FromHexString(ExpectedSha256)))
@@ -33,10 +45,16 @@ internal static class HidHideSetup
             return "HidHide ist bereits installiert und der Filtertreiber antwortet. Controller Hub verwendet die vorhandene Installation.";
         }
 
-        VerifyInstaller(installerPath);
+        // Keep the validated file object locked against replacement/deletion
+        // from hash verification through process creation.
+        using var installerGuard = HidHideMask.OpenProtectedProgramFilesExecutable(installerPath);
+        VerifyInstaller(installerGuard);
 
+        var installerDirectory = Path.GetDirectoryName(Path.GetFullPath(installerPath))
+            ?? throw new InvalidOperationException("HidHide-Installer-Verzeichnis konnte nicht aufgelöst werden.");
         var start = new ProcessStartInfo(installerPath)
         {
+            WorkingDirectory = installerDirectory,
             UseShellExecute = false,
             CreateNoWindow = true
         };
@@ -87,8 +105,15 @@ internal static class HidHideSetup
 
     private static void Run(string executable, params string[] arguments)
     {
+        // HidHideCLI is started elevated. Validate the executable and every parent
+        // directory immediately before Process.Start; Program Files location alone
+        // is not a trust decision.
+        using var executableGuard = HidHideMask.OpenProtectedProgramFilesExecutable(executable);
+        var executableDirectory = Path.GetDirectoryName(Path.GetFullPath(executable))
+            ?? throw new InvalidOperationException("HidHideCLI-Verzeichnis konnte nicht aufgelöst werden.");
         var start = new ProcessStartInfo(executable)
         {
+            WorkingDirectory = executableDirectory,
             UseShellExecute = false,
             RedirectStandardOutput = true,
             RedirectStandardError = true,

@@ -38,6 +38,110 @@ internal static class HidHideMask
     private static bool HasWritePermissions(FileSystemRights rights) =>
         (rights & UntrustedWriteRights) != 0;
 
+    private static bool HasUntrustedWriteAce(IEnumerable<FileSystemAccessRule> rules)
+    {
+        var trustedWriters = new HashSet<SecurityIdentifier>
+        {
+            new(WellKnownSidType.BuiltinAdministratorsSid, null),
+            new(WellKnownSidType.LocalSystemSid, null),
+            new SecurityIdentifier("S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464")
+        };
+        return rules.Any(rule =>
+            rule.AccessControlType == AccessControlType.Allow &&
+            rule.IdentityReference is SecurityIdentifier sid &&
+            !trustedWriters.Contains(sid) &&
+            HasWritePermissions(rule.FileSystemRights));
+    }
+
+    public static bool SelfTestRecoveryAclRejectsUntrustedWriters()
+    {
+        var users = new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null);
+        var admins = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+        var userWrite = new FileSystemAccessRule(users, FileSystemRights.WriteData,
+            AccessControlType.Allow);
+        var userRead = new FileSystemAccessRule(users, FileSystemRights.ReadAndExecute,
+            AccessControlType.Allow);
+        var adminWrite = new FileSystemAccessRule(admins, FileSystemRights.FullControl,
+            AccessControlType.Allow);
+        return HasUntrustedWriteAce(new[] { userWrite }) &&
+            !HasUntrustedWriteAce(new[] { userRead, adminWrite });
+    }
+
+    public static bool SelfTestRecoveryDirectoryAclUsesRealWindowsAcl()
+    {
+        var directory = Path.Combine(
+            Path.GetTempPath(),
+            "controller-hub-real-recovery-acl-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            var administrators = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+            var system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+            var users = new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null);
+            var security = new DirectorySecurity();
+            security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+            security.SetOwner(administrators);
+            security.AddAccessRule(new FileSystemAccessRule(
+                administrators, FileSystemRights.FullControl,
+                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+                PropagationFlags.None, AccessControlType.Allow));
+            security.AddAccessRule(new FileSystemAccessRule(
+                system, FileSystemRights.FullControl,
+                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+                PropagationFlags.None, AccessControlType.Allow));
+            security.AddAccessRule(new FileSystemAccessRule(
+                users, FileSystemRights.WriteData, AccessControlType.Allow));
+            new DirectoryInfo(directory).SetAccessControl(security);
+
+            var rejectedUntrustedWriter = false;
+            try
+            {
+                EnsureRecoveryDirectoryIsProtected(directory);
+            }
+            catch (InvalidOperationException)
+            {
+                rejectedUntrustedWriter = true;
+            }
+            if (!rejectedUntrustedWriter) return false;
+
+            security.RemoveAccessRuleAll(new FileSystemAccessRule(
+                users, FileSystemRights.WriteData, AccessControlType.Allow));
+            security.AddAccessRule(new FileSystemAccessRule(
+                users, FileSystemRights.ReadAndExecute, AccessControlType.Allow));
+            new DirectoryInfo(directory).SetAccessControl(security);
+
+            EnsureRecoveryDirectoryIsProtected(directory);
+            return true;
+        }
+        catch
+        {
+            // A runner that cannot create and read back a real protected ACL
+            // must fail this integration test rather than silently skip it.
+            return false;
+        }
+        finally
+        {
+            try { Directory.Delete(directory, recursive: true); } catch { }
+        }
+    }
+
+    private static bool IsTrustedInstallOwner(SecurityIdentifier owner)
+    {
+        var administrators = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+        var system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+        var trustedInstaller = new SecurityIdentifier("S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464");
+        return owner.Equals(administrators) || owner.Equals(system) || owner.Equals(trustedInstaller);
+    }
+
+    public static bool SelfTestInstallOwnerValidationRejectsUntrustedOwners()
+    {
+        var user = new SecurityIdentifier("S-1-5-21-1-2-3-1001");
+        return !IsTrustedInstallOwner(user) &&
+            IsTrustedInstallOwner(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null)) &&
+            IsTrustedInstallOwner(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null)) &&
+            IsTrustedInstallOwner(new SecurityIdentifier("S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"));
+    }
+
     public static bool SelfTestWritePermissionMaskIgnoresReadOnlyRights() =>
         !HasWritePermissions(FileSystemRights.Read) &&
         !HasWritePermissions(FileSystemRights.ReadAndExecute) &&
@@ -94,21 +198,11 @@ internal static class HidHideMask
         if (owner is null || !owner.Equals(administrators))
             throw new InvalidOperationException("HidHide-Recovery-Verzeichnis gehört nicht der lokalen Administratorgruppe.");
 
-        var trustedWriters = new HashSet<SecurityIdentifier>
-        {
-            new(WellKnownSidType.BuiltinAdministratorsSid, null),
-            new(WellKnownSidType.LocalSystemSid, null),
-            new SecurityIdentifier("S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464")
-        };
-        foreach (FileSystemAccessRule rule in security.GetAccessRules(true, true, typeof(SecurityIdentifier)))
-        {
-            if (rule.AccessControlType == AccessControlType.Allow &&
-                rule.IdentityReference is SecurityIdentifier sid &&
-                !trustedWriters.Contains(sid) &&
-                HasWritePermissions(rule.FileSystemRights))
-                throw new InvalidOperationException(
-                    "HidHide-Recovery-Verzeichnis erlaubt einem normalen Benutzer Schreibzugriff.");
-        }
+        var rules = security.GetAccessRules(true, true, typeof(SecurityIdentifier))
+            .Cast<FileSystemAccessRule>();
+        if (HasUntrustedWriteAce(rules))
+            throw new InvalidOperationException(
+                "HidHide-Recovery-Verzeichnis erlaubt einem normalen Benutzer Schreibzugriff.");
     }
 
     public static bool SelfTestRejectsOversizedRecoveryState()
@@ -147,7 +241,7 @@ internal static class HidHideMask
             File.WriteAllBytes(path, new byte[] { 0x4d, 0x5a });
             try
             {
-                EnsureControllerHubAppPathIsProtected(path);
+                using var guard = OpenProtectedProgramFilesExecutable(path);
                 return false;
             }
             catch (InvalidOperationException)
@@ -158,6 +252,267 @@ internal static class HidHideMask
         finally
         {
             try { File.Delete(path); } catch { }
+        }
+    }
+
+    public static bool SelfTestReadHandleBlocksWriteDeleteAndRename()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "controller-hub-file-share-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        var path = Path.Combine(root, "guarded.bin");
+        var renamed = Path.Combine(root, "renamed.bin");
+        try
+        {
+            File.WriteAllBytes(path, new byte[] { 0x43, 0x48, 0x55, 0x42 });
+            using (var handle = CreateFileW(
+                path, 0x80000000, 0x00000001, IntPtr.Zero, 3, 0x00200000, IntPtr.Zero))
+            {
+                if (handle.IsInvalid) return false;
+                using var guard = new FileStream(handle, FileAccess.Read, 4096, isAsync: false);
+
+                var writeBlocked = false;
+                try
+                {
+                    using var writer = new FileStream(path, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
+                }
+                catch (IOException) { writeBlocked = true; }
+                catch (UnauthorizedAccessException) { writeBlocked = true; }
+
+                var deleteBlocked = false;
+                try { File.Delete(path); }
+                catch (IOException) { deleteBlocked = true; }
+                catch (UnauthorizedAccessException) { deleteBlocked = true; }
+
+                var renameBlocked = false;
+                try { File.Move(path, renamed); }
+                catch (IOException) { renameBlocked = true; }
+                catch (UnauthorizedAccessException) { renameBlocked = true; }
+
+                if (!writeBlocked || !deleteBlocked || !renameBlocked || !File.Exists(path) || File.Exists(renamed))
+                    return false;
+            }
+
+            File.Move(path, renamed);
+            return File.Exists(renamed);
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
+    }
+
+    public static bool SelfTestPinnedExecutableCanStart()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "controller-hub-pinned-launch-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        var executable = Path.Combine(root, "cmd.exe");
+        try
+        {
+            var systemCommandProcessor = Path.Combine(Environment.SystemDirectory, "cmd.exe");
+            File.Copy(systemCommandProcessor, executable);
+            using var handle = CreateFileW(
+                executable, 0x80000000, 0x00000001, IntPtr.Zero, 3, 0x00200000, IntPtr.Zero);
+            if (handle.IsInvalid) return false;
+            using var guard = new FileStream(handle, FileAccess.Read, 4096, isAsync: false);
+
+            using var process = Process.Start(new ProcessStartInfo
+            {
+                FileName = executable,
+                Arguments = "/d /c exit 0",
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WorkingDirectory = root
+            });
+            return process is not null && process.WaitForExit(15000) && process.ExitCode == 0;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
+    }
+
+    public static bool SelfTestUnprivilegedTokenCannotSwapProtectedInstallDirectory()
+    {
+        var programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        if (string.IsNullOrWhiteSpace(programFiles) || !Directory.Exists(programFiles))
+            return false;
+
+        var root = Path.Combine(
+            programFiles, "ControllerHub-SecuritySelfTest-" + Guid.NewGuid().ToString("N"));
+        var installDirectory = Path.Combine(root, "install");
+        var movedDirectory = Path.Combine(root, "moved-install");
+        var attackerDirectory = Path.Combine(root, "attacker");
+        var executable = Path.Combine(installDirectory, "pinned.exe");
+        try
+        {
+            Directory.CreateDirectory(installDirectory);
+            Directory.CreateDirectory(attackerDirectory);
+            File.Copy(Path.Combine(Environment.SystemDirectory, "cmd.exe"), executable);
+
+            var administrators = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+            var system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+            var users = new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null);
+            var inherit = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
+
+            void ProtectDirectoryForSelfTest(string path)
+            {
+                var security = new DirectorySecurity();
+                security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+                security.SetOwner(administrators);
+                security.AddAccessRule(new FileSystemAccessRule(
+                    administrators, FileSystemRights.FullControl, inherit,
+                    PropagationFlags.None, AccessControlType.Allow));
+                security.AddAccessRule(new FileSystemAccessRule(
+                    system, FileSystemRights.FullControl, inherit,
+                    PropagationFlags.None, AccessControlType.Allow));
+                security.AddAccessRule(new FileSystemAccessRule(
+                    users, FileSystemRights.ReadAndExecute, inherit,
+                    PropagationFlags.None, AccessControlType.Allow));
+                new DirectoryInfo(path).SetAccessControl(security);
+            }
+
+            ProtectDirectoryForSelfTest(root);
+            ProtectDirectoryForSelfTest(installDirectory);
+            ProtectDirectoryForSelfTest(attackerDirectory);
+
+            var fileSecurity = new FileSecurity();
+            fileSecurity.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+            fileSecurity.SetOwner(administrators);
+            fileSecurity.AddAccessRule(new FileSystemAccessRule(
+                administrators, FileSystemRights.FullControl, AccessControlType.Allow));
+            fileSecurity.AddAccessRule(new FileSystemAccessRule(
+                system, FileSystemRights.FullControl, AccessControlType.Allow));
+            fileSecurity.AddAccessRule(new FileSystemAccessRule(
+                users, FileSystemRights.Read, AccessControlType.Allow));
+            new FileInfo(executable).SetAccessControl(fileSecurity);
+
+            // Hold the same protected executable guard used by privileged
+            // installer/helper launches while impersonating a token whose
+            // Administrators SID is disabled.
+            using var executableGuard = OpenProtectedProgramFilesExecutable(executable);
+            if (!OpenProcessToken(
+                    GetCurrentProcess(), 0x0000000E, out var currentToken))
+                throw new System.ComponentModel.Win32Exception(
+                    System.Runtime.InteropServices.Marshal.GetLastWin32Error(),
+                    "Current process token could not be opened for the restricted-token test.");
+            using (currentToken)
+            {
+                var administratorsBytes = new byte[administrators.BinaryLength];
+                administrators.GetBinaryForm(administratorsBytes, 0);
+                var sidPointer = System.Runtime.InteropServices.Marshal.AllocHGlobal(administratorsBytes.Length);
+                var sidArrayPointer = System.Runtime.InteropServices.Marshal.AllocHGlobal(
+                    System.Runtime.InteropServices.Marshal.SizeOf<SidAndAttributes>());
+                try
+                {
+                    System.Runtime.InteropServices.Marshal.Copy(
+                        administratorsBytes, 0, sidPointer, administratorsBytes.Length);
+                    System.Runtime.InteropServices.Marshal.StructureToPtr(
+                        new SidAndAttributes { Sid = sidPointer, Attributes = 0 },
+                        sidArrayPointer, fDeleteOld: false);
+                    // DISABLE_MAX_PRIVILEGE plus a disabled Administrators SID
+                    // makes this an actual standard-user-style access check.
+                    if (!CreateRestrictedToken(
+                            currentToken.DangerousGetHandle(), 0x00000001,
+                            1, sidArrayPointer, 0, IntPtr.Zero, 0, IntPtr.Zero,
+                            out var restrictedToken))
+                        throw new System.ComponentModel.Win32Exception(
+                            System.Runtime.InteropServices.Marshal.GetLastWin32Error(),
+                            "Restricted standard-user token could not be created.");
+                    using (restrictedToken)
+                    {
+                        var renameBlocked = WindowsIdentity.RunImpersonated(restrictedToken, () =>
+                        {
+                            try
+                            {
+                                Directory.Move(installDirectory, movedDirectory);
+                                return false;
+                            }
+                            catch (UnauthorizedAccessException)
+                            {
+                                return true;
+                            }
+                            catch (IOException error) when ((error.HResult & 0xFFFF) == 5)
+                            {
+                                return true;
+                            }
+                        });
+
+                        return renameBlocked &&
+                            Directory.Exists(installDirectory) &&
+                            !Directory.Exists(movedDirectory) &&
+                            File.Exists(executable);
+                    }
+                }
+                finally
+                {
+                    System.Runtime.InteropServices.Marshal.FreeHGlobal(sidArrayPointer);
+                    System.Runtime.InteropServices.Marshal.FreeHGlobal(sidPointer);
+                }
+            }
+        }
+        catch (Exception error)
+        {
+            Console.Error.WriteLine(
+                "UNPRIVILEGED_DIRECTORY_SWAP_TEST exception: " +
+                error.GetType().Name + ": " + error.Message);
+            return false;
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
+    }
+
+    public static bool SelfTestRejectsRecoveryJunction()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "controller-hub-recovery-junction-" + Guid.NewGuid().ToString("N"));
+        var target = Path.Combine(root, "target");
+        var junction = Path.Combine(root, "junction");
+        var marker = Path.Combine(target, "must-survive-junction-cleanup.txt");
+        Directory.CreateDirectory(root);
+        Directory.CreateDirectory(target);
+        File.WriteAllText(marker, "target-preserved");
+        try
+        {
+            using var createJunction = Process.Start(new ProcessStartInfo
+            {
+                FileName = Environment.GetEnvironmentVariable("ComSpec") ?? "cmd.exe",
+                Arguments = "/d /c mklink /J \"" + junction + "\" \"" + target + "\"",
+                UseShellExecute = false,
+                CreateNoWindow = true
+            }) ?? throw new InvalidOperationException("Junction-Testprozess konnte nicht gestartet werden.");
+            if (!createJunction.WaitForExit(10000) || createJunction.ExitCode != 0 ||
+                !Directory.Exists(junction) ||
+                (File.GetAttributes(junction) & FileAttributes.ReparsePoint) == 0)
+                return false;
+
+            var rejected = false;
+            try
+            {
+                EnsureRecoveryDirectoryIsProtected(junction);
+            }
+            catch (InvalidOperationException)
+            {
+                rejected = true;
+            }
+            if (!rejected) return false;
+
+            // Removing a rejected junction must remove only the link itself.
+            // Its target and contents must remain untouched.
+            Directory.Delete(junction);
+            return !Directory.Exists(junction) &&
+                Directory.Exists(target) &&
+                File.Exists(marker) &&
+                File.ReadAllText(marker) == "target-preserved";
+        }
+        finally
+        {
+            try { if (Directory.Exists(junction)) Directory.Delete(junction); } catch { }
+            try { Directory.Delete(root, recursive: true); } catch { }
         }
     }
 
@@ -217,36 +572,209 @@ internal static class HidHideMask
             !IsPathWithinDirectory(extended, @"C:\Program Files (x86)");
     }
 
+    private static string[] GetProgramFilesInstallRoots() =>
+        new[]
+        {
+            // SpecialFolder values resolve through Windows Known Folders. Never
+            // trust ProgramFiles* environment variables inherited from a caller.
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86)
+        }
+        .Where(path => !string.IsNullOrWhiteSpace(path) && Path.IsPathFullyQualified(path))
+        .Select(path => NormalizeWindowsPath(path))
+        .Where(Directory.Exists)
+        .Distinct(StringComparer.OrdinalIgnoreCase)
+        .ToArray();
+
+    private static bool IsExpectedControllerHubAppPath(
+        string appPath,
+        IEnumerable<string> installRoots)
+    {
+        var normalizedPath = NormalizeWindowsPath(appPath);
+        foreach (var root in installRoots)
+        {
+            foreach (var productDirectory in new[] { "Controller Hub", "Controller Hub Dev" })
+            {
+                var expectedPath = NormalizeWindowsPath(
+                    Path.Combine(root, productDirectory, "Controller Hub.exe"));
+                if (string.Equals(
+                    normalizedPath,
+                    expectedPath,
+                    StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
+    public static bool SelfTestAppInstallIdentityRequiresExactStableOrDevExecutable()
+    {
+        const string programFiles = @"C:\Program Files";
+        return
+            IsExpectedControllerHubAppPath(
+                @"C:\Program Files\Controller Hub\Controller Hub.exe",
+                new[] { programFiles }) &&
+            IsExpectedControllerHubAppPath(
+                @"C:\Program Files\Controller Hub Dev\Controller Hub.exe",
+                new[] { programFiles }) &&
+            !IsExpectedControllerHubAppPath(
+                @"C:\Program Files\Other Product\Controller Hub.exe",
+                new[] { programFiles }) &&
+            !IsExpectedControllerHubAppPath(
+                @"C:\Program Files\Controller Hub\Controller Hub.exe.backup",
+                new[] { programFiles }) &&
+            !IsExpectedControllerHubAppPath(
+                @"C:\Program Files\Controller Hub Dev\Nested\Controller Hub.exe",
+                new[] { programFiles }) &&
+            !IsExpectedControllerHubAppPath(
+                @"C:\Program Files\Controller Hub Dev\Controller Hub Dev.exe",
+                new[] { programFiles });
+    }
+
     public static void EnsureControllerHubAppPathIsProtected(string appPath)
     {
         if (!Path.IsPathFullyQualified(appPath) || !File.Exists(appPath))
             throw new InvalidOperationException("Controller-Hub-Anwendungspfad ist ungültig.");
 
-        var fullPath = NormalizeWindowsPath(appPath);
-        // The helper is elevated and may run with a different process bitness
-        // or environment view than the UI. Include both Windows-known folders
-        // and the canonical machine-wide environment variables.
-        var installRoots = new[]
+        var installRoots = GetProgramFilesInstallRoots();
+        if (!IsExpectedControllerHubAppPath(appPath, installRoots))
         {
-            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
-            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
-            Environment.GetEnvironmentVariable("ProgramW6432"),
-            Environment.GetEnvironmentVariable("ProgramFiles"),
-            Environment.GetEnvironmentVariable("ProgramFiles(x86)")
+            var fullPath = NormalizeWindowsPath(appPath);
+            var roots = installRoots.Length == 0 ? "<keine>" : string.Join("; ", installRoots);
+            throw new InvalidOperationException(
+                "Erhöhte Controller-Hub-Funktionen benötigen exakt 'Controller Hub\\Controller Hub.exe' " +
+                "oder 'Controller Hub Dev\\Controller Hub.exe' direkt unter Program Files. " +
+                $"Diagnose: übergebener Anwendungspfad='{fullPath}'; erkannte Program-Files-Wurzeln='{roots}'.");
         }
-        .Where(path => !string.IsNullOrWhiteSpace(path))
-        .Select(path => NormalizeWindowsPath(path!))
-        .Distinct(StringComparer.OrdinalIgnoreCase)
-        .ToArray();
 
+        // After the exact channel/product identity check, retain the complete
+        // existing ACL, reparse-point and parent-directory validation.
+        EnsureProtectedProgramFilesExecutable(appPath);
+    }
+
+    // Keep a no-write/no-delete handle open until Process.Start returns. This
+    // prevents replacement of the validated executable during privileged launch.
+    public static FileStream OpenProtectedProgramFilesExecutable(string executablePath)
+    {
+        EnsureProtectedProgramFilesExecutable(executablePath);
+        var fullPath = Path.GetFullPath(executablePath);
+        var handle = CreateFileW(
+            fullPath, 0x80000000, 0x00000001, IntPtr.Zero, 3, 0x00200000, IntPtr.Zero);
+        if (handle.IsInvalid)
+        {
+            var error = System.Runtime.InteropServices.Marshal.GetLastWin32Error();
+            handle.Dispose();
+            throw new System.ComponentModel.Win32Exception(
+                error, "Geschützter Programmdatei-Handle konnte nicht exklusiv geöffnet werden.");
+        }
+
+        try
+        {
+            if (!GetFileInformationByHandleEx(
+                    handle, 9, out var attributes,
+                    (uint)System.Runtime.InteropServices.Marshal.SizeOf<FileAttributeTagInfo>()))
+                throw new System.ComponentModel.Win32Exception(
+                    System.Runtime.InteropServices.Marshal.GetLastWin32Error(),
+                    "Programmdatei-Metadaten konnten nicht über den geöffneten Windows-Handle gelesen werden.");
+
+            if ((attributes.FileAttributes & 0x00000400) != 0)
+                throw new InvalidOperationException("Erhöht gestartete Programmdateien dürfen keine Reparse-Points sein.");
+
+            var finalPath = GetFinalPathFromHandle(handle);
+            if (!string.Equals(
+                    NormalizeWindowsPath(finalPath).TrimEnd(Path.DirectorySeparatorChar),
+                    NormalizeWindowsPath(fullPath).TrimEnd(Path.DirectorySeparatorChar),
+                    StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Der geöffnete Programmdatei-Handle verweist nicht auf den zuvor geprüften Pfad.");
+
+            // Re-check the handle-resolved path while the no-write/no-delete
+            // handle is held. Any mismatch or ACL uncertainty fails closed.
+            EnsureProtectedProgramFilesExecutable(finalPath);
+            return new FileStream(handle, FileAccess.Read, 4096, isAsync: false);
+        }
+        catch
+        {
+            handle.Dispose();
+            throw;
+        }
+    }
+
+    private static string GetFinalPathFromHandle(Microsoft.Win32.SafeHandles.SafeFileHandle handle)
+    {
+        var buffer = new System.Text.StringBuilder(32768);
+        var length = GetFinalPathNameByHandleW(handle, buffer, (uint)buffer.Capacity, 0);
+        if (length == 0 || length >= buffer.Capacity)
+            throw new System.ComponentModel.Win32Exception(
+                System.Runtime.InteropServices.Marshal.GetLastWin32Error(),
+                "Der endgültige Programmdateipfad konnte nicht über den Windows-Handle ermittelt werden.");
+        return buffer.ToString();
+    }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct FileAttributeTagInfo
+    {
+        public uint FileAttributes;
+        public uint ReparseTag;
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
+    private static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(
+        string fileName, uint desiredAccess, uint shareMode, IntPtr securityAttributes,
+        uint creationDisposition, uint flagsAndAttributes, IntPtr templateFile);
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool GetFileInformationByHandleEx(
+        Microsoft.Win32.SafeHandles.SafeFileHandle file, int fileInformationClass,
+        out FileAttributeTagInfo fileInformation, uint bufferSize);
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
+    private static extern uint GetFinalPathNameByHandleW(
+        Microsoft.Win32.SafeHandles.SafeFileHandle file, System.Text.StringBuilder filePath,
+        uint filePathLength, uint flags);
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct SidAndAttributes
+    {
+        public IntPtr Sid;
+        public uint Attributes;
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    private static extern IntPtr GetCurrentProcess();
+
+    [System.Runtime.InteropServices.DllImport("advapi32.dll", SetLastError = true)]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool OpenProcessToken(
+        IntPtr processHandle, uint desiredAccess,
+        out Microsoft.Win32.SafeHandles.SafeAccessTokenHandle tokenHandle);
+
+    [System.Runtime.InteropServices.DllImport("advapi32.dll", SetLastError = true)]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool CreateRestrictedToken(
+        IntPtr existingTokenHandle, uint flags,
+        uint disableSidCount, IntPtr sidsToDisable,
+        uint deletePrivilegeCount, IntPtr privilegesToDelete,
+        uint restrictedSidCount, IntPtr sidsToRestrict,
+        out Microsoft.Win32.SafeHandles.SafeAccessTokenHandle newTokenHandle);
+
+
+    public static void EnsureProtectedProgramFilesExecutable(string executablePath)
+    {
+        if (!Path.IsPathFullyQualified(executablePath) || !File.Exists(executablePath))
+            throw new InvalidOperationException("Programmdateipfad unter Program Files ist ungültig.");
+
+        var fullPath = NormalizeWindowsPath(executablePath);
+        var installRoots = GetProgramFilesInstallRoots();
         var installRoot = installRoots.FirstOrDefault(root =>
             IsPathWithinDirectory(fullPath, root));
         if (installRoot is null)
         {
             var roots = installRoots.Length == 0 ? "<keine>" : string.Join("; ", installRoots);
             throw new InvalidOperationException(
-                "Erhöhte Controller-Hub-Funktionen benötigen eine Per-Machine-Installation unter Program Files. " +
-                $"Diagnose: übergebener Anwendungspfad='{fullPath}'; erkannte Program-Files-Wurzeln='{roots}'.");
+                "Erhöhte Programmstarts benötigen eine Per-Machine-Installation unter Program Files. " +
+                $"Diagnose: übergebener Programmdateipfad='{fullPath}'; erkannte Program-Files-Wurzeln='{roots}'.");
         }
 
         var trustedWriters = new HashSet<SecurityIdentifier>
@@ -273,9 +801,12 @@ internal static class HidHideMask
         }
 
         if ((File.GetAttributes(fullPath) & FileAttributes.ReparsePoint) != 0)
-            throw new InvalidOperationException("Controller-Hub-Anwendungsdatei darf kein Symlink sein.");
+            throw new InvalidOperationException("Programmdatei darf kein Symlink sein.");
         var fileSecurity = new FileInfo(fullPath)
-            .GetAccessControl(AccessControlSections.Access);
+            .GetAccessControl(AccessControlSections.Access | AccessControlSections.Owner);
+        var fileOwner = fileSecurity.GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
+        if (fileOwner is null || !IsTrustedInstallOwner(fileOwner))
+            throw new InvalidOperationException("Controller-Hub-Programmdatei besitzt keinen vertrauenswürdigen Windows-Eigentümer.");
         RejectUntrustedWriteRules(
             fileSecurity.GetAccessRules(true, true, typeof(SecurityIdentifier)),
             trustedWriters, "Programmdatei");
@@ -285,9 +816,12 @@ internal static class HidHideMask
         {
             if ((currentDirectory.Attributes & FileAttributes.ReparsePoint) != 0)
                 throw new InvalidOperationException(
-                    "Controller-Hub-Installationsverzeichnisse dürfen keine Junctions oder Symlinks enthalten.");
+                    "Installationsverzeichnisse dürfen keine Junctions oder Symlinks enthalten.");
             var directorySecurity = currentDirectory
-                .GetAccessControl(AccessControlSections.Access);
+                .GetAccessControl(AccessControlSections.Access | AccessControlSections.Owner);
+            var directoryOwner = directorySecurity.GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
+            if (directoryOwner is null || !IsTrustedInstallOwner(directoryOwner))
+                throw new InvalidOperationException("Controller-Hub-Installationsverzeichnis besitzt keinen vertrauenswürdigen Windows-Eigentümer.");
             RejectUntrustedWriteRules(
                 directorySecurity.GetAccessRules(true, true, typeof(SecurityIdentifier)),
                 trustedWriters, "Installationsverzeichnis");
@@ -808,6 +1342,7 @@ internal static class HidHideMask
         {
             var start = new ProcessStartInfo(pnputil)
             {
+                WorkingDirectory = Path.GetDirectoryName(pnputil)!,
                 UseShellExecute = false,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
@@ -1043,8 +1578,15 @@ internal static class HidHideMask
 
     private static string Run(string cli, params string[] arguments)
     {
+        // HidHideCLI is an elevated executable too. Pin the validated Program
+        // Files file object through process creation so a path replacement
+        // cannot redirect a mask or recovery operation to an untrusted binary.
+        using var executableGuard = OpenProtectedProgramFilesExecutable(cli);
+        var cliDirectory = Path.GetDirectoryName(Path.GetFullPath(cli))
+            ?? throw new InvalidOperationException("HidHideCLI-Verzeichnis konnte nicht aufgelöst werden.");
         var start = new ProcessStartInfo(cli)
         {
+            WorkingDirectory = cliDirectory,
             UseShellExecute = false,
             RedirectStandardOutput = true,
             RedirectStandardError = true,

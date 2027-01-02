@@ -133,24 +133,28 @@ fn windows_program_files_dirs() -> Result<Vec<std::path::PathBuf>, String> {
 
 #[cfg(target_os = "windows")]
 fn ensure_per_machine_install(app_executable: &std::path::Path) -> Result<(), String> {
+    const VERSION: &str = env!("CARGO_PKG_VERSION");
     let executable = app_executable.canonicalize()
         .map_err(|error| format!("Controller-Hub-Programmdatei konnte nicht aufgelöst werden: {error}"))?;
     if !executable.is_file() {
         return Err("Controller-Hub-Programmdatei ist keine reguläre Datei.".into());
     }
-    let executable = executable.to_string_lossy().to_ascii_lowercase();
-    for directory in windows_program_files_dirs()? {
-        let directory = directory.canonicalize()
-            .map_err(|error| format!("ProgramFiles-Pfad konnte nicht aufgelöst werden: {error}"))?;
-        let mut prefix = directory.to_string_lossy().trim_end_matches(|character| character == '\\' || character == '/').to_ascii_lowercase();
-        prefix.push('\\');
-        if executable.starts_with(&prefix) {
-            return Ok(());
-        }
+
+    let roots = windows_program_files_dirs()?
+        .into_iter()
+        .map(|directory| directory.canonicalize()
+            .map_err(|error| format!("ProgramFiles-Pfad konnte nicht aufgelöst werden: {error}")))
+        .collect::<Result<Vec<_>, _>>()?;
+    if crate::install_identity::is_expected_install_executable(&executable, &roots, VERSION) {
+        return Ok(());
     }
-    Err(
-        "Der erhöhte Controller-Hub-Helper ist nur aus einer geschützten Per-Machine-Installation unter Program Files zulässig. Bitte die aktuelle Benutzerinstallation deinstallieren und den Per-Machine-Installer verwenden.".into()
-    )
+
+    Err(format!(
+        "Der erhöhte Controller-Hub-Helper ist nur aus der exakten {}-Per-Machine-Installation zulässig. Erwartet wird '{}\\{}'. Bitte installiere den passenden Stable-/Dev-Kanal mit dem Per-Machine-Installer.",
+        crate::install_identity::product_directory_for_version(VERSION),
+        crate::install_identity::product_directory_for_version(VERSION),
+        crate::install_identity::APP_EXECUTABLE_NAME
+    ))
 }
 
 #[cfg(target_os = "windows")]
@@ -768,7 +772,7 @@ pub fn start(
     // Keep diagnostics in ProgramData itself so failures while creating or protecting
     // ControllerHub\\HelperRuntime can still be reported to the unelevated app.
     // A per-launch filename prevents stale errors from earlier attempts being reused.
-    let diagnostic = program_data.join(format!("ControllerHub-XInput-StagingError-{nonce}.txt"));
+    let diagnostic = helper_runtime_dir.join(format!("ControllerHub-XInput-StagingError-{nonce}.txt"));
     let app_executable = std::env::current_exe()
         .map_err(|error| format!("Controller-Hub-Anwendungspfad konnte nicht ermittelt werden: {error}"))?;
     ensure_per_machine_install(&app_executable)?;
@@ -795,10 +799,94 @@ $app = '__APP__'
 $state = '__STATE__'
 $pipe = '__PIPE__'
 $diagnostic = '__DIAGNOSTIC__'
-if (Test-Path -LiteralPath $diagnostic) { Remove-Item -LiteralPath $diagnostic -Force }
+$diagnosticReady = $false
 trap {
-    try { [System.IO.File]::WriteAllText($diagnostic, $_.Exception.ToString(), [System.Text.Encoding]::UTF8) } catch {}
+    if ($diagnosticReady) {
+        try {
+            [System.IO.File]::WriteAllText($diagnostic, $_.Exception.ToString(), [System.Text.Encoding]::UTF8)
+            Protect-File $diagnostic
+        } catch {}
+    }
     exit 1
+}
+
+function Assert-NoUntrustedDirectoryWriters([string]$path, [switch]$AllowCreateDirectories) {
+    $acl = Get-Acl -LiteralPath $path
+    $trustedWriters = @(
+        'S-1-5-32-544',
+        'S-1-5-18',
+        'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
+    )
+    $forbidden = [System.Security.AccessControl.FileSystemRights]::WriteData -bor
+        [System.Security.AccessControl.FileSystemRights]::AppendData -bor
+        [System.Security.AccessControl.FileSystemRights]::WriteAttributes -bor
+        [System.Security.AccessControl.FileSystemRights]::WriteExtendedAttributes -bor
+        [System.Security.AccessControl.FileSystemRights]::Delete -bor
+        [System.Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor
+        [System.Security.AccessControl.FileSystemRights]::ChangePermissions -bor
+        [System.Security.AccessControl.FileSystemRights]::TakeOwnership -bor
+        [System.Security.AccessControl.FileSystemRights]::CreateFiles -bor
+        [System.Security.AccessControl.FileSystemRights]::CreateDirectories
+
+    # ProgramData may legitimately allow ordinary users to create a child directory.
+    # That does not let them modify or delete an existing ControllerHub directory:
+    # a pre-created path is independently rejected unless its owner and protected ACL
+    # are trusted. Permit only this one parent-directory right; all other write rights
+    # remain forbidden, including DeleteSubdirectoriesAndFiles and ChangePermissions.
+    if ($AllowCreateDirectories) {
+        $forbidden = $forbidden -band (-bnot [int][System.Security.AccessControl.FileSystemRights]::CreateDirectories)
+    }
+
+    foreach ($rule in $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) {
+        $sid = $rule.IdentityReference.Value
+        # ProgramData commonly grants CREATOR OWNER FullControl on children.
+        # This is safe only when the ACE is inherit-only: the elevated creator of
+        # the new ControllerHub directory is Administrators, not an untrusted user.
+        $trustedCreatorOwner = $sid -eq 'S-1-3-0' -and
+            (($rule.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly) -ne 0)
+        # Windows ProgramData can expose this exact Users ACE (GENERIC_WRITE
+        # mapped to 0x116) on the parent directory. It permits ordinary
+        # ProgramData entry creation, but is accepted only for the canonical
+        # CommonApplicationData parent check; protected child directories are
+        # always checked without this exception.
+        $isDefaultProgramDataUsersAce = $AllowCreateDirectories -and
+            $sid -eq 'S-1-5-32-545' -and
+            [int]$rule.FileSystemRights -eq 278 -and
+            $rule.InheritanceFlags -eq [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -and
+            $rule.PropagationFlags -eq [System.Security.AccessControl.PropagationFlags]::None -and
+            [string]::Equals(
+                [System.IO.Path]::GetFullPath($path).TrimEnd('\'),
+                [System.IO.Path]::GetFullPath([Environment]::GetFolderPath([Environment+SpecialFolder]::CommonApplicationData)).TrimEnd('\'),
+                [System.StringComparison]::OrdinalIgnoreCase)
+        if ($rule.AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Allow -and
+            $sid -notin $trustedWriters -and
+            -not $trustedCreatorOwner -and
+            -not $isDefaultProgramDataUsersAce -and
+            (($rule.FileSystemRights -band $forbidden) -ne 0)) {
+            throw "Protected directory has an untrusted write-capable ACE: $path ($sid; rights=$($rule.FileSystemRights); mask=$([int]$rule.FileSystemRights); inherited=$($rule.IsInherited); inheritance=$($rule.InheritanceFlags); propagation=$($rule.PropagationFlags))"
+        }
+    }
+}
+
+function Assert-TrustedDirectoryParent([string]$path) {
+    $parent = Split-Path -Parent $path
+    if ([string]::IsNullOrWhiteSpace($parent)) {
+        throw "Protected directory has no verifiable parent: $path"
+    }
+    $parentItem = Get-Item -LiteralPath $parent -Force
+    if (($parentItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+        throw "Protected directory parent must not be a junction or symbolic link: $parent"
+    }
+    $parentAcl = Get-Acl -LiteralPath $parent
+    $parentOwner = $parentAcl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+    if ($parentOwner -notin @(
+        'S-1-5-32-544',
+        'S-1-5-18',
+        'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
+    )) {
+        throw "Protected directory parent has an untrusted owner: $parent"
+    }
+    Assert-NoUntrustedDirectoryWriters $parent -AllowCreateDirectories
 }
 
 function Protect-Directory([string]$path) {
@@ -812,13 +900,23 @@ function Protect-Directory([string]$path) {
         if ($existingOwner -ne 'S-1-5-32-544' -or -not $existingAcl.AreAccessRulesProtected) {
             throw "Existing protected directory has an untrusted owner or ACL: $path"
         }
-        # The path is already verified as admin-owned, non-reparse, and protected
-        # from inherited ACLs. Normalize stale explicit ACEs below instead of
-        # aborting recovery forever; the resulting ACL grants standard users
-        # read/execute only. Recovery files are independently owner/ACL checked
-        # before any state is trusted or modified.
+        Assert-NoUntrustedDirectoryWriters $path
+        # Existing directories with any untrusted write-capable ACE are rejected
+        # before ACL changes. We do not normalize a potentially attacker-writable
+        # directory in place because a concurrent writer could race that change.
+        # Recovery files are independently owner/ACL checked before use.
     } else {
         [System.IO.Directory]::CreateDirectory($path) | Out-Null
+        $created = Get-Item -LiteralPath $path -Force
+        if (($created.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "New protected directory unexpectedly resolved to a reparse point: $path"
+        }
+        $createdAcl = Get-Acl -LiteralPath $path
+        $createdOwner = $createdAcl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+        if ($createdOwner -ne 'S-1-5-32-544') {
+            throw "New protected directory has an untrusted owner: $path"
+        }
+        Assert-NoUntrustedDirectoryWriters $path
     }
 
     $acl = New-Object System.Security.AccessControl.DirectorySecurity
@@ -834,15 +932,23 @@ function Protect-Directory([string]$path) {
     Set-Acl -LiteralPath $path -AclObject $acl
 
     $verified = Get-Item -LiteralPath $path -Force
-    if (($verified.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
-        throw "Protected directory changed into a reparse point: $path"
+    $verifiedAcl = Get-Acl -LiteralPath $path
+    $verifiedOwner = $verifiedAcl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+    if (($verified.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0 -or
+        $verifiedOwner -ne 'S-1-5-32-544' -or
+        -not $verifiedAcl.AreAccessRulesProtected) {
+        throw "Protected directory failed its post-ACL owner/reparse validation: $path"
     }
+    Assert-NoUntrustedDirectoryWriters $path
 }
 
 $root = Split-Path -Parent $runtime
+Assert-TrustedDirectoryParent $root
 Protect-Directory $root
 Protect-Directory $runtime
 Protect-Directory $recovery
+if (Test-Path -LiteralPath $diagnostic) { Remove-Item -LiteralPath $diagnostic -Force }
+$diagnosticReady = $true
 
 function Normalize-WindowsPath([string]$path) {
     $fullPath = [System.IO.Path]::GetFullPath($path)
@@ -855,7 +961,7 @@ function Normalize-WindowsPath([string]$path) {
     return $fullPath
 }
 
-function Assert-TrustedSourcePath([string]$path, [string]$appPath) {
+function Open-TrustedSourcePath([string]$path, [string]$appPath) {
     $fullPath = Normalize-WindowsPath $path
     $fullAppPath = Normalize-WindowsPath $appPath
     if (-not (Test-Path -LiteralPath $fullPath -PathType Leaf) -or
@@ -863,12 +969,15 @@ function Assert-TrustedSourcePath([string]$path, [string]$appPath) {
         throw 'Bundled helper source or installed application is missing.'
     }
 
-    $roots = @($env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:ProgramW6432) |
-        Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
-        ForEach-Object { (Normalize-WindowsPath $_).TrimEnd('\', '/') }
+    $roots = @(
+        [Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles),
+        [Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFilesX86)
+    ) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
+        ForEach-Object { (Normalize-WindowsPath $_).TrimEnd('\\', '/') } |
+        Select-Object -Unique
     $root = $null
     foreach ($candidate in $roots) {
-        $prefix = $candidate + [System.IO.Path]::DirectorySeparatorChar
+        $prefix = $candidate.TrimEnd('\\', '/') + [System.IO.Path]::DirectorySeparatorChar
         if ($fullPath.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase) -and
             $fullAppPath.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) {
             $root = $candidate
@@ -876,14 +985,10 @@ function Assert-TrustedSourcePath([string]$path, [string]$appPath) {
         }
     }
     if ($null -eq $root) {
-        throw 'Bundled helper source is not under the same protected Program Files root as Controller Hub.'
+        throw 'Bundled helper source is not under the same known Program Files root as Controller Hub.'
     }
 
     $trustedWriters = @('S-1-5-32-544', 'S-1-5-18', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
-    # Do not include composite rights such as Modify or FullControl in this
-    # bitmask: both also contain read bits, which would incorrectly classify a
-    # normal Users:ReadAndExecute Program Files ACE as writable. Test only the
-    # individual rights that can change, replace, delete, or take ownership.
     $forbidden = [System.Security.AccessControl.FileSystemRights]::WriteData -bor
         [System.Security.AccessControl.FileSystemRights]::AppendData -bor
         [System.Security.AccessControl.FileSystemRights]::WriteAttributes -bor
@@ -895,40 +1000,78 @@ function Assert-TrustedSourcePath([string]$path, [string]$appPath) {
         [System.Security.AccessControl.FileSystemRights]::CreateFiles -bor
         [System.Security.AccessControl.FileSystemRights]::CreateDirectories
 
-    $currentPath = $fullPath
-    while ($true) {
-        $item = Get-Item -LiteralPath $currentPath -Force
-        if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
-            throw "Bundled helper source path contains a junction or symbolic link: $currentPath"
+    # Open first and deny write/delete sharing. The same pinned stream is used
+    # for the staged copy, so validation and copying cannot observe different
+    # source-file contents.
+    $sourceGuard = [System.IO.File]::Open(
+        $fullPath, [System.IO.FileMode]::Open,
+        [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)
+    try {
+        if (-not ('ControllerHubNativePath' -as [type])) {
+            Add-Type -TypeDefinition @'
+using System.Text;
+using Microsoft.Win32.SafeHandles;
+using System.Runtime.InteropServices;
+public static class ControllerHubNativePath {
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    public static extern uint GetFinalPathNameByHandleW(
+        SafeFileHandle hFile, StringBuilder path, uint pathLength, uint flags);
+}
+'@
         }
-        $acl = Get-Acl -LiteralPath $currentPath
-        foreach ($rule in $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) {
-            # CREATOR OWNER and similar ACEs can be marked inherit-only (IO):
-            # they apply only to child objects, not to the current path being checked.
-            # Treating their FullControl mask as effective here falsely rejects the
-            # standard Program Files ACL even though the current object is not writable.
-            # All non-inherit-only write-capable Allow ACEs remain subject to the rejection below.
-            if ($rule.AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Allow -and
-                (($rule.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly) -eq 0) -and
-                -not ($trustedWriters -contains $rule.IdentityReference.Value) -and
-                (($rule.FileSystemRights -band $forbidden) -ne 0)) {
-                throw "Bundled helper source path is writable by an untrusted user: $currentPath"
+        $handlePathBuffer = [System.Text.StringBuilder]::new(32768)
+        $handlePathLength = [ControllerHubNativePath]::GetFinalPathNameByHandleW(
+            $sourceGuard.SafeFileHandle, $handlePathBuffer, [uint32]$handlePathBuffer.Capacity, 0)
+        if ($handlePathLength -eq 0 -or $handlePathLength -ge $handlePathBuffer.Capacity) {
+            throw 'Could not resolve the opened helper source handle to its final path.'
+        }
+        $handlePath = Normalize-WindowsPath $handlePathBuffer.ToString()
+        if (-not [string]::Equals($handlePath, $fullPath, [System.StringComparison]::OrdinalIgnoreCase)) {
+            throw 'Opened helper source handle does not resolve to the expected install path.'
+        }
+        foreach ($candidatePath in @($fullPath, $fullAppPath)) {
+            $currentPath = $candidatePath
+            while ($true) {
+                $item = Get-Item -LiteralPath $currentPath -Force
+                if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+                    throw "Trusted install path contains a junction or symbolic link: $currentPath"
+                }
+                $acl = Get-Acl -LiteralPath $currentPath
+                $owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+                if ($trustedWriters -notcontains $owner) {
+                    throw "Trusted install path has an untrusted owner: $currentPath ($owner)"
+                }
+                foreach ($rule in $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) {
+                    if ($rule.AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Allow -and
+                        (($rule.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly) -eq 0) -and
+                        $trustedWriters -notcontains $rule.IdentityReference.Value -and
+                        (($rule.FileSystemRights -band $forbidden) -ne 0)) {
+                        throw "Trusted install path is writable by an untrusted user: $currentPath"
+                    }
+                }
+                if ([string]::Equals(
+                    (Normalize-WindowsPath $currentPath).TrimEnd('\\', '/'),
+                    $root,
+                    [System.StringComparison]::OrdinalIgnoreCase)) { break }
+                $parent = Split-Path -Parent $currentPath
+                if ([string]::IsNullOrWhiteSpace($parent) -or $parent -eq $currentPath) {
+                    throw 'Could not validate the complete trusted install path.'
+                }
+                $currentPath = $parent
             }
         }
-        if ([string]::Equals(
-            (Normalize-WindowsPath $currentPath).TrimEnd('\', '/'),
-            $root,
-            [System.StringComparison]::OrdinalIgnoreCase)) {
-            break
+        # Recheck the source path after opening it; the stream remains pinned
+        # and denies write/delete sharing until the elevated launch completes.
+        $sourceItem = Get-Item -LiteralPath $fullPath -Force
+        if (($sourceItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw 'Bundled helper source became a reparse point during validation.'
         }
-        $parent = Split-Path -Parent $currentPath
-        if ([string]::IsNullOrWhiteSpace($parent) -or $parent -eq $currentPath) {
-            throw 'Could not validate the complete bundled helper source path.'
-        }
-        $currentPath = $parent
+        return $sourceGuard
+    } catch {
+        $sourceGuard.Dispose()
+        throw
     }
 }
-
 function Assert-NotReparseFile([string]$path) {
     if (Test-Path -LiteralPath $path) {
         $item = Get-Item -LiteralPath $path -Force
@@ -951,21 +1094,39 @@ function Protect-File([string]$path) {
     Set-Acl -LiteralPath $path -AclObject $acl
 }
 
-Assert-TrustedSourcePath $source $app
-Assert-NotReparseFile $source
+$sourceGuard = Open-TrustedSourcePath $source $app
 Assert-NotReparseFile $staged
 Assert-NotReparseFile $pidFile
 if (Test-Path -LiteralPath $pidFile) { Remove-Item -LiteralPath $pidFile -Force }
 if (Test-Path -LiteralPath $stderr) { Remove-Item -LiteralPath $stderr -Force }
 if (Test-Path -LiteralPath $stdout) { Remove-Item -LiteralPath $stdout -Force }
 if (Test-Path -LiteralPath $staged) { Remove-Item -LiteralPath $staged -Force }
-Copy-Item -LiteralPath $source -Destination $staged
+$sourceGuard.Position = 0
+$stagedWriter = [System.IO.File]::Open(
+    $staged, [System.IO.FileMode]::CreateNew,
+    [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+try { $sourceGuard.CopyTo($stagedWriter) } finally { $stagedWriter.Dispose() }
 Protect-File $staged
-$sourceHash = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
-$stagedHash = (Get-FileHash -LiteralPath $staged -Algorithm SHA256).Hash
-if ($sourceHash -ne $stagedHash) { throw 'Elevated helper staging hash mismatch.' }
+# Keep the staged image pinned against write/delete/replacement from the final
+# hash verification until Windows has created the helper process. The parent
+# runtime directory ACL remains the primary boundary; this closes the remaining
+# staged-file replacement window during process creation.
+$stagedGuard = [System.IO.File]::Open(
+    $staged,
+    [System.IO.FileMode]::Open,
+    [System.IO.FileAccess]::Read,
+    [System.IO.FileShare]::Read)
+try {
+    $sourceHash = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
+    $stagedHash = (Get-FileHash -LiteralPath $staged -Algorithm SHA256).Hash
+    if ($sourceHash -ne $stagedHash) { throw 'Elevated helper staging hash mismatch.' }
 
-$helperProcess = Start-Process -FilePath $staged -ArgumentList @('--pipe', $pipe, '--app-path', ('"' + $app + '"'), '--mask-state', ('"' + $state + '"')) -RedirectStandardError $stderr -RedirectStandardOutput $stdout -WindowStyle Hidden -PassThru
+    $helperProcess = Start-Process -FilePath $staged -ArgumentList @('--pipe', $pipe, '--app-path', ('"' + $app + '"'), '--mask-state', ('"' + $state + '"')) -RedirectStandardError $stderr -RedirectStandardOutput $stdout -WindowStyle Hidden -PassThru
+}
+finally {
+    $stagedGuard.Dispose()
+    $sourceGuard.Dispose()
+}
 [System.IO.File]::WriteAllText($pidFile, [string]$helperProcess.Id, [System.Text.Encoding]::ASCII)
 Protect-File $pidFile
 "#;
@@ -973,6 +1134,7 @@ Protect-File $pidFile
     let elevated_script = elevated_script
         .replace("__DIAGNOSTIC__", &escaped_diagnostic)
         .replace("__SOURCE__", &escaped_source)
+        .replace("__APP__", &escaped_app)
         .replace("__RUNTIME__", &escaped_runtime)
         .replace("__RECOVERY__", &escaped_recovery)
         .replace("__STAGED__", &escaped_helper)
@@ -1292,6 +1454,7 @@ fn run_elevated_helper_command(
     let stderr_file = runtime.join("helper-command-stderr.txt");
 
     let escaped_source = ps_single_quote(&source.to_string_lossy());
+    let escaped_app = ps_single_quote(&app_executable.to_string_lossy());
     let escaped_runtime = ps_single_quote(&runtime.to_string_lossy());
     let escaped_recovery = ps_single_quote(&recovery.to_string_lossy());
     let escaped_staged = ps_single_quote(&staged.to_string_lossy());
@@ -1306,6 +1469,7 @@ fn run_elevated_helper_command(
     let inner = r#"
 $ErrorActionPreference = 'Stop'
 $source = __SOURCE__
+$app = __APP__
 $runtime = __RUNTIME__
 $recovery = __RECOVERY__
 $staged = __STAGED__
@@ -1313,6 +1477,85 @@ $resultFile = __RESULT__
 $stdoutFile = __STDOUT__
 $stderrFile = __STDERR__
 $arguments = @(__ARGUMENTS__)
+
+function Assert-NoUntrustedDirectoryWriters([string]$path, [switch]$AllowCreateDirectories) {
+    $acl = Get-Acl -LiteralPath $path
+    $trustedWriters = @(
+        'S-1-5-32-544',
+        'S-1-5-18',
+        'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
+    )
+    $forbidden = [System.Security.AccessControl.FileSystemRights]::WriteData -bor
+        [System.Security.AccessControl.FileSystemRights]::AppendData -bor
+        [System.Security.AccessControl.FileSystemRights]::WriteAttributes -bor
+        [System.Security.AccessControl.FileSystemRights]::WriteExtendedAttributes -bor
+        [System.Security.AccessControl.FileSystemRights]::Delete -bor
+        [System.Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor
+        [System.Security.AccessControl.FileSystemRights]::ChangePermissions -bor
+        [System.Security.AccessControl.FileSystemRights]::TakeOwnership -bor
+        [System.Security.AccessControl.FileSystemRights]::CreateFiles -bor
+        [System.Security.AccessControl.FileSystemRights]::CreateDirectories
+
+    # ProgramData may legitimately allow ordinary users to create a child directory.
+    # That does not let them modify or delete an existing ControllerHub directory:
+    # a pre-created path is independently rejected unless its owner and protected ACL
+    # are trusted. Permit only this one parent-directory right; all other write rights
+    # remain forbidden, including DeleteSubdirectoriesAndFiles and ChangePermissions.
+    if ($AllowCreateDirectories) {
+        $forbidden = $forbidden -band (-bnot [int][System.Security.AccessControl.FileSystemRights]::CreateDirectories)
+    }
+
+    foreach ($rule in $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) {
+        $sid = $rule.IdentityReference.Value
+        # ProgramData commonly grants CREATOR OWNER FullControl on children.
+        # This is safe only when the ACE is inherit-only: the elevated creator of
+        # the new ControllerHub directory is Administrators, not an untrusted user.
+        $trustedCreatorOwner = $sid -eq 'S-1-3-0' -and
+            (($rule.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly) -ne 0)
+        # Windows ProgramData can expose this exact Users ACE (GENERIC_WRITE
+        # mapped to 0x116) on the parent directory. It permits ordinary
+        # ProgramData entry creation, but is accepted only for the canonical
+        # CommonApplicationData parent check; protected child directories are
+        # always checked without this exception.
+        $isDefaultProgramDataUsersAce = $AllowCreateDirectories -and
+            $sid -eq 'S-1-5-32-545' -and
+            [int]$rule.FileSystemRights -eq 278 -and
+            $rule.InheritanceFlags -eq [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -and
+            $rule.PropagationFlags -eq [System.Security.AccessControl.PropagationFlags]::None -and
+            [string]::Equals(
+                [System.IO.Path]::GetFullPath($path).TrimEnd('\'),
+                [System.IO.Path]::GetFullPath([Environment]::GetFolderPath([Environment+SpecialFolder]::CommonApplicationData)).TrimEnd('\'),
+                [System.StringComparison]::OrdinalIgnoreCase)
+        if ($rule.AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Allow -and
+            $sid -notin $trustedWriters -and
+            -not $trustedCreatorOwner -and
+            -not $isDefaultProgramDataUsersAce -and
+            (($rule.FileSystemRights -band $forbidden) -ne 0)) {
+            throw "Protected directory has an untrusted write-capable ACE: $path ($sid; rights=$($rule.FileSystemRights); mask=$([int]$rule.FileSystemRights); inherited=$($rule.IsInherited); inheritance=$($rule.InheritanceFlags); propagation=$($rule.PropagationFlags))"
+        }
+    }
+}
+
+function Assert-TrustedDirectoryParent([string]$path) {
+    $parent = Split-Path -Parent $path
+    if ([string]::IsNullOrWhiteSpace($parent)) {
+        throw "Protected directory has no verifiable parent: $path"
+    }
+    $parentItem = Get-Item -LiteralPath $parent -Force
+    if (($parentItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+        throw "Protected directory parent must not be a junction or symbolic link: $parent"
+    }
+    $parentAcl = Get-Acl -LiteralPath $parent
+    $parentOwner = $parentAcl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+    if ($parentOwner -notin @(
+        'S-1-5-32-544',
+        'S-1-5-18',
+        'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
+    )) {
+        throw "Protected directory parent has an untrusted owner: $parent"
+    }
+    Assert-NoUntrustedDirectoryWriters $parent -AllowCreateDirectories
+}
 
 function Protect-Directory([string]$path) {
     if (Test-Path -LiteralPath $path) {
@@ -1325,13 +1568,26 @@ function Protect-Directory([string]$path) {
         if ($existingOwner -ne 'S-1-5-32-544' -or -not $existingAcl.AreAccessRulesProtected) {
             throw "Existing protected directory has an untrusted owner or ACL: $path"
         }
-        # The path is already verified as admin-owned, non-reparse, and protected
-        # from inherited ACLs. Normalize stale explicit ACEs below instead of
-        # aborting recovery forever; the resulting ACL grants standard users
-        # read/execute only. Recovery files are independently owner/ACL checked
-        # before any state is trusted or modified.
+        # Do not rewrite an existing protected ACL until its current effective
+        # write surface has been checked. Otherwise an untrusted writer could
+        # race the ACL replacement while the directory is still writable.
+        Assert-NoUntrustedDirectoryWriters $path
+        # Existing directories with any untrusted write-capable ACE are rejected
+        # before ACL changes. We do not normalize a potentially attacker-writable
+        # directory in place because a concurrent writer could race that change.
+        # Recovery files are independently owner/ACL checked before use.
     } else {
         [System.IO.Directory]::CreateDirectory($path) | Out-Null
+        $created = Get-Item -LiteralPath $path -Force
+        if (($created.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "New protected directory unexpectedly resolved to a reparse point: $path"
+        }
+        $createdAcl = Get-Acl -LiteralPath $path
+        $createdOwner = $createdAcl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+        if ($createdOwner -ne 'S-1-5-32-544') {
+            throw "New protected directory has an untrusted owner: $path"
+        }
+        Assert-NoUntrustedDirectoryWriters $path
     }
     $acl = New-Object System.Security.AccessControl.DirectorySecurity
     $acl.SetAccessRuleProtection($true, $false)
@@ -1345,9 +1601,14 @@ function Protect-Directory([string]$path) {
     $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($users, [System.Security.AccessControl.FileSystemRights]::ReadAndExecute, $inherit, [System.Security.AccessControl.PropagationFlags]::None, [System.Security.AccessControl.AccessControlType]::Allow)) | Out-Null
     Set-Acl -LiteralPath $path -AclObject $acl
     $verified = Get-Item -LiteralPath $path -Force
-    if (($verified.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
-        throw "Protected directory changed into a reparse point: $path"
+    $verifiedAcl = Get-Acl -LiteralPath $path
+    $verifiedOwner = $verifiedAcl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+    if (($verified.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0 -or
+        $verifiedOwner -ne 'S-1-5-32-544' -or
+        -not $verifiedAcl.AreAccessRulesProtected) {
+        throw "Protected directory failed its post-ACL owner/reparse validation: $path"
     }
+    Assert-NoUntrustedDirectoryWriters $path
 }
 
 function Assert-NotReparseFile([string]$path) {
@@ -1358,6 +1619,108 @@ function Assert-NotReparseFile([string]$path) {
         }
     }
 }
+
+function Normalize-WindowsPath([string]$path) {
+    $fullPath = [System.IO.Path]::GetFullPath($path)
+    if ($fullPath.StartsWith('\\?\UNC\', [System.StringComparison]::OrdinalIgnoreCase)) {
+        return '\\' + $fullPath.Substring(8)
+    }
+    if ($fullPath.StartsWith('\\?\', [System.StringComparison]::OrdinalIgnoreCase)) {
+        return $fullPath.Substring(4)
+    }
+    return $fullPath
+}
+
+function Open-TrustedSourcePath([string]$path, [string]$appPath) {
+    $fullPath = Normalize-WindowsPath $path
+    $fullAppPath = Normalize-WindowsPath $appPath
+    if (-not (Test-Path -LiteralPath $fullPath -PathType Leaf) -or
+        -not (Test-Path -LiteralPath $fullAppPath -PathType Leaf)) {
+        throw 'Bundled helper source or installed application is missing.'
+    }
+
+    $roots = @(
+        [Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles),
+        [Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFilesX86)
+    ) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
+        ForEach-Object { (Normalize-WindowsPath $_).TrimEnd('\\', '/') } |
+        Select-Object -Unique
+    $root = $null
+    foreach ($candidate in $roots) {
+        $prefix = $candidate.TrimEnd('\\', '/') + [System.IO.Path]::DirectorySeparatorChar
+        if ($fullPath.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase) -and
+            $fullAppPath.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+            $root = $candidate
+            break
+        }
+    }
+    if ($null -eq $root) {
+        throw 'Bundled helper source is not under the same known Program Files root as Controller Hub.'
+    }
+
+    $trustedWriters = @('S-1-5-32-544', 'S-1-5-18', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
+    $forbidden = [System.Security.AccessControl.FileSystemRights]::WriteData -bor
+        [System.Security.AccessControl.FileSystemRights]::AppendData -bor
+        [System.Security.AccessControl.FileSystemRights]::WriteAttributes -bor
+        [System.Security.AccessControl.FileSystemRights]::WriteExtendedAttributes -bor
+        [System.Security.AccessControl.FileSystemRights]::ChangePermissions -bor
+        [System.Security.AccessControl.FileSystemRights]::TakeOwnership -bor
+        [System.Security.AccessControl.FileSystemRights]::Delete -bor
+        [System.Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor
+        [System.Security.AccessControl.FileSystemRights]::CreateFiles -bor
+        [System.Security.AccessControl.FileSystemRights]::CreateDirectories
+
+    # Open first and deny write/delete sharing. The same pinned stream is used
+    # for the staged copy, so validation and copying cannot observe different
+    # source-file contents.
+    $sourceGuard = [System.IO.File]::Open(
+        $fullPath, [System.IO.FileMode]::Open,
+        [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)
+    try {
+        foreach ($candidatePath in @($fullPath, $fullAppPath)) {
+            $currentPath = $candidatePath
+            while ($true) {
+                $item = Get-Item -LiteralPath $currentPath -Force
+                if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+                    throw "Trusted install path contains a junction or symbolic link: $currentPath"
+                }
+                $acl = Get-Acl -LiteralPath $currentPath
+                $owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+                if ($trustedWriters -notcontains $owner) {
+                    throw "Trusted install path has an untrusted owner: $currentPath ($owner)"
+                }
+                foreach ($rule in $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])) {
+                    if ($rule.AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Allow -and
+                        (($rule.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly) -eq 0) -and
+                        $trustedWriters -notcontains $rule.IdentityReference.Value -and
+                        (($rule.FileSystemRights -band $forbidden) -ne 0)) {
+                        throw "Trusted install path is writable by an untrusted user: $currentPath"
+                    }
+                }
+                if ([string]::Equals(
+                    (Normalize-WindowsPath $currentPath).TrimEnd('\\', '/'),
+                    $root,
+                    [System.StringComparison]::OrdinalIgnoreCase)) { break }
+                $parent = Split-Path -Parent $currentPath
+                if ([string]::IsNullOrWhiteSpace($parent) -or $parent -eq $currentPath) {
+                    throw 'Could not validate the complete trusted install path.'
+                }
+                $currentPath = $parent
+            }
+        }
+        # Recheck the source path after opening it; the stream remains pinned
+        # and denies write/delete sharing until the elevated launch completes.
+        $sourceItem = Get-Item -LiteralPath $fullPath -Force
+        if (($sourceItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw 'Bundled helper source became a reparse point during validation.'
+        }
+        return $sourceGuard
+    } catch {
+        $sourceGuard.Dispose()
+        throw
+    }
+}
+
 
 function Protect-File([string]$path) {
     $acl = New-Object System.Security.AccessControl.FileSecurity
@@ -1372,7 +1735,9 @@ function Protect-File([string]$path) {
     Set-Acl -LiteralPath $path -AclObject $acl
 }
 
+$sourceGuard = Open-TrustedSourcePath $source $app
 $root = Split-Path -Parent $runtime
+Assert-TrustedDirectoryParent $root
 Protect-Directory $root
 Protect-Directory $runtime
 Protect-Directory $recovery
@@ -1385,13 +1750,31 @@ foreach ($path in @($resultFile, $stdoutFile, $stderrFile, $staged)) {
     if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force }
 }
 
-Copy-Item -LiteralPath $source -Destination $staged
+$sourceGuard.Position = 0
+$stagedWriter = [System.IO.File]::Open(
+    $staged, [System.IO.FileMode]::CreateNew,
+    [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+try { $sourceGuard.CopyTo($stagedWriter) } finally { $stagedWriter.Dispose() }
 Protect-File $staged
-$sourceHash = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
-$stagedHash = (Get-FileHash -LiteralPath $staged -Algorithm SHA256).Hash
-if ($sourceHash -ne $stagedHash) { throw 'Elevated helper staging hash mismatch.' }
+# Hold a read-only, no-write/no-delete handle from the final hash check through
+# process creation. The protected runtime ACL is the primary boundary; this
+# handle closes the remaining staged-image replacement window.
+$stagedGuard = [System.IO.File]::Open(
+    $staged,
+    [System.IO.FileMode]::Open,
+    [System.IO.FileAccess]::Read,
+    [System.IO.FileShare]::Read)
+try {
+    $sourceHash = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
+    $stagedHash = (Get-FileHash -LiteralPath $staged -Algorithm SHA256).Hash
+    if ($sourceHash -ne $stagedHash) { throw 'Elevated helper staging hash mismatch.' }
 
-$helperProcess = Start-Process -FilePath $staged -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput $stdoutFile -RedirectStandardError $stderrFile
+    $helperProcess = Start-Process -FilePath $staged -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput $stdoutFile -RedirectStandardError $stderrFile
+}
+finally {
+    $stagedGuard.Dispose()
+    $sourceGuard.Dispose()
+}
 $utf8Strict = [System.Text.UTF8Encoding]::new($false, $true)
 $helperStdout = if (Test-Path -LiteralPath $stdoutFile) { [System.IO.File]::ReadAllText($stdoutFile, $utf8Strict) } else { '' }
 $helperStderr = if (Test-Path -LiteralPath $stderrFile) { [System.IO.File]::ReadAllText($stderrFile, $utf8Strict) } else { '' }

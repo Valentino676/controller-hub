@@ -18,6 +18,49 @@ runs:
           throw "HIDMaestro release hash mismatch: $actual"
         }
 
+        # Validate every ZIP entry before extraction. The archive is hash-pinned,
+        # but path traversal, link entries, and oversized payloads are still rejected
+        # so a future pin update cannot silently weaken the extraction boundary.
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $zip = [System.IO.Compression.ZipFile]::OpenRead($archive)
+        try {
+          if ($zip.Entries.Count -gt 2000) {
+            throw 'HIDMaestro archive contains an unreasonable number of entries.'
+          }
+          $totalUncompressedBytes = [int64]0
+          $seenEntries = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+          foreach ($entry in $zip.Entries) {
+            $entryName = $entry.FullName.Replace('\', '/')
+            $segments = $entryName.Split('/')
+            $reservedWindowsName = @($segments | Where-Object { $_ -match '^(?i:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\..*)?$' } | Select-Object -First 1)
+            $unsafeWindowsSegment = $segments | Where-Object { $_.EndsWith('.') -or $_.EndsWith(' ') } | Select-Object -First 1
+            if ([string]::IsNullOrWhiteSpace($entryName) -or
+                $entryName.StartsWith('/') -or
+                $entryName -match '^[A-Za-z]:' -or
+                $entryName.Contains(':') -or
+                $segments -contains '..' -or
+                $segments -contains '.' -or
+                $unsafeWindowsSegment -or
+                $reservedWindowsName) {
+              throw "HIDMaestro archive contains an unsafe entry path: $($entry.FullName)"
+            }
+            $unixType = ($entry.ExternalAttributes -shr 16) -band 0xF000
+            if ($unixType -eq 0xA000) {
+              throw "HIDMaestro archive contains a symbolic link: $($entry.FullName)"
+            }
+            if (-not $seenEntries.Add($entryName.TrimEnd('/'))) {
+              throw "HIDMaestro archive contains a duplicate entry path: $($entry.FullName)"
+            }
+            $totalUncompressedBytes += $entry.Length
+            if ($totalUncompressedBytes -gt 200MB) {
+              throw 'HIDMaestro archive exceeds the allowed uncompressed size.'
+            }
+          }
+        }
+        finally {
+          $zip.Dispose()
+        }
+
         Expand-Archive -Path $archive -DestinationPath $extract -Force
         $sdk = Get-ChildItem -Path $extract -Filter 'HIDMaestro.Core.dll' -Recurse | Select-Object -First 1
         if (-not $sdk) {
@@ -117,5 +160,19 @@ runs:
         if (-not (Test-Path $helper)) {
           throw 'Published ControllerHubInputBridge.exe is missing.'
         }
-        Copy-Item $helper 'src-tauri/resources/controller-hub-xinput-helper.exe' -Force
+        $stagedHelper = 'src-tauri/resources/controller-hub-xinput-helper.exe'
+        Copy-Item $helper $stagedHelper -Force
+
+        # Test the exact self-contained single-file executable that Tauri will
+        # bundle, not only the framework-dependent build used by dotnet run.
+        $publishedHash = (Get-FileHash -Path $helper -Algorithm SHA256).Hash
+        $stagedHash = (Get-FileHash -Path $stagedHelper -Algorithm SHA256).Hash
+        if ($publishedHash -ne $stagedHash) {
+          throw 'Staged XInput helper differs from the self-contained published helper.'
+        }
+        & $stagedHelper --self-test
+        if ($LASTEXITCODE -ne 0) {
+          throw 'Published self-contained Controller Hub XInput helper self-tests failed.'
+        }
+
         Remove-Item $output -Recurse -Force
