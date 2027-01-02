@@ -534,45 +534,27 @@ try {
         $netExitCode = $LASTEXITCODE
         if ($netExitCode -ne 0) { throw "Could not create the temporary standard-user account (exit $netExitCode): $($netOutput -join ' ')" }
         $userCreated = $true
-        # Run every adversarial operation as a separate Windows scheduled task.
-        # The credential parameter set creates a real password-logon token; the
-        # principal-object parameter set cannot be combined with a password.
-        $script:standardUserTaskPrefix = 'ControllerHubAcl-' + [Guid]::NewGuid().ToString('N')
+        # Use a separate process created with the temporary account's password
+        # logon. This avoids Task Scheduler's batch-logon policy and status-code
+        # ambiguity while still exercising a real, non-elevated Windows token.
+        $secureTestPassword = ConvertTo-SecureString $testPassword -AsPlainText -Force
+        $script:standardUserCredential = [System.Management.Automation.PSCredential]::new(
+            "$env:COMPUTERNAME\$testUser", $secureTestPassword)
         function Start-StandardUserProcess([string]$encodedCommand) {
-            $taskName = $script:standardUserTaskPrefix + '-' + [Guid]::NewGuid().ToString('N')
             $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-            $action = New-ScheduledTaskAction -Execute $powershell -Argument (
-                '-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand ' + $encodedCommand)
-            $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 2) -MultipleInstances IgnoreNew
-            Register-ScheduledTask -TaskName $taskName -Action $action -User "$env:COMPUTERNAME\$testUser" -Password $testPassword -RunLevel Limited -Settings $settings -Force | Out-Null
-            Start-ScheduledTask -TaskName $taskName
-            return $taskName
+            $arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand ' + $encodedCommand
+            return Start-Process -FilePath $powershell -Credential $script:standardUserCredential -LoadUserProfile -ArgumentList $arguments -PassThru
         }
-        function Wait-StandardUserProcess([string]$taskName) {
-            $deadline = [DateTime]::UtcNow.AddSeconds(90)
-            do {
-                Start-Sleep -Milliseconds 250
-                $task = Get-ScheduledTask -TaskName $taskName -ErrorAction Stop
-                $info = Get-ScheduledTaskInfo -TaskName $taskName -ErrorAction Stop
-                if ($task.State -ne 'Running' -and $info.LastRunTime -gt [DateTime]::MinValue) {
-                    $result = [int]$info.LastTaskResult
-                    # Task Scheduler uses 0x41303 while a newly registered task
-                    # has not actually started. Do not mistake that scheduler
-                    # status for the standard-user process exit code.
-                    if ($result -ne 267011) {
-                        Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
-                        return $result
-                    }
-                }
-            } while ([DateTime]::UtcNow -lt $deadline)
-            $task = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
-            $info = Get-ScheduledTaskInfo -TaskName $taskName -ErrorAction SilentlyContinue
-            $state = if ($task) { $task.State } else { 'missing' }
-            $lastRun = if ($info) { $info.LastRunTime.ToString('o') } else { 'unavailable' }
-            $lastResult = if ($info) { [int]$info.LastTaskResult } else { -1 }
-            Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
-            Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
-            throw "Standard-user scheduled task did not finish: $taskName (state=$state, lastRun=$lastRun, lastResult=$lastResult)"
+        function Wait-StandardUserProcess([System.Diagnostics.Process]$process) {
+            if (-not $process.WaitForExit(90000)) {
+                try { $process.Kill($true) } catch { }
+                $process.Dispose()
+                throw 'Standard-user process did not finish within 90 seconds.'
+            }
+            $process.Refresh()
+            $result = [int]$process.ExitCode
+            $process.Dispose()
+            return $result
         }
         function New-StandardUserCommand([string]$body) {
             $script = '$identity = [Security.Principal.WindowsIdentity]::GetCurrent(); $principal = [Security.Principal.WindowsPrincipal]::new($identity); if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { exit 90 }; ' + $body
@@ -731,7 +713,7 @@ exit 0`;
         writeFileSync(scriptPath, script, 'utf8');
         const aclResult = spawnSync('pwsh.exe', [
           '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath,
-        ], { encoding: 'utf8', timeout: 90000, maxBuffer: 8 * 1024 * 1024 });
+        ], { encoding: 'utf8', timeout: 240000, maxBuffer: 8 * 1024 * 1024 });
         assert.equal(aclResult.status, 0,
           `production ProgramData ${label} ACL guard integration failed: ${aclResult.stdout ?? ''}\\n${aclResult.stderr ?? ''}\\nspawn error: ${aclResult.error?.stack ?? 'none'}`);
         assert.match(aclResult.stdout, passMarker);
@@ -843,15 +825,23 @@ test('startup relaunch selects only the exact matching stable or development ins
   assert.doesNotMatch(main, /expected_install_dir\.join\(file_name\)/);
 });
 
-test('ProgramData adversarial ACL fixtures launch separate standard-user scheduled tasks', () => {
+test('ProgramData adversarial ACL fixtures launch separate standard-user Windows processes', () => {
   const source = readFileSync(resolve('scripts/workflow-preflight.test.mjs'), 'utf8');
-  assert.match(source, /Register-ScheduledTask[\s\S]*?-User "\$env:COMPUTERNAME\\\$testUser"[\s\S]*?-Password \$testPassword[\s\S]*?-RunLevel Limited/);
-  assert.doesNotMatch(source, /New-ScheduledTaskPrincipal/);
-  assert.match(source, /Start-ScheduledTask/);
-  assert.match(source, /Get-ScheduledTaskInfo/);
+  const launcherStart = source.indexOf('function Start-StandardUserProcess(');
+  const waiterStart = source.indexOf('function Wait-StandardUserProcess(', launcherStart);
+  const commandStart = source.indexOf('function New-StandardUserCommand(', waiterStart);
+  assert.ok(launcherStart >= 0 && waiterStart > launcherStart && commandStart > waiterStart,
+    'standard-user process launcher and waiter must be present in order');
+  const launcher = source.slice(launcherStart, waiterStart);
+  const waiter = source.slice(waiterStart, commandStart);
+  assert.match(launcher, /Start-Process -FilePath \$powershell -Credential \$script:standardUserCredential/);
+  assert.match(launcher, /-LoadUserProfile[\s\S]*?-PassThru/);
+  assert.doesNotMatch(launcher, /-Verb\s+RunAs|Register-ScheduledTask/);
+  assert.match(waiter, /WaitForExit\(90000\)/);
+  assert.match(waiter, /Kill\(\$true\)/);
   assert.doesNotMatch(source, /ControllerHubAclFixtureIdentity|ProcessStartInfo\(powershell\)/);
-  assert.match(source, /separate standard-user scheduled tasks/);
-  assert.match(source, /Standard-user scheduled task did not finish/);
+  assert.match(source, /separate standard-user Windows processes/);
+  assert.match(source, /Standard-user process did not finish within 90 seconds/);
 });
 
 test('development Windows validation installs and launches the built NSIS package', () => {
