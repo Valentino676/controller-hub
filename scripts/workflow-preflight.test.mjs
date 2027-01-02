@@ -550,7 +550,6 @@ public static class ControllerHubAclFixtureIdentity
 {
     private const int LOGON32_LOGON_INTERACTIVE = 2;
     private const int LOGON32_PROVIDER_DEFAULT = 0;
-    private const uint CREATE_UNICODE_ENVIRONMENT = 0x00000400;
     private const uint WAIT_OBJECT_0 = 0x00000000;
     private const uint WAIT_TIMEOUT = 0x00000102;
 
@@ -631,7 +630,7 @@ public static class ControllerHubAclFixtureIdentity
 
             if (!CreateProcessWithLogonW(
                     user, domain, password, 0, powershell, commandLine,
-                    CREATE_UNICODE_ENVIRONMENT, IntPtr.Zero, workingDirectory,
+                    0, IntPtr.Zero, workingDirectory,
                     ref startup, out processInfo))
             {
                 var error = Marshal.GetLastWin32Error();
