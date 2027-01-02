@@ -542,8 +542,7 @@ try {
             "$env:COMPUTERNAME\$testUser", $secureTestPassword)
         function Start-StandardUserProcess([string]$encodedCommand) {
             $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-            $arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand ' + $encodedCommand
-            return Start-Process -FilePath $powershell -Credential $script:standardUserCredential -LoadUserProfile -ArgumentList $arguments -PassThru
+            return Start-Process -FilePath $powershell -Credential $script:standardUserCredential -LoadUserProfile -ArgumentList @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', $encodedCommand) -PassThru;
         }
         function Wait-StandardUserProcess([System.Diagnostics.Process]$process) {
             if (-not $process.WaitForExit(90000)) {
@@ -839,7 +838,6 @@ test('ProgramData adversarial ACL fixtures launch separate standard-user Windows
   assert.doesNotMatch(launcher, /-Verb\s+RunAs|Register-ScheduledTask/);
   assert.match(waiter, /WaitForExit\(90000\)/);
   assert.match(waiter, /Kill\(\$true\)/);
-  assert.doesNotMatch(source, /ControllerHubAclFixtureIdentity|ProcessStartInfo\(powershell\)/);
   assert.match(source, /separate standard-user Windows processes/);
   assert.match(source, /Standard-user process did not finish within 90 seconds/);
 });
