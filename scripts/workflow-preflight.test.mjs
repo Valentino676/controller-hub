@@ -542,138 +542,64 @@ try {
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
-using System.Runtime.InteropServices;
-using System.Text;
-using Microsoft.Win32.SafeHandles;
+using System.Security;
 
 public static class ControllerHubAclFixtureIdentity
 {
-    private const int LOGON32_LOGON_INTERACTIVE = 2;
-    private const int LOGON32_PROVIDER_DEFAULT = 0;
-    private const uint WAIT_OBJECT_0 = 0x00000000;
-    private const uint WAIT_TIMEOUT = 0x00000102;
-
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    private struct STARTUPINFO
-    {
-        public uint cb;
-        public IntPtr lpReserved;
-        public IntPtr lpDesktop;
-        public IntPtr lpTitle;
-        public uint dwX;
-        public uint dwY;
-        public uint dwXSize;
-        public uint dwYSize;
-        public uint dwXCountChars;
-        public uint dwYCountChars;
-        public uint dwFillAttribute;
-        public uint dwFlags;
-        public ushort wShowWindow;
-        public ushort cbReserved2;
-        public IntPtr lpReserved2;
-        public IntPtr hStdInput;
-        public IntPtr hStdOutput;
-        public IntPtr hStdError;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct PROCESS_INFORMATION
-    {
-        public IntPtr hProcess;
-        public IntPtr hThread;
-        public int dwProcessId;
-        public int dwThreadId;
-    }
-
-    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern bool LogonUser(
-        string lpszUsername, string lpszDomain, string lpszPassword,
-        int dwLogonType, int dwLogonProvider, out SafeAccessTokenHandle phToken);
-
-    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern bool CreateProcessWithLogonW(
-        string user, string domain, string password, uint dwLogonFlags,
-        string lpApplicationName, StringBuilder lpCommandLine,
-        uint dwCreationFlags, IntPtr lpEnvironment, string lpCurrentDirectory,
-        ref STARTUPINFO lpStartupInfo, out PROCESS_INFORMATION lpProcessInformation);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern uint WaitForSingleObject(IntPtr hHandle, uint dwMilliseconds);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool GetExitCodeProcess(IntPtr hProcess, out uint lpExitCode);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool CloseHandle(IntPtr hObject);
-
-    private static readonly Dictionary<int, IntPtr> ProcessHandles = new Dictionary<int, IntPtr>();
+    private static readonly Dictionary<int, Process> Processes = new Dictionary<int, Process>();
 
     public static int Start(string user, string domain, string password, string encodedCommand)
     {
         var powershell = System.IO.Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.Windows),
             "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-        SafeAccessTokenHandle token;
-        if (!LogonUser(user, domain, password, LOGON32_LOGON_INTERACTIVE,
-                LOGON32_PROVIDER_DEFAULT, out token))
-            throw new System.ComponentModel.Win32Exception(
-                Marshal.GetLastWin32Error(), "LogonUser failed for the temporary local standard account.");
+        var securePassword = new SecureString();
+        foreach (char character in password) securePassword.AppendChar(character);
+        securePassword.MakeReadOnly();
 
-        using (token)
+        var startInfo = new ProcessStartInfo(powershell)
         {
-            var startup = new STARTUPINFO();
-            startup.cb = checked((uint)Marshal.SizeOf(typeof(STARTUPINFO)));
-            PROCESS_INFORMATION processInfo;
-            var commandText = "\"" + powershell + "\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " + encodedCommand;
-            // CreateProcessWithLogonW may modify lpCommandLine in place. Give
-            // the native API a writable buffer with spare capacity and let it
-            // resolve the executable from argv[0].
-            var commandLine = new StringBuilder(commandText, commandText.Length + 1024);
-            var workingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+            Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " + encodedCommand,
+            UserName = user,
+            Domain = domain,
+            Password = securePassword,
+            LoadUserProfile = false,
+            UseShellExecute = false,
+            WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.Windows)
+        };
 
-            if (!CreateProcessWithLogonW(
-                    user, domain, password, 0, null, commandLine,
-                    0, IntPtr.Zero, workingDirectory,
-                    ref startup, out processInfo))
-            {
-                var error = Marshal.GetLastWin32Error();
-                throw new System.ComponentModel.Win32Exception(
-                    error, "CreateProcessWithLogonW failed for the temporary local standard account (Win32 " + error + ").");
-            }
-
-            CloseHandle(processInfo.hThread);
-            lock (ProcessHandles) ProcessHandles.Add(processInfo.dwProcessId, processInfo.hProcess);
-            return processInfo.dwProcessId;
+        Process process;
+        try
+        {
+            process = Process.Start(startInfo);
         }
+        catch (Exception exception)
+        {
+            throw new InvalidOperationException(
+                "Could not launch separate standard-user process through ProcessStartInfo credentials: " + exception.ToString(),
+                exception);
+        }
+        if (process == null)
+            throw new InvalidOperationException("Windows did not return a standard-user process.");
+        lock (Processes) Processes.Add(process.Id, process);
+        return process.Id;
     }
 
     public static int Wait(int processId)
     {
-        IntPtr processHandle;
-        lock (ProcessHandles)
+        Process process;
+        lock (Processes)
         {
-            if (!ProcessHandles.TryGetValue(processId, out processHandle))
+            if (!Processes.TryGetValue(processId, out process))
                 throw new InvalidOperationException("Unknown standard-user process " + processId + ".");
-            ProcessHandles.Remove(processId);
+            Processes.Remove(processId);
         }
 
-        try
+        using (process)
         {
-            var waitResult = WaitForSingleObject(processHandle, 90000);
-            if (waitResult == WAIT_TIMEOUT)
+            if (!process.WaitForExit(90000))
                 throw new TimeoutException("Standard-user process did not finish.");
-            if (waitResult != WAIT_OBJECT_0)
-                throw new System.ComponentModel.Win32Exception(
-                    Marshal.GetLastWin32Error(), "WaitForSingleObject failed for the standard-user process.");
-            uint exitCode;
-            if (!GetExitCodeProcess(processHandle, out exitCode))
-                throw new System.ComponentModel.Win32Exception(
-                    Marshal.GetLastWin32Error(), "GetExitCodeProcess failed for the standard-user process.");
-            return unchecked((int)exitCode);
-        }
-        finally
-        {
-            CloseHandle(processHandle);
+            return process.ExitCode;
         }
     }
 }
@@ -949,14 +875,14 @@ test('startup relaunch selects only the exact matching stable or development ins
 
 test('ProgramData adversarial ACL fixtures launch separate standard-user Windows processes', () => {
   const source = readFileSync(resolve('scripts/workflow-preflight.test.mjs'), 'utf8');
-  assert.match(source, /LogonUser\(user, domain, password, LOGON32_LOGON_INTERACTIVE/);
-  assert.match(source, /CreateProcessWithLogonW\(/);
-  assert.match(source, /separate standard-user Windows process/);
-  assert.match(source, /CreateProcessWithLogonW\(/);
-  assert.match(source, /Environment\.GetFolderPath\(Environment\.SpecialFolder\.Windows\)/);
-  assert.doesNotMatch(source, /ProcessStartInfo\(powershell\)/);
-  assert.match(source, /separate standard-user Windows process and primary logon token/);
-  assert.match(source, /Standard-user process failed with exit code/);
+  assert.match(source, /ProcessStartInfo\(powershell\)/);
+  assert.match(source, /UserName = user/);
+  assert.match(source, /Domain = domain/);
+  assert.match(source, /LoadUserProfile = false/);
+  assert.match(source, /UseShellExecute = false/);
+  assert.match(source, /WorkingDirectory = Environment\.GetFolderPath\(Environment\.SpecialFolder\.Windows\)/);
+  assert.match(source, /separate standard-user Windows processes/);
+  assert.match(source, /Standard-user process did not finish/);
 });
 
 test('development Windows validation installs and launches the built NSIS package', () => {
