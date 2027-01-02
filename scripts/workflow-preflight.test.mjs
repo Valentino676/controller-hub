@@ -624,12 +624,15 @@ public static class ControllerHubAclFixtureIdentity
             var startup = new STARTUPINFO();
             startup.cb = Marshal.SizeOf(typeof(STARTUPINFO));
             PROCESS_INFORMATION processInfo;
-            var commandLine = new StringBuilder(
-                "\"" + powershell + "\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " + encodedCommand);
+            var commandText = "\"" + powershell + "\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " + encodedCommand;
+            // CreateProcessWithLogonW may modify lpCommandLine in place. Give
+            // the native API a writable buffer with spare capacity and let it
+            // resolve the executable from argv[0].
+            var commandLine = new StringBuilder(commandText, commandText.Length + 1024);
             var workingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
 
             if (!CreateProcessWithLogonW(
-                    user, domain, password, 0, powershell, commandLine,
+                    user, domain, password, 0, null, commandLine,
                     0, IntPtr.Zero, workingDirectory,
                     ref startup, out processInfo))
             {
