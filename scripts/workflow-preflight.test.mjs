@@ -404,7 +404,7 @@ test('elevated operations require a protected per-machine installation', () => {
     'recovery Protect-Directory function must be present');
   const recoveryProgramDataAclGuards = virtualOutput.slice(
     recoveryDirectoryGuardStart, recoveryProtectDirectoryEnd);
-  const aclIntegrationScript = `$ErrorActionPreference = 'Stop'
+  const aclIntegrationScript = String.raw`$ErrorActionPreference = 'Stop'
 Import-Module Microsoft.PowerShell.Security -ErrorAction Stop
 ${programDataAclGuards}
 $testDirectory = Join-Path $env:TEMP ('controller-hub-programdata-acl-' + [Guid]::NewGuid().ToString('N'))
