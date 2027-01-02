@@ -562,8 +562,10 @@ public static class ControllerHubAclFixtureIdentity
         {
             Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " + encodedCommand,
             UserName = user,
-            // A null domain lets Windows resolve the account in the local SAM.
-            Domain = null,
+            // The caller supplies the local machine name so CreateProcessWithLogonW
+            // resolves this explicitly as a local SAM account instead of relying on
+            // the implicit null-domain lookup for a credentialed process.
+            Domain = domain,
             Password = securePassword,
             // The ACL fixture needs only the account's primary logon token;
             // loading a roaming/profile hive is unnecessary on hosted runners.
