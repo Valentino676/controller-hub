@@ -568,7 +568,10 @@ public static class ControllerHubAclFixtureIdentity
             // The ACL fixture needs only the account's primary logon token;
             // loading a roaming/profile hive is unnecessary on hosted runners.
             LoadUserProfile = false,
-            UseShellExecute = false
+            UseShellExecute = false,
+            // The repository checkout is not guaranteed to be accessible to
+            // the temporary local account. Use the shared Windows directory.
+            WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.Windows)
         };
 
         Process process;
@@ -871,6 +874,7 @@ test('ProgramData adversarial ACL fixtures launch separate standard-user Windows
   assert.match(source, /Domain = null/);
   assert.match(source, /LoadUserProfile = false/);
   assert.match(source, /UseShellExecute = false/);
+  assert.match(source, /WorkingDirectory = Environment\.GetFolderPath\(Environment\.SpecialFolder\.Windows\)/);
   assert.doesNotMatch(source, /WorkingDirectory = Environment\.SystemDirectory/);
   assert.match(source, /separate standard-user Windows process and primary logon token/);
   assert.match(source, /Standard-user process failed with exit code/);
