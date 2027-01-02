@@ -851,7 +851,15 @@ test('development Windows validation installs and launches the built NSIS packag
   assert.match(workflow, /verify-installed-dev-package\.ps1/);
   assert.match(smoke, /Start-Process -FilePath \$installer -ArgumentList '\/S' -Wait -PassThru/);
   assert.match(smoke, /HELPER_SHA256/);
+  assert.match(smoke, /Join-Path \$installRoot 'resources'/,
+    'the installed resources directory must be included in the ACL verification');
+  assert.match(smoke, /S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464/,
+    'TrustedInstaller must be treated as a trusted installer owner/writer');
+  assert.match(smoke, /FileSystemRights\]::CreateFiles/);
+  assert.match(smoke, /FileSystemRights\]::CreateDirectories/);
   assert.match(smoke, /INSTALLED_ACL_CHECK_PASS/);
+  assert.match(smoke, /MainWindowHandle/);
+  assert.match(smoke, /MainWindowTitle -eq 'Controller Hub'/);
   assert.match(smoke, /INSTALLED_APP_START_PASS/);
   assert.match(smoke, /INSTALLED_PACKAGE_SMOKE_PASS/);
 });
