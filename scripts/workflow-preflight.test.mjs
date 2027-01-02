@@ -538,72 +538,37 @@ try {
         # Launch real PowerShell child processes with a primary token for the
         # temporary local standard account. This is intentionally not thread
         # impersonation: ACL decisions are made by a separate Windows process.
-        Add-Type -TypeDefinition @'
-using System;
-using System.Collections.Generic;
-using System.Diagnostics;
-using System.Security;
-
-public static class ControllerHubAclFixtureIdentity
-{
-    private static readonly Dictionary<int, Process> Processes = new Dictionary<int, Process>();
-
-    public static int Start(string user, string domain, string password, string encodedCommand)
-    {
-        var powershell = System.IO.Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.Windows),
-            "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-        var securePassword = new SecureString();
-        foreach (char character in password) securePassword.AppendChar(character);
-        securePassword.MakeReadOnly();
-
-        var startInfo = new ProcessStartInfo(powershell)
-        {
-            Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " + encodedCommand,
-            UserName = user,
-            Domain = domain,
-            Password = securePassword,
-            LoadUserProfile = false,
-            UseShellExecute = false,
-            WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.Windows)
-        };
-
-        Process process;
-        try
-        {
-            process = Process.Start(startInfo);
+        # Use Task Scheduler's password logon instead of Process.Start(user/password).
+        # GitHub-hosted Windows runners reject both ProcessStartInfo and native
+        # CreateProcessWithLogonW for this local-account fixture with ERROR_INVALID_PARAMETER.
+        $script:standardUserTaskPrefix = 'ControllerHubAcl-' + [Guid]::NewGuid().ToString('N')
+        function Start-StandardUserProcess([string]$encodedCommand) {
+            $taskName = $script:standardUserTaskPrefix + '-' + [Guid]::NewGuid().ToString('N')
+            $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+            $action = New-ScheduledTaskAction -Execute $powershell -Argument (
+                '-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand ' + $encodedCommand)
+            $principal = New-ScheduledTaskPrincipal -UserId "$env:COMPUTERNAME\$testUser" -LogonType Password -RunLevel Limited
+            $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Minutes 2) -MultipleInstances IgnoreNew
+            Register-ScheduledTask -TaskName $taskName -Action $action -Principal $principal -Settings $settings -Password $testPassword -Force | Out-Null
+            Start-ScheduledTask -TaskName $taskName
+            return $taskName
         }
-        catch (Exception exception)
-        {
-            throw new InvalidOperationException(
-                "Could not launch separate standard-user process through ProcessStartInfo credentials: " + exception.ToString(),
-                exception);
+        function Wait-StandardUserProcess([string]$taskName) {
+            $deadline = [DateTime]::UtcNow.AddSeconds(90)
+            do {
+                Start-Sleep -Milliseconds 250
+                $task = Get-ScheduledTask -TaskName $taskName -ErrorAction Stop
+                $info = Get-ScheduledTaskInfo -TaskName $taskName -ErrorAction Stop
+                if ($task.State -ne 'Running' -and $info.LastRunTime -gt [DateTime]::MinValue) {
+                    $result = [int]$info.LastTaskResult
+                    Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
+                    return $result
+                }
+            } while ([DateTime]::UtcNow -lt $deadline)
+            Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+            Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
+            throw "Standard-user scheduled task did not finish: $taskName"
         }
-        if (process == null)
-            throw new InvalidOperationException("Windows did not return a standard-user process.");
-        lock (Processes) Processes.Add(process.Id, process);
-        return process.Id;
-    }
-
-    public static int Wait(int processId)
-    {
-        Process process;
-        lock (Processes)
-        {
-            if (!Processes.TryGetValue(processId, out process))
-                throw new InvalidOperationException("Unknown standard-user process " + processId + ".");
-            Processes.Remove(processId);
-        }
-
-        using (process)
-        {
-            if (!process.WaitForExit(90000))
-                throw new TimeoutException("Standard-user process did not finish.");
-            return process.ExitCode;
-        }
-    }
-}
-'@
         function New-StandardUserCommand([string]$body) {
             $script = '$identity = [Security.Principal.WindowsIdentity]::GetCurrent(); $principal = [Security.Principal.WindowsPrincipal]::new($identity); if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { exit 90 }; ' + $body
             return [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script))
@@ -611,8 +576,8 @@ public static class ControllerHubAclFixtureIdentity
         function Invoke-StandardUserDirectoryCreate([string]$targetPath) {
             $safePath = $targetPath.Replace("'", "''")
             $encoded = New-StandardUserCommand "try { [IO.Directory]::CreateDirectory('$safePath') | Out-Null; exit 0 } catch { exit 5 }"
-            $process = [ControllerHubAclFixtureIdentity]::Start($testUser, $env:COMPUTERNAME, $testPassword, $encoded)
-            $exitCode = [ControllerHubAclFixtureIdentity]::Wait($process)
+            $process = Start-StandardUserProcess $encoded
+            $exitCode = Wait-StandardUserProcess $process
             if ($exitCode -eq 5) { throw [UnauthorizedAccessException]::new('Standard user was denied directory creation.') }
             if ($exitCode -ne 0) { throw "Standard-user process failed with exit code $exitCode." }
         }
@@ -621,7 +586,7 @@ public static class ControllerHubAclFixtureIdentity
             $encoded = New-StandardUserCommand "try { [IO.Directory]::CreateDirectory('$safePath') | Out-Null; exit 0 } catch { exit 5 }"
             return [ControllerHubAclFixtureIdentity]::Start($testUser, $env:COMPUTERNAME, $testPassword, $encoded)
         }
-        function Wait-StandardUserDirectoryCreate([int]$process) {
+        function Wait-StandardUserDirectoryCreate([string]$process) {
             return [ControllerHubAclFixtureIdentity]::Wait($process)
         }
         function Test-StandardUserCanCreateChild([string]$targetPath) {
@@ -875,12 +840,11 @@ test('startup relaunch selects only the exact matching stable or development ins
 
 test('ProgramData adversarial ACL fixtures launch separate standard-user Windows processes', () => {
   const source = readFileSync(resolve('scripts/workflow-preflight.test.mjs'), 'utf8');
-  assert.match(source, /ProcessStartInfo\(powershell\)/);
-  assert.match(source, /UserName = user/);
-  assert.match(source, /Domain = domain/);
-  assert.match(source, /LoadUserProfile = false/);
-  assert.match(source, /UseShellExecute = false/);
-  assert.match(source, /WorkingDirectory = Environment\.GetFolderPath\(Environment\.SpecialFolder\.Windows\)/);
+  assert.match(source, /Register-ScheduledTask[\s\S]*?-Password \$testPassword/);
+  assert.match(source, /New-ScheduledTaskPrincipal[\s\S]*?-LogonType Password[\s\S]*?-RunLevel Limited/);
+  assert.match(source, /Start-ScheduledTask/);
+  assert.match(source, /Get-ScheduledTaskInfo/);
+  assert.doesNotMatch(source, /ProcessStartInfo\(powershell\)|CreateProcessWithLogonW/);
   assert.match(source, /separate standard-user Windows processes/);
   assert.match(source, /Standard-user process did not finish/);
 });
