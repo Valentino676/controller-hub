@@ -838,15 +838,15 @@ test('startup relaunch selects only the exact matching stable or development ins
   assert.doesNotMatch(main, /expected_install_dir\.join\(file_name\)/);
 });
 
-test('ProgramData adversarial ACL fixtures launch separate standard-user Windows processes', () => {
+test('ProgramData adversarial ACL fixtures launch separate standard-user scheduled tasks', () => {
   const source = readFileSync(resolve('scripts/workflow-preflight.test.mjs'), 'utf8');
   assert.match(source, /Register-ScheduledTask[\s\S]*?-Password \$testPassword/);
   assert.match(source, /New-ScheduledTaskPrincipal[\s\S]*?-LogonType Password[\s\S]*?-RunLevel Limited/);
   assert.match(source, /Start-ScheduledTask/);
   assert.match(source, /Get-ScheduledTaskInfo/);
   assert.doesNotMatch(source, /ProcessStartInfo\(powershell\)|CreateProcessWithLogonW/);
-  assert.match(source, /separate standard-user Windows processes/);
-  assert.match(source, /Standard-user process did not finish/);
+  assert.match(source, /separate standard-user scheduled tasks/);
+  assert.match(source, /Standard-user scheduled task did not finish/);
 });
 
 test('development Windows validation installs and launches the built NSIS package', () => {
