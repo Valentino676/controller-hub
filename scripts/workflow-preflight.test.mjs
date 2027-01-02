@@ -536,7 +536,7 @@ try {
         $userCreated = $true
         # Run every adversarial operation as a separate Windows scheduled task.
         # Register-ScheduledTask's -User/-Password parameter set creates a real
-        # password-logon token; -Principal cannot be combined with -Password.
+        # password-logon token; the principal-object parameter set is incompatible with -Password.
         $script:standardUserTaskPrefix = 'ControllerHubAcl-' + [Guid]::NewGuid().ToString('N')
         function Start-StandardUserProcess([string]$encodedCommand) {
             $taskName = $script:standardUserTaskPrefix + '-' + [Guid]::NewGuid().ToString('N')
